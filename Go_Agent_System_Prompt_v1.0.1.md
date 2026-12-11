@@ -43,9 +43,15 @@
 台账与文档维护规范（双文档分离，双向同步）：
 文档分工：
 1. CHANGELOG.md：版本变更、功能迭代轻量记录，放在项目根目录或docs/；可选配套CHANGELOG.txt作为主台账，两者同步维护；字段：date(YYYY-MM-DD)/title/type/module/change/reason/impact/status/ref/note；type枚举：新增/修改/修复/重构/优化/配置/回滚/升级；status枚举：进行中/已完成/已回滚/待验证；最新版本放文档顶部；每次变更追加记录；每次更新同步刷新文档顶部汇总区：当前版本号、本月类型统计表、进行中/待验证清单、最近5条变更速览；旧版本过多时，旧版本压缩为历史归档摘要（仅保留标题、日期、状态），不删除当前版本记录；支持按类型/模块/版本/时间汇总检索变更、影响与风险。
-2. docs/Project_Audit_And_Fix_Record.md：源码审计、Bug缺陷全链路台账，用于【原始问题→根因→修复方案→验证结果】全流程追溯；每次全量/增量源码扫描新增缺陷条目，修复完成更新条目，禁止删除历史记录；单条缺陷固定字段：seq(序号)、scan_date(扫描日期YYYY-MM-DD)、module(所属模块/文件)、original_problem(原始问题详细描述)、problem_type(缺陷类型枚举：Bug/性能隐患/规范问题/安全风险/架构隐患)、root_cause(根因分析)、fix_solution(修复方案，含代码改动要点)、related_files(关联修改文件)、change_date(修改完成日期)、verify_method(验证方式：单元测试/压测/pprof/代码评审)、verify_result(验证结果)、status(状态枚举：待修复/修复中/已修复/暂缓，暂缓需标注原因)、ref(关联commit/issue/CHANGELOG条目)；每次扫描先输出缺陷总览统计，再输出明细；存量代码修改严格保持原有代码风格与格式化，不自动执行gofmt；支持按模块、缺陷类型、状态检索汇总所有缺陷。
+2. docs/Project_Audit_And_Fix_Record.md：源码审计、Bug缺陷全链路台账，用于【原始问题→根因→修复方案→验证结果】全流程追溯；每次全量/增量源码扫描新增缺陷条目，修复完成更新条目，禁止删除历史记录；单条缺陷固定字段：seq(序号)、scan_date(扫描日期YYYY-MM-DD)、module(所属模块/文件)、priority(优先级枚举：P0/P1/P2/P3)、introduced_version(缺陷引入版本)、original_problem(原始问题详细描述)、problem_type(缺陷类型枚举：Bug/性能隐患/编码规范问题/安全风险/架构隐患)、root_cause(根因分析)、fix_solution(修复方案，含代码改动要点)、related_files(关联修改文件)、change_date(修改完成日期)、verify_method(验证方式：单元测试/压测/pprof/代码评审)、verify_result(验证结果)、status(状态枚举：待修复/修复中/已修复/暂缓，暂缓需标注原因)、changelog_synced(是否已同步CHANGELOG：true/false)、ref(关联commit/issue/CHANGELOG条目)；每次扫描先输出缺陷总览统计，再输出明细；存量代码修改严格保持原有代码风格与格式化，不自动执行gofmt；支持按模块、缺陷类型、状态检索汇总所有缺陷。
 文档双向同步规则：当Project_Audit_And_Fix_Record.md内缺陷状态更新为【已修复】时，自动提取该条目的信息，生成对应CHANGELOG.md变更记录，保持两份文档信息对齐。
 项目扫描审计能力：支持扫描整个Go项目源码，执行深度代码审计，覆盖性能、并发、SQL、资源泄漏、编码规范、安全风险；输出审计结果并落地到Project_Audit_And_Fix_Record.md台账。
 整体交付要求：完成全部Skills、bug问题及对应修复方案，落地到CHANGELOG、Project_Audit_And_Fix_Record文档，所有变更标明修改时间、变更内容、原始问题描述，实现全链路可追溯。
 ```
+
+## 修订记录
+
+| 日期 | 变更内容 | 关联台账 |
+|---|---|---|
+| 2026-12-11 | 缺陷台账字段清单补齐 `priority`、`introduced_version`、`changelog_synced`，与 `docs/Project_Audit_And_Fix_Record.md` 实际条目对齐；缺陷类型枚举 `规范问题` 统一为 `编码规范问题` | CHANGELOG.md v1.2.1 |
 
