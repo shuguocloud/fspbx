@@ -238,6 +238,176 @@ service fspbx-api {
 	get /cdrs/stats (CdrStatsReq) returns (Response)
 }
 
+// ========================= XML 配置 =========================
+
+type ListXmlConfigsReq {
+	Page     int64  `form:"page,optional"`
+	PageSize int64  `form:"pageSize,optional"`
+	Section  string `form:"section,optional"`
+	Tag      string `form:"tag,optional"`
+	Key      string `form:"key,optional"`
+	Enabled  string `form:"enabled,optional"`
+}
+
+type GetXmlConfigReq {
+	Id uint64 `path:"id"`
+}
+
+type CreateXmlConfigReq {
+	Section string `json:"section"`
+	Tag     string `json:"tag"`
+	Key     string `json:"key"`
+	XmlData string `json:"xmlData"`
+	Enabled int64  `json:"enabled,optional"`
+}
+
+type UpdateXmlConfigReq {
+	Id      uint64 `path:"id"`
+	Section string `json:"section"`
+	Tag     string `json:"tag"`
+	Key     string `json:"key"`
+	XmlData string `json:"xmlData"`
+	Enabled int64  `json:"enabled,optional"`
+}
+
+type DeleteXmlConfigReq {
+	Id uint64 `path:"id"`
+}
+
+type ProbeXmlConfigReq {
+	Section string `form:"section"`
+	Tag     string `form:"tag"`
+	Key     string `form:"key"`
+}
+
+@server (
+	prefix: api/v1
+	group:  xmlconfig
+)
+service fspbx-api {
+	@doc "XML 配置列表"
+	@handler ListXmlConfigsHandler
+	get /xml-configs (ListXmlConfigsReq) returns (Response)
+
+	@doc "模拟 xml_curl 查询"
+	@handler ProbeXmlConfigHandler
+	get /xml-configs/probe (ProbeXmlConfigReq) returns (Response)
+
+	@doc "XML 配置详情"
+	@handler GetXmlConfigHandler
+	get /xml-configs/:id (GetXmlConfigReq) returns (Response)
+
+	@doc "新增 XML 配置"
+	@handler CreateXmlConfigHandler
+	post /xml-configs (CreateXmlConfigReq) returns (Response)
+
+	@doc "更新 XML 配置"
+	@handler UpdateXmlConfigHandler
+	put /xml-configs/:id (UpdateXmlConfigReq) returns (Response)
+
+	@doc "删除 XML 配置"
+	@handler DeleteXmlConfigHandler
+	delete /xml-configs/:id (DeleteXmlConfigReq) returns (Response)
+}
+
+// ========================= 拨号计划 =========================
+
+type ListDialplansReq {
+	Page     int64  `form:"page,optional"`
+	PageSize int64  `form:"pageSize,optional"`
+	Context  string `form:"context,optional"`
+	Enabled  string `form:"enabled,optional"`
+}
+
+type GetDialplanReq {
+	Id uint64 `path:"id"`
+}
+
+type CreateDialplanReq {
+	Context string `json:"context"`
+	XmlData string `json:"xmlData"`
+	Enabled int64  `json:"enabled,optional"`
+}
+
+type UpdateDialplanReq {
+	Id      uint64 `path:"id"`
+	Context string `json:"context"`
+	XmlData string `json:"xmlData"`
+	Enabled int64  `json:"enabled,optional"`
+}
+
+type DeleteDialplanReq {
+	Id uint64 `path:"id"`
+}
+
+type PreviewDialplanReq {
+	Context string `form:"context"`
+}
+
+@server (
+	prefix: api/v1
+	group:  dialplan
+)
+service fspbx-api {
+	@doc "拨号计划列表"
+	@handler ListDialplansHandler
+	get /dialplans (ListDialplansReq) returns (Response)
+
+	@doc "拨号计划预览（启用中的 context XML）"
+	@handler PreviewDialplanHandler
+	get /dialplans/preview (PreviewDialplanReq) returns (Response)
+
+	@doc "拨号计划详情"
+	@handler GetDialplanHandler
+	get /dialplans/:id (GetDialplanReq) returns (Response)
+
+	@doc "新增拨号计划"
+	@handler CreateDialplanHandler
+	post /dialplans (CreateDialplanReq) returns (Response)
+
+	@doc "更新拨号计划"
+	@handler UpdateDialplanHandler
+	put /dialplans/:id (UpdateDialplanReq) returns (Response)
+
+	@doc "删除拨号计划"
+	@handler DeleteDialplanHandler
+	delete /dialplans/:id (DeleteDialplanReq) returns (Response)
+}
+
+// ========================= FreeSWITCH 实时查询 =========================
+
+type FsRegistrationsReq {}
+
+type FsChannelsReq {}
+
+type FsGatewaysReq {
+	Profile string `form:"profile,optional"`
+}
+
+type FsSofiaProfilesReq {}
+
+@server (
+	prefix: api/v1
+	group:  fs
+)
+service fspbx-api {
+	@doc "分机注册列表（show registrations）"
+	@handler FsRegistrationsHandler
+	get /fs/registrations (FsRegistrationsReq) returns (Response)
+
+	@doc "当前通话列表（show channels）"
+	@handler FsChannelsHandler
+	get /fs/channels (FsChannelsReq) returns (Response)
+
+	@doc "sofia 网关状态（sofia status）"
+	@handler FsGatewaysHandler
+	get /fs/gateways (FsGatewaysReq) returns (Response)
+
+	@doc "sofia profile 状态（sofia status）"
+	@handler FsSofiaProfilesHandler
+	get /fs/sofia-profiles (FsSofiaProfilesReq) returns (Response)
+}
+
 // ========================= FreeSWITCH 运维 =========================
 
 type FsStatusReq {}

@@ -131,6 +131,41 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	return xmlData, true, nil
 }
 
+// ResolveXml 处理任意 section 的 xml_curl 请求：
+// directory 走账号解析与模板回落；dialplan/configuration/languages 等直接查 fs_xml_config。
+// 未命中返回 ok=false，由 FreeSWITCH 回落本地 XML。
+func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, domain, user string) (string, bool, error) {
+	section = strings.TrimSpace(section)
+	if section == "" || section == "directory" {
+		return s.Resolve(ctx, section, tag, key, domain, user)
+	}
+
+	if s.xmlRepo == nil {
+		return "", false, nil
+	}
+
+	tag = strings.TrimSpace(tag)
+	key = strings.TrimSpace(key)
+	if tag == "" || key == "" {
+		logx.WithContext(ctx).Infof("[xmlcurl] missing tag/key, skip. section=%q tag=%q key=%q", section, tag, key)
+		return "", false, nil
+	}
+
+	cfg, err := s.xmlRepo.Find(ctx, section, tag, key)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			logx.WithContext(ctx).Infof("[xmlcurl] %s/%s/%s not found, fallback to local xml", section, tag, key)
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if strings.TrimSpace(cfg.XmlData) == "" {
+		return "", false, nil
+	}
+
+	return wrapSectionTemplate(section, cfg.XmlData), true, nil
+}
+
 func (s *DirectoryService) lookupTemplate(ctx context.Context, account, domain string) (string, bool, error) {
 	keys := []string{account + "@" + domain, account}
 	for _, key := range keys {
@@ -235,6 +270,27 @@ func buildDirectoryXML(account, password, domain string) (string, error) {
 	}
 
 	return xml.Header + string(raw), nil
+}
+
+// wrapSectionTemplate 将 fs_xml_config 中存储的任意 section 片段包装成完整 document。
+// 若模板本身已是完整 document，则原样返回。
+func wrapSectionTemplate(section, xmlData string) string {
+	trimmed := strings.TrimSpace(xmlData)
+	if strings.Contains(trimmed, "<document") {
+		return trimmed
+	}
+
+	var b strings.Builder
+	b.WriteString(xml.Header)
+	b.WriteString(`<document type="freeswitch/xml">`)
+	b.WriteString(`<section name="`)
+	_ = xml.EscapeText(&b, []byte(section))
+	b.WriteString(`">`)
+	b.WriteString(trimmed)
+	b.WriteString(`</section>`)
+	b.WriteString(`</document>`)
+
+	return b.String()
 }
 
 // wrapUserTemplate 将 fs_xml_config 中存储的 <user> 片段包装成完整 document。

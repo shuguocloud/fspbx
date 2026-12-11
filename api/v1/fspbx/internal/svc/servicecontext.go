@@ -31,6 +31,8 @@ type ServiceContext struct {
 	GatewayService   *service.GatewayService
 	LcrService       *service.LcrService
 	CdrService       *service.CdrService
+	XmlConfigService *service.XmlConfigService
+	DialplanService  *service.DialplanService
 	DirectoryService *xmlcurl.DirectoryService
 }
 
@@ -49,6 +51,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		ReconnectInterval: time.Duration(c.ESL.ReconnectSeconds) * time.Second,
 	})
 
+	xmlConfigService := service.NewXmlConfigService(xmlConfigRepo)
+
 	return &ServiceContext{
 		Config:    c,
 		CommonRpc: commonclient.NewCommon(zrpc.MustNewClient(c.CommonRpc)),
@@ -64,6 +68,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		GatewayService:   service.NewGatewayService(extensionRepo, eslClient),
 		LcrService:       service.NewLcrService(lcrRepo),
 		CdrService:       service.NewCdrService(cdrRepo),
+		XmlConfigService: xmlConfigService,
+		DialplanService:  service.NewDialplanService(xmlConfigService),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 	}
 }

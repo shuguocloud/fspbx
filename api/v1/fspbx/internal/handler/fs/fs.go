@@ -67,6 +67,62 @@ func FsEventsHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+func FsRegistrationsHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.FsRegistrationsReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("FsRegistrationsHandler", r, w, err)
+			return
+		}
+
+		l := fs.NewFsLogic(r.Context(), ctx)
+		resp, err := l.Registrations(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
+func FsChannelsHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.FsChannelsReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("FsChannelsHandler", r, w, err)
+			return
+		}
+
+		l := fs.NewFsLogic(r.Context(), ctx)
+		resp, err := l.Channels(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
+func FsGatewaysHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.FsGatewaysReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("FsGatewaysHandler", r, w, err)
+			return
+		}
+
+		l := fs.NewFsLogic(r.Context(), ctx)
+		resp, err := l.Gateways(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
+func FsSofiaProfilesHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.FsSofiaProfilesReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("FsSofiaProfilesHandler", r, w, err)
+			return
+		}
+
+		l := fs.NewFsLogic(r.Context(), ctx)
+		resp, err := l.SofiaProfiles(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
 func FsReloadXmlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.FsReloadXmlReq

@@ -43,6 +43,69 @@ func (r *XmlConfigRepo) Find(ctx context.Context, section, tag, key string) (*mo
 	return &row, nil
 }
 
+const xmlConfigColumns = "id, cfg_section, cfg_tag, cfg_key, xml_data, enabled, updated_at"
+
+// Insert 新增配置，返回自增主键。
+func (r *XmlConfigRepo) Insert(ctx context.Context, cfg *model.FsXmlConfig) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO fs_xml_config (cfg_section, cfg_tag, cfg_key, xml_data, enabled) VALUES (?, ?, ?, ?, ?)",
+		cfg.CfgSection, cfg.CfgTag, cfg.CfgKey, cfg.XmlData, cfg.Enabled)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// FindById 按主键查询配置，不过滤 enabled。
+func (r *XmlConfigRepo) FindById(ctx context.Context, id uint64) (*model.FsXmlConfig, error) {
+	var row model.FsXmlConfig
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+xmlConfigColumns+" FROM fs_xml_config WHERE id = ? LIMIT 1", id)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// FindByKey 按唯一键查询配置，不过滤 enabled，用于唯一性冲突检测。
+func (r *XmlConfigRepo) FindByKey(ctx context.Context, section, tag, key string) (*model.FsXmlConfig, error) {
+	var row model.FsXmlConfig
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+xmlConfigColumns+" FROM fs_xml_config"+
+			" WHERE cfg_section = ? AND cfg_tag = ? AND cfg_key = ? LIMIT 1",
+		section, tag, key)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// Update 按主键更新配置。
+func (r *XmlConfigRepo) Update(ctx context.Context, cfg *model.FsXmlConfig) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE fs_xml_config SET cfg_section = ?, cfg_tag = ?, cfg_key = ?, xml_data = ?, enabled = ?"+
+			" WHERE id = ?",
+		cfg.CfgSection, cfg.CfgTag, cfg.CfgKey, cfg.XmlData, cfg.Enabled, cfg.Id)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// Delete 按主键删除配置。
+func (r *XmlConfigRepo) Delete(ctx context.Context, id uint64) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM fs_xml_config WHERE id = ?", id)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
 // List 分页查询配置。
 func (r *XmlConfigRepo) List(ctx context.Context, q XmlConfigQuery) ([]model.FsXmlConfig, int64, error) {
 	var (

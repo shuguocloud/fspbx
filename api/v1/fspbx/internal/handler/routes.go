@@ -5,11 +5,13 @@ import (
 	"net/http"
 
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
+	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
 	fs "fspbx/api/v1/fspbx/internal/handler/fs"
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
+	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
 	"fspbx/api/v1/fspbx/internal/svc"
 
@@ -123,6 +125,76 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodGet,
 				Path:    "/api/v1/cdrs/stats",
 				Handler: cdr.CdrStatsHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/xml-configs",
+				Handler: xmlconfig.ListXmlConfigsHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/xml-configs/probe",
+				Handler: xmlconfig.ProbeXmlConfigHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/xml-configs/:id",
+				Handler: xmlconfig.GetXmlConfigHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/xml-configs",
+				Handler: xmlconfig.CreateXmlConfigHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPut,
+				Path:    "/api/v1/xml-configs/:id",
+				Handler: xmlconfig.UpdateXmlConfigHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodDelete,
+				Path:    "/api/v1/xml-configs/:id",
+				Handler: xmlconfig.DeleteXmlConfigHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/dialplans",
+				Handler: dialplan.ListDialplansHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/dialplans/preview",
+				Handler: dialplan.PreviewDialplanHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/dialplans/:id",
+				Handler: dialplan.GetDialplanHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/dialplans",
+				Handler: dialplan.CreateDialplanHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPut,
+				Path:    "/api/v1/dialplans/:id",
+				Handler: dialplan.UpdateDialplanHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodDelete,
+				Path:    "/api/v1/dialplans/:id",
+				Handler: dialplan.DeleteDialplanHandler(serverCtx),
 			},
 		},
 	)

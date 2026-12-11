@@ -2,7 +2,7 @@
 
 PBX 业务的 Go 微服务后端，基于 go-zero（`github.com/shuguocloud/go-zero`）构建：`api` 网关对外提供 HTTP 接口，`rpc` 服务之间走 gRPC，公共能力沉淀在 `pkg/`。
 
-当前已落地自研 PBX 接口：分机管理、xml_curl 目录下发、动态网关选路、LCR 规则、话单查询统计、ESL 运维接口，业务实现位于仓库根 `internal/`（与 `api`/`rpc` 解耦，可被网关与 rpc 复用）。
+当前已落地自研 PBX 接口：分机管理、xml_curl 多 section 下发（directory/dialplan/configuration/languages）、XML 配置与拨号计划管理、动态网关选路、LCR 规则、话单查询统计、ESL 运维与实时查询接口，业务实现位于仓库根 `internal/`（与 `api`/`rpc` 解耦，可被网关与 rpc 复用）。
 
 ## 目录结构
 
@@ -135,7 +135,23 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 | POST | `/api/v1/lcr/probe` | 号码选路探测（最长前缀 + 费率/权重） |
 | GET | `/api/v1/cdrs` | 话单查询（时间范围/主叫/被叫/分页） |
 | GET | `/api/v1/cdrs/stats` | 话单统计（接通率/时长/挂断原因） |
+| GET | `/api/v1/xml-configs` | XML 配置列表（section/tag/key/enabled 过滤） |
+| GET | `/api/v1/xml-configs/probe` | 按 section/tag/key 模拟 xml_curl 查询 |
+| GET | `/api/v1/xml-configs/:id` | XML 配置详情 |
+| POST | `/api/v1/xml-configs` | 新增 XML 配置（根节点须等于 tag） |
+| PUT | `/api/v1/xml-configs/:id` | 更新 XML 配置 |
+| DELETE | `/api/v1/xml-configs/:id` | 删除 XML 配置 |
+| GET | `/api/v1/dialplans` | 拨号计划（context）列表 |
+| GET | `/api/v1/dialplans/preview` | 预览启用中的 context XML |
+| GET | `/api/v1/dialplans/:id` | 拨号计划详情 |
+| POST | `/api/v1/dialplans` | 新增拨号计划（section=dialplan、tag=context） |
+| PUT | `/api/v1/dialplans/:id` | 更新拨号计划 |
+| DELETE | `/api/v1/dialplans/:id` | 删除拨号计划 |
 | GET | `/api/v1/fs/status` | ESL 连接状态 |
+| GET | `/api/v1/fs/registrations` | 分机注册列表（`show registrations`） |
+| GET | `/api/v1/fs/channels` | 当前通话列表（`show channels`） |
+| GET | `/api/v1/fs/gateways` | sofia 网关状态（可传 profile） |
+| GET | `/api/v1/fs/sofia-profiles` | sofia profile 状态（`sofia status`） |
 | POST | `/api/v1/fs/api` | 执行 ESL `api` 命令 |
 | POST | `/api/v1/fs/bgapi` | 执行 ESL `bgapi` 命令 |
 | GET | `/api/v1/fs/events` | 最近 ESL 事件（内存环形缓冲） |
@@ -152,11 +168,17 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
     <binding name="directory">
       <param name="gateway-url" value="http://127.0.0.1:48890/xml_curl" bindings="directory"/>
     </binding>
+    <binding name="dialplan">
+      <param name="gateway-url" value="http://127.0.0.1:48890/xml_curl" bindings="dialplan"/>
+    </binding>
   </bindings>
 </configuration>
 ```
 
-规则：先查 `fs_xml_config`（`directory/user/user@domain` → 纯账号模板），未命中回落 `tb_sip_account`（`status=0` 才下发，密码为空用默认 `1234`）；都未命中返回 404，让 FreeSWITCH 回落本地目录。
+规则：
+- `directory`：先查 `fs_xml_config`（`directory/user/user@domain` → 纯账号模板），未命中回落 `tb_sip_account`（`status=0` 才下发，密码为空用默认 `1234`）；
+- `dialplan` / `configuration` / `languages`：按 `section/tag/key` 精确查 `fs_xml_config`，命中的 `<context>`、`<configuration>` 等片段会被包装成 `<document><section name="…">` 返回；若存储内容本身已是 `<document>` 则原样返回；
+- 都未命中返回 404，让 FreeSWITCH 回落本地 XML。
 
 ## 端口规划
 

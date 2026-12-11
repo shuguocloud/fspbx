@@ -9,7 +9,8 @@ import (
 )
 
 // XmlCurlHandler 处理 FreeSWITCH xml_curl 请求。
-// 命中返回 directory XML；未命中返回 404，让 FreeSWITCH 回落本地 XML（fail-open）。
+// 支持 directory/dialplan/configuration/languages 等 section。
+// 命中返回 XML；未命中返回 404，让 FreeSWITCH 回落本地 XML（fail-open）。
 // 该接口直接返回 XML 正文，不走 xhttp 的 JSON 包装。
 func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -19,7 +20,7 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		domain := r.FormValue("domain")
 		user := r.FormValue("user")
 
-		xmlData, ok, err := ctx.DirectoryService.Resolve(r.Context(), section, tag, key, domain, user)
+		xmlData, ok, err := ctx.DirectoryService.ResolveXml(r.Context(), section, tag, key, domain, user)
 		if err != nil {
 			logx.WithContext(r.Context()).Errorf("xml_curl resolve err=%v section=%q tag=%q key=%q domain=%q user=%q",
 				err, section, tag, key, domain, user)

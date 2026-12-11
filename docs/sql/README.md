@@ -18,7 +18,7 @@
 - `internal/pbx/repo/xmlconfig_repo.go` → `fs_xml_config`
 - `internal/pbx/repo/lcr_repo.go` → `fs_lcr_rule`
 - `internal/pbx/repo/cdr_repo.go` → `cdr`
-- `internal/xmlcurl/directory.go` → `fs_xml_config`（优先）+ `tb_sip_account`（回落）
+- `internal/xmlcurl/directory.go` → `fs_xml_config`（directory 优先模板 + 其它 section 直接命中）+ `tb_sip_account`（directory 回落）
 
 ## 已知风险（部署前必须确认）
 

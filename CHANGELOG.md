@@ -10,35 +10,72 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.4.0（2026-12-11）
+### 当前版本：v1.5.0（2026-12-11）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 3 | 0 |
-| 修改 | 2 | 0 |
+| 新增 | 5 | 0 |
+| 修改 | 3 | 0 |
 | 修复 | 0 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 0 | 0 |
 | 配置 | 1 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **6** | **0** |
+| **合计** | **9** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 8 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 11 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-11 | v1.5.0 | 新增 XML 配置与拨号计划管理接口 | 新增 | 已完成 |
+| 2026-12-11 | v1.5.0 | 扩展 xml_curl 支持多 section 分发 | 修改 | 已完成 |
+| 2026-12-11 | v1.5.0 | 新增 FreeSWITCH 实时查询接口 | 新增 | 已完成 |
 | 2026-12-11 | v1.4.0 | 构建自研 PBX 接口（分机/xml_curl/网关/LCR/话单/ESL） | 新增 | 已完成 |
 | 2026-12-11 | v1.4.0 | 补充 FreeSWITCH 表 DDL 参考与风险标注 | 新增 | 已完成 |
-| 2026-12-11 | v1.4.0 | 网关配置与启动流程接入 Store/ESL | 配置 | 已完成 |
-| 2026-12-11 | v1.3.0 | 补全 README 项目说明 | 修改 | 已完成 |
-| 2026-12-11 | v1.3.0 | 按 sgs-release-v1 架构初始化 Go 微服务骨架 | 新增 | 已完成 |
+
+---
+
+## v1.5.0（2026-12-11）
+
+### 新增 XML 配置与拨号计划管理接口
+- 日期：2026-12-11
+- 类型：新增
+- 模块/文件：internal/pbx/repo/xmlconfig_repo.go、internal/pbx/service/xmlconfig_service.go、internal/pbx/service/dialplan_service.go、api/v1/fspbx/internal/{types/pbx.go,handler/xmlconfig/**,handler/dialplan/**,logic/xmlconfig/**,logic/dialplan/**,handler/routes.go,svc/servicecontext.go}
+- 变更内容：①repo 补齐 fs_xml_config 的 Insert/FindById/FindByKey/Update/Delete；②新增 XmlConfigService：校验 section/tag/key 字符集、xml_data 合法性与根节点必须等于 cfg_tag，新增/更新按唯一键 (section,tag,key) 做冲突检测，Resolve 提供启用中配置的精确查询；③新增 DialplanService 以 section=dialplan、tag=context、key=context 名薄封装配置表，提供列表/详情/新增/更新/删除/预览；④网关新增 /api/v1/xml-configs（list/get/create/update/delete/probe）与 /api/v1/dialplans（list/get/create/update/delete/preview）路由。
+- 原因/背景：分机目录与拨号计划原先只能直接操作数据库，缺少可审计的管理接口，前端无法维护 XML 模板。
+- 结果/影响：go build ./...、go vet ./...、gofmt -l 均无输出；配置写入后需调用 /api/v1/fs/reloadxml 或等待 FreeSWITCH 重新拉取才生效；dialplan 接口不会修改非 dialplan/context 记录。
+- 状态：已完成
+- 关联：CHANGELOG.md v1.5.0；docs/sql/02_fs_xml_config.sql
+- 备注/风险：xml_data 以片段存储（根节点=cfg_tag），完整 `<document>` 仅在 xml_curl 返回时由 wrapper 组装；section/tag/key 大小写敏感。
+
+### 扩展 xml_curl 支持多 section 分发
+- 日期：2026-12-11
+- 类型：修改
+- 模块/文件：internal/xmlcurl/directory.go、api/v1/fspbx/internal/handler/xmlcurl/xmlcurl.go、README.md、docs/sql/README.md
+- 变更内容：新增 DirectoryService.ResolveXml：directory 保持账号解析与 tb_sip_account 回落；dialplan/configuration/languages 等 section 按 section/tag/key 直查 fs_xml_config，命中后用 wrapSectionTemplate 包装为 `<document><section name="…">` 返回，存储内容本身是 `<document>` 时原样返回；未命中仍返回 404 让 FreeSWITCH fail-open。
+- 原因/背景：mod_xml_curl 可绑定 directory/dialplan/configuration 等多个 binding，此前仅支持 directory，拨号计划仍需落本地文件。
+- 结果/影响：同一 /xml_curl 入口可服务多类 XML 请求；未配置的 section 行为不变（404 回落本地）。
+- 状态：已完成
+- 关联：README.md「xml_curl 对接」
+- 备注/风险：fs_xml_config 使用 utf8mb4_bin，section/tag/key 必须与 FreeSWITCH 请求参数完全一致（含大小写）。
+
+### 新增 FreeSWITCH 实时查询接口
+- 日期：2026-12-11
+- 类型：新增
+- 模块/文件：api/v1/fspbx/internal/{types/pbx.go,handler/fs/fs.go,logic/fs/fs.go,handler/routes.go}
+- 变更内容：网关新增只读实时查询：GET /api/v1/fs/registrations（show registrations）、/api/v1/fs/channels（show channels）、/api/v1/fs/gateways（sofia status，可传 profile 限定）、/api/v1/fs/sofia-profiles（sofia status），统一返回 FreeSWITCH 原始文本 output；ESL 未启用/未连接按既有错误码返回。
+- 原因/背景：前端坐席与运维页面需要实时查看注册、通话与 sofia 网关状态，避免直接暴露任意 api 命令入口。
+- 结果/影响：接口只执行固定只读命令，profile 参数经正则校验后才拼接命令；ESL 关闭时接口返回参数错误提示。
+- 状态：已完成
+- 关联：CHANGELOG.md v1.5.0；api/v1/fspbx/doc/fspbx.api
+- 备注/风险：返回为 FreeSWITCH 原生文本格式，前端按文本渲染；网关状态依赖 sofia profile 已加载。
 
 ---
 
