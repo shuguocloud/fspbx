@@ -21,8 +21,8 @@
 
 类型        数量    其中进行中
 --------------------------------
-新增        5       0
-修改        4       0
+新增        6       0
+修改        5       0
 修复        1       0
 重构        0       0
 优化        0       0
@@ -30,20 +30,20 @@
 回滚        0       0
 升级        0       0
 --------------------------------
-合计        11      0
+合计        13      0
 
 进行中 / 待验证清单
 - 无
 
 最近 5 条变更
-当前累计变更 13 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+当前累计变更 15 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 日期          版本      标题                                    类型    状态
 --------------------------------------------------------------------------
+2026-12-11    v1.5.0    接入 JWT 登录鉴权                        新增    已完成
+2026-12-11    v1.5.0    对齐 XML 配置与拨号计划请求字段命名      修改    已完成
 2026-12-11    v1.5.0    修复 FreeSWITCH 实时查询接口未注册路由    修复    已完成
 2026-12-11    v1.5.0    补全 README 接口说明与前端联调约定       修改    已完成
 2026-12-11    v1.5.0    新增 XML 配置与拨号计划管理接口          新增    已完成
-2026-12-11    v1.5.0    扩展 xml_curl 支持多 section 分发       修改    已完成
-2026-12-11    v1.5.0    新增 FreeSWITCH 实时查询接口             新增    已完成
 
 ====================================================================
 
@@ -103,6 +103,28 @@ v1.5.0（2026-12-11）
 - 状态：已完成
 - 关联：docs/Project_Audit_And_Fix_Record.md 序号 006
 - 备注/风险：返回真实数据仍需 FreeSWITCH ESL 可达。
+
+接入 JWT 登录鉴权
+- 日期：2026-12-11
+- 类型：新增
+- 模块/文件：internal/auth/claims.go、internal/pbx/service/auth_service.go、api/v1/fspbx/internal/{middleware/jwt.go,types/auth.go,handler/auth/auth.go,logic/auth/auth.go,handler/routes.go,config/config.go,svc/servicecontext.go,fspbx.go,etc/fspbx-api.yaml}
+- 变更内容：①新增 JWT 签发与校验、内置演示账号（admin/admin123）；②新增 /api/v1/auth/login、/api/v1/auth/logout、/api/v1/auth/info；③新增鉴权中间件，login/logout/ping/xml_curl 走白名单，其余接口校验 Authorization: Bearer <token>；④配置新增 JwtAuth.AccessSecret/AccessExpire；⑤前端登录页由 mock 改为真实登录，token 持久化，401/10401 自动跳回登录页。
+- 原因/背景：此前登录仅为前端 mock，业务接口无鉴权，无法支撑多用户与权限演进。
+- 结果/影响：未带 token 访问业务接口返回 code=10401；登录后分机等接口正常；浏览器实测登录→工作台→分机列表全链路通过。
+- 状态：已完成
+- 关联：README「接口清单」「前端联调」；api/v1/fspbx/doc/fspbx.api
+- 备注/风险：仓库 AccessSecret 为占位符，部署时必须覆盖；JWT 无状态，登出仅由前端清理 token。
+
+对齐 XML 配置与拨号计划请求字段命名
+- 日期：2026-12-11
+- 类型：修改
+- 模块/文件：api/v1/fspbx/internal/{types/pbx.go,logic/xmlconfig/xmlconfig.go,logic/dialplan/dialplan.go}、api/v1/fspbx/doc/fspbx.api、README.md
+- 变更内容：XML 配置列表/新增/更新/探针请求字段由 section/tag/key 改为 cfgSection/cfgTag/cfgKey（JSON 同名）；拨号计划列表/新增/更新/预览的 context 改为 cfgKey；预览响应统一返回 dialplan 配置对象；同步更新 fspbx.api 与 README 示例，并补录鉴权接口文档。
+- 原因/背景：请求字段与表字段 fs_xml_config.cfg_* 对齐，避免同一语义两套命名；字段改名后 logic 未同步曾导致编译失败，已一并修正。
+- 结果/影响：go build ./... 通过、gofmt -l 无输出；前端接口层使用 cfg* 字段。
+- 状态：已完成
+- 关联：CHANGELOG v1.5.0；api/v1/fspbx/doc/fspbx.api
+- 备注/风险：属破坏性契约变更，旧调用方（section/tag/key、context）需同步升级；FreeSWITCH xml_curl 入参仍为 section/tag/key，不受影响。
 
 --------------------------------------------------------------------
 

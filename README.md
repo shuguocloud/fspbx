@@ -119,6 +119,9 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/ping` | 健康检查 |
+| POST | `/api/v1/auth/login` | 登录，返回 JWT（内置演示账号 admin/admin123） |
+| POST | `/api/v1/auth/logout` | 登出（JWT 无状态，前端清理 token） |
+| GET | `/api/v1/auth/info` | 当前登录用户信息 |
 | GET | `/api/v1/extensions` | 分机列表（page/pageSize/account/status） |
 | GET | `/api/v1/extensions/:account` | 分机详情 |
 | POST | `/api/v1/extensions` | 新增分机 |
@@ -135,8 +138,8 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 | POST | `/api/v1/lcr/probe` | 号码选路探测（最长前缀 + 费率/权重） |
 | GET | `/api/v1/cdrs` | 话单查询（时间范围/主叫/被叫/分页） |
 | GET | `/api/v1/cdrs/stats` | 话单统计（接通率/时长/挂断原因） |
-| GET | `/api/v1/xml-configs` | XML 配置列表（section/tag/key/enabled 过滤） |
-| GET | `/api/v1/xml-configs/probe` | 按 section/tag/key 模拟 xml_curl 查询 |
+| GET | `/api/v1/xml-configs` | XML 配置列表（cfgSection/cfgTag/cfgKey/enabled 过滤） |
+| GET | `/api/v1/xml-configs/probe` | 按 cfgSection/cfgTag/cfgKey 模拟 xml_curl 查询 |
 | GET | `/api/v1/xml-configs/:id` | XML 配置详情 |
 | POST | `/api/v1/xml-configs` | 新增 XML 配置（根节点须等于 tag） |
 | PUT | `/api/v1/xml-configs/:id` | 更新 XML 配置 |
@@ -144,7 +147,7 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 | GET | `/api/v1/dialplans` | 拨号计划（context）列表 |
 | GET | `/api/v1/dialplans/preview` | 预览启用中的 context XML |
 | GET | `/api/v1/dialplans/:id` | 拨号计划详情 |
-| POST | `/api/v1/dialplans` | 新增拨号计划（section=dialplan、tag=context） |
+| POST | `/api/v1/dialplans` | 新增拨号计划（cfgKey 即 context 名） |
 | PUT | `/api/v1/dialplans/:id` | 更新拨号计划 |
 | DELETE | `/api/v1/dialplans/:id` | 删除拨号计划 |
 | GET | `/api/v1/fs/status` | ESL 连接状态 |
@@ -193,7 +196,7 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 - `/api/v1/xml-configs` 面向任意 section；`/api/v1/dialplans` 是固定 `section=dialplan`、`tag=context` 的薄封装，`context` 即 `cfg_key`。
 - 写入前校验 XML 可解析且根节点与 tag 一致，避免坏配置导致 FreeSWITCH 解析失败。
 - 写入或启停后调用 `POST /api/v1/fs/reloadxml`（或等待 FreeSWITCH 重新拉取）生效。
-- 不触发 FreeSWITCH 即可验证命中：`GET /api/v1/xml-configs/probe?section=dialplan&tag=context&key=default`。
+- 不触发 FreeSWITCH 即可验证命中：`GET /api/v1/xml-configs/probe?cfgSection=dialplan&cfgTag=context&cfgKey=default`。
 
 新增 dialplan 示例：
 
@@ -208,7 +211,7 @@ curl -X POST "http://127.0.0.1:48890/api/v1/dialplans" \
 - 前端仓库：`D:\work\go\src\github.com\shuguocloud\fs\fspbx-app`（Vue3 + Vite + TypeScript + Element Plus），开发端口 5173。
 - `vite.config.*` 已配置代理：`/api`、`/xml_curl` → `VITE_PROXY_TARGET`（默认 `http://localhost:48890`）；后端路由自带 `/api/v1` 前缀，不需要 rewrite。
 - 现有页面与接口对应：`/extension/list` → `/api/v1/extensions`、`/gateway/trunk` → `/api/v1/gateways`、`/lcr/rules` → `/api/v1/lcr/rules`、`/cdr/list` → `/api/v1/cdrs`、`/fs/status` → `/api/v1/fs/*`。
-- 登录当前为前端 mock，后续接入后端鉴权时替换 `src/api` 与登录逻辑即可。
+- 登录已接入后端 JWT：`/login` 调 `/api/v1/auth/login`，token 存 localStorage，请求头 `Authorization: Bearer <token>`；401/10401 时自动跳回登录页。内置演示账号 `admin/admin123`。
 - 启动顺序：先起 `fspbx-api`（48890），再 `npm run dev`；跨域直连时需将前端地址加入 `CorsAllowOrigins`。
 
 ## 端口规划

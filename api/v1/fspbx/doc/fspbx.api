@@ -31,6 +31,47 @@ service fspbx-api {
 	get /ping (PingReq) returns (Response)
 }
 
+// ========================= 鉴权 =========================
+
+type LoginReq {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type UserInfo {
+	Username string `json:"username"`
+	Name     string `json:"name"`
+	Role     string `json:"role"`
+}
+
+type LoginResp {
+	Token     string   `json:"token"`
+	ExpiresIn int64    `json:"expiresIn"`
+	User      UserInfo `json:"user"`
+}
+
+type LogoutReq {}
+
+type GetUserInfoReq {}
+
+@server (
+	prefix: api/v1
+	group:  auth
+)
+service fspbx-api {
+	@doc "登录（内置演示账号 admin/admin123）"
+	@handler LoginHandler
+	post /auth/login (LoginReq) returns (Response)
+
+	@doc "登出（JWT 无状态，仅前端清理 token）"
+	@handler LogoutHandler
+	post /auth/logout (LogoutReq) returns (Response)
+
+	@doc "当前登录用户"
+	@handler InfoHandler
+	get /auth/info (GetUserInfoReq) returns (Response)
+}
+
 // ========================= 分机 =========================
 
 type ListExtensionsReq {
@@ -241,12 +282,12 @@ service fspbx-api {
 // ========================= XML 配置 =========================
 
 type ListXmlConfigsReq {
-	Page     int64  `form:"page,optional"`
-	PageSize int64  `form:"pageSize,optional"`
-	Section  string `form:"section,optional"`
-	Tag      string `form:"tag,optional"`
-	Key      string `form:"key,optional"`
-	Enabled  string `form:"enabled,optional"`
+	Page       int64  `form:"page,optional"`
+	PageSize   int64  `form:"pageSize,optional"`
+	CfgSection string `form:"cfgSection,optional"`
+	CfgTag     string `form:"cfgTag,optional"`
+	CfgKey     string `form:"cfgKey,optional"`
+	Enabled    string `form:"enabled,optional"`
 }
 
 type GetXmlConfigReq {
@@ -254,20 +295,20 @@ type GetXmlConfigReq {
 }
 
 type CreateXmlConfigReq {
-	Section string `json:"section"`
-	Tag     string `json:"tag"`
-	Key     string `json:"key"`
-	XmlData string `json:"xmlData"`
-	Enabled int64  `json:"enabled,optional"`
+	CfgSection string `json:"cfgSection"`
+	CfgTag     string `json:"cfgTag"`
+	CfgKey     string `json:"cfgKey"`
+	XmlData    string `json:"xmlData"`
+	Enabled    int64  `json:"enabled,optional"`
 }
 
 type UpdateXmlConfigReq {
-	Id      uint64 `path:"id"`
-	Section string `json:"section"`
-	Tag     string `json:"tag"`
-	Key     string `json:"key"`
-	XmlData string `json:"xmlData"`
-	Enabled int64  `json:"enabled,optional"`
+	Id         uint64 `path:"id"`
+	CfgSection string `json:"cfgSection"`
+	CfgTag     string `json:"cfgTag"`
+	CfgKey     string `json:"cfgKey"`
+	XmlData    string `json:"xmlData"`
+	Enabled    int64  `json:"enabled,optional"`
 }
 
 type DeleteXmlConfigReq {
@@ -275,9 +316,9 @@ type DeleteXmlConfigReq {
 }
 
 type ProbeXmlConfigReq {
-	Section string `form:"section"`
-	Tag     string `form:"tag"`
-	Key     string `form:"key"`
+	CfgSection string `form:"cfgSection"`
+	CfgTag     string `form:"cfgTag"`
+	CfgKey     string `form:"cfgKey"`
 }
 
 @server (
@@ -315,7 +356,7 @@ service fspbx-api {
 type ListDialplansReq {
 	Page     int64  `form:"page,optional"`
 	PageSize int64  `form:"pageSize,optional"`
-	Context  string `form:"context,optional"`
+	CfgKey   string `form:"cfgKey,optional"`
 	Enabled  string `form:"enabled,optional"`
 }
 
@@ -324,14 +365,14 @@ type GetDialplanReq {
 }
 
 type CreateDialplanReq {
-	Context string `json:"context"`
+	CfgKey  string `json:"cfgKey"`
 	XmlData string `json:"xmlData"`
 	Enabled int64  `json:"enabled,optional"`
 }
 
 type UpdateDialplanReq {
 	Id      uint64 `path:"id"`
-	Context string `json:"context"`
+	CfgKey  string `json:"cfgKey"`
 	XmlData string `json:"xmlData"`
 	Enabled int64  `json:"enabled,optional"`
 }
@@ -341,7 +382,7 @@ type DeleteDialplanReq {
 }
 
 type PreviewDialplanReq {
-	Context string `form:"context"`
+	CfgKey string `form:"cfgKey"`
 }
 
 @server (
