@@ -4,6 +4,7 @@ package handler
 import (
 	"net/http"
 
+	auth "fspbx/api/v1/fspbx/internal/handler/auth"
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
@@ -19,6 +20,27 @@ import (
 )
 
 func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
+	// auth 路由组：login/logout/info。login 不放 JWT 中间件（白名单在 middleware 层处理）。
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/auth/login",
+				Handler: auth.LoginHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/auth/logout",
+				Handler: auth.LogoutHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/auth/info",
+				Handler: auth.InfoHandler(serverCtx),
+			},
+		},
+	)
+
 	engine.AddRoutes(
 		[]rest.Route{
 			{

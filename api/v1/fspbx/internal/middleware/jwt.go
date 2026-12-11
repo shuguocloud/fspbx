@@ -1,0 +1,79 @@
+package middleware
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	logic "fspbx/api/v1/fspbx/internal/logic/auth"
+	"fspbx/api/v1/fspbx/internal/svc"
+	"fspbx/internal/auth"
+	"fspbx/pkg/xhttp"
+)
+
+var (
+	errMissingAuth = errors.New("missing Authorization header")
+	errEmptyToken  = errors.New("empty bearer token")
+)
+
+// JwtMiddleware 全局 JWT 校验中间件。
+// - 白名单路径（login / logout / ping / xml_curl）直接放行
+// - 其它路径必须携带合法 Authorization: Bearer <token>
+// - 校验通过后把 Claims 注入 context，供业务 handler 使用
+func JwtMiddleware(svcCtx *svc.ServiceContext) func(next http.HandlerFunc) http.HandlerFunc {
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Path
+
+			// 白名单：登录/登出/ping/xml_curl 不需要 token
+			if isWhitelisted(path) {
+				next(w, r)
+				return
+			}
+
+			authHeader := r.Header.Get("Authorization")
+			if authHeader == "" {
+				xhttp.ParamAuthorizeErrorResult("JwtMiddleware", r, w, errMissingAuth)
+				return
+			}
+
+			// 支持 "Bearer xxx" 或直接 "xxx"
+			var token string
+			if strings.HasPrefix(authHeader, "Bearer ") {
+				token = strings.TrimPrefix(authHeader, "Bearer ")
+			} else {
+				token = authHeader
+			}
+			token = strings.TrimSpace(token)
+			if token == "" {
+				xhttp.ParamAuthorizeErrorResult("JwtMiddleware", r, w, errEmptyToken)
+				return
+			}
+
+			claims, err := auth.ParseToken(svcCtx.Config.JwtAuth.AccessSecret, token)
+			if err != nil {
+				xhttp.ParamAuthorizeErrorResult("JwtMiddleware", r, w, err)
+				return
+			}
+
+			// 把 Claims 注入 context，handler 里通过 logic.ContextWithClaims 取值
+			ctx := logic.ContextWithClaims(r.Context(), claims)
+			next(w, r.WithContext(ctx))
+		}
+	}
+}
+
+// isWhitelisted 静态白名单匹配。
+func isWhitelisted(path string) bool {
+	switch path {
+	case "/api/v1/auth/login":
+		return true
+	case "/api/v1/auth/logout":
+		return true
+	case "/api/v1/ping":
+		return true
+	case "/xml_curl":
+		return true
+	}
+	return false
+}

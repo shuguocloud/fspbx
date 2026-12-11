@@ -27,6 +27,7 @@ type ServiceContext struct {
 	LcrRepo       *repo.LcrRepo
 	CdrRepo       *repo.CdrRepo
 
+	AuthService      *service.AuthService
 	ExtensionService *service.ExtensionService
 	GatewayService   *service.GatewayService
 	LcrService       *service.LcrService
@@ -64,6 +65,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		LcrRepo:       lcrRepo,
 		CdrRepo:       cdrRepo,
 
+		AuthService:      service.NewAuthService(),
 		ExtensionService: service.NewExtensionService(extensionRepo),
 		GatewayService:   service.NewGatewayService(extensionRepo, eslClient),
 		LcrService:       service.NewLcrService(lcrRepo),

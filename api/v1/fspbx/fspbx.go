@@ -8,6 +8,7 @@ import (
 
 	"fspbx/api/v1/fspbx/internal/config"
 	"fspbx/api/v1/fspbx/internal/handler"
+	"fspbx/api/v1/fspbx/internal/middleware"
 	"fspbx/api/v1/fspbx/internal/svc"
 	"fspbx/pkg/tools"
 
@@ -63,6 +64,10 @@ func main() {
 			next(w, r.WithContext(gCtx))
 		}
 	})
+
+	// 全局 JWT 鉴权中间件。白名单路径（login/logout/ping/xml_curl）在 middleware 内部放行。
+	server.Use(middleware.JwtMiddleware(ctx))
+
 	handler.RegisterHandlers(server, ctx)
 
 	fmt.Printf("Starting server at %s:%d...\n", c.Host, c.Port)

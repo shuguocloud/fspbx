@@ -9,7 +9,8 @@ import (
 type Config struct {
 	rest.RestConf
 
-	Auth struct {
+	// JwtAuth 自定义 JWT 配置（避免与 go-zero rest.RestConf.Auth 字段重名导致内置鉴权误触发）
+	JwtAuth struct {
 		AccessSecret string
 		AccessExpire int64
 	}

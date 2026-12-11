@@ -9,8 +9,8 @@ MaxBytes: 104857600
 Timeout: 30000
 CorsAllowOrigins: ["http://127.0.0.1:8080"]
 
-# jwtAuth
-Auth:
+# jwtAuth（自定义 JWT，不走 go-zero RestConf.Auth 内置鉴权）
+JwtAuth:
   AccessSecret: change-me-to-a-random-secret
   AccessExpire: 86400
 
