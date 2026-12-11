@@ -1,0 +1,225 @@
+package types
+
+import (
+	"fspbx/internal/esl"
+	"fspbx/internal/pbx/model"
+	"fspbx/internal/pbx/repo"
+	"fspbx/internal/pbx/service"
+)
+
+// ---------- 分机 ----------
+
+type ListExtensionsReq struct {
+	Page     int64  `form:"page,optional"`
+	PageSize int64  `form:"pageSize,optional"`
+	Account  string `form:"account,optional"`
+	Status   string `form:"status,optional"`
+}
+
+type ListExtensionsResp struct {
+	List     []model.SipAccount `json:"list"`
+	Total    int64              `json:"total"`
+	Page     int64              `json:"page"`
+	PageSize int64              `json:"pageSize"`
+}
+
+type GetExtensionReq struct {
+	Account string `path:"account"`
+}
+
+type ExtensionResp struct {
+	Extension *model.SipAccount `json:"extension"`
+}
+
+type CreateExtensionReq struct {
+	Account  string `json:"account"`
+	Password string `json:"password"`
+	Status   int64  `json:"status,optional"`
+}
+
+type UpdateExtensionReq struct {
+	Account  string `path:"account"`
+	Password string `json:"password,optional"`
+	Status   int64  `json:"status,optional"`
+}
+
+type DeleteExtensionReq struct {
+	Account string `path:"account"`
+}
+
+type GetExtensionRegistrationReq struct {
+	Account string `path:"account"`
+}
+
+type ExtensionRegistrationResp struct {
+	Account    string `json:"account"`
+	Status     int64  `json:"status"`
+	Registered bool   `json:"registered"`
+	Contact    string `json:"contact,omitempty"`
+	Hostpart   string `json:"hostpart,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// ---------- 网关 ----------
+
+type ListGatewaysReq struct{}
+
+type ListGatewaysResp struct {
+	List []service.GatewayItem `json:"list"`
+}
+
+type GetGatewayContactReq struct {
+	Account string `path:"account"`
+}
+
+type GatewayContactResp struct {
+	Gateway *service.GatewayItem `json:"gateway"`
+}
+
+type RouteGatewayReq struct {
+	Account     string `path:"account"`
+	Destination string `json:"destination"`
+}
+
+type RouteGatewayResp struct {
+	Route *service.RouteResult `json:"route"`
+}
+
+// ---------- LCR ----------
+
+type ListLcrRulesReq struct {
+	Page       int64  `form:"page,optional"`
+	PageSize   int64  `form:"pageSize,optional"`
+	LcrProfile string `form:"lcrProfile,optional"`
+	Prefix     string `form:"prefix,optional"`
+	Enabled    string `form:"enabled,optional"`
+}
+
+type ListLcrRulesResp struct {
+	List     []model.FsLcrRule `json:"list"`
+	Total    int64             `json:"total"`
+	Page     int64             `json:"page"`
+	PageSize int64             `json:"pageSize"`
+}
+
+type CreateLcrRuleReq struct {
+	LcrProfile    string  `json:"lcrProfile,optional"`
+	Prefix        string  `json:"prefix"`
+	GwName        string  `json:"gwName"`
+	Rate          float64 `json:"rate,optional"`
+	Weight        int64   `json:"weight,optional"`
+	Priority      int64   `json:"priority,optional"`
+	StripDigits   int64   `json:"stripDigits,optional"`
+	Prepend       string  `json:"prepend,optional"`
+	Append        string  `json:"append,optional"`
+	EffectiveFrom string  `json:"effectiveFrom,optional"`
+	EffectiveTo   string  `json:"effectiveTo,optional"`
+	Enabled       int64   `json:"enabled,optional"`
+	Remark        string  `json:"remark,optional"`
+}
+
+type UpdateLcrRuleReq struct {
+	Id            uint64  `path:"id"`
+	LcrProfile    string  `json:"lcrProfile,optional"`
+	Prefix        string  `json:"prefix"`
+	GwName        string  `json:"gwName"`
+	Rate          float64 `json:"rate,optional"`
+	Weight        int64   `json:"weight,optional"`
+	Priority      int64   `json:"priority,optional"`
+	StripDigits   int64   `json:"stripDigits,optional"`
+	Prepend       string  `json:"prepend,optional"`
+	Append        string  `json:"append,optional"`
+	EffectiveFrom string  `json:"effectiveFrom,optional"`
+	EffectiveTo   string  `json:"effectiveTo,optional"`
+	Enabled       int64   `json:"enabled,optional"`
+	Remark        string  `json:"remark,optional"`
+}
+
+type DeleteLcrRuleReq struct {
+	Id uint64 `path:"id"`
+}
+
+type LcrRuleResp struct {
+	Rule *model.FsLcrRule `json:"rule"`
+}
+
+type ProbeLcrReq struct {
+	Profile string `json:"profile,optional"`
+	Number  string `json:"number"`
+	Limit   int64  `json:"limit,optional"`
+}
+
+type ProbeLcrResp struct {
+	List []service.ProbeItem `json:"list"`
+}
+
+// ---------- 话单 ----------
+
+type ListCdrsReq struct {
+	Page        int64  `form:"page,optional"`
+	PageSize    int64  `form:"pageSize,optional"`
+	StartTime   string `form:"startTime,optional"`
+	EndTime     string `form:"endTime,optional"`
+	Caller      string `form:"caller,optional"`
+	Destination string `form:"destination,optional"`
+	Context     string `form:"context,optional"`
+}
+
+type ListCdrsResp struct {
+	List     []model.Cdr `json:"list"`
+	Total    int64       `json:"total"`
+	Page     int64       `json:"page"`
+	PageSize int64       `json:"pageSize"`
+}
+
+type CdrStatsReq struct {
+	StartTime   string `form:"startTime,optional"`
+	EndTime     string `form:"endTime,optional"`
+	Caller      string `form:"caller,optional"`
+	Destination string `form:"destination,optional"`
+	Context     string `form:"context,optional"`
+}
+
+type CdrStatsResp struct {
+	Stats *repo.CdrStats `json:"stats"`
+}
+
+// ---------- FreeSWITCH 运维 ----------
+
+type FsStatusReq struct{}
+
+type FsStatusResp struct {
+	Status esl.Status `json:"status"`
+}
+
+type FsApiReq struct {
+	Command string `json:"command"`
+}
+
+type FsApiResp struct {
+	Output string `json:"output"`
+}
+
+type FsBgapiResp struct {
+	Reply string `json:"reply"`
+}
+
+type FsEventsReq struct {
+	Limit int64 `form:"limit,optional"`
+}
+
+type FsEventsResp struct {
+	Events []esl.Event `json:"events"`
+}
+
+type FsReloadXmlReq struct{}
+
+type FsReloadXmlResp struct {
+	Output string `json:"output"`
+}
+
+// ---------- 通用 ----------
+
+type DeleteResp struct {
+	Affected int64 `json:"affected"`
+}

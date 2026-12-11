@@ -4,7 +4,13 @@ package handler
 import (
 	"net/http"
 
+	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
+	extension "fspbx/api/v1/fspbx/internal/handler/extension"
+	fs "fspbx/api/v1/fspbx/internal/handler/fs"
+	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
+	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
+	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
 	"fspbx/api/v1/fspbx/internal/svc"
 
 	"github.com/shuguocloud/go-zero/rest"
@@ -17,6 +23,151 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodGet,
 				Path:    "/api/v1/ping",
 				Handler: system.PingHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/extensions",
+				Handler: extension.ListExtensionsHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/extensions/:account",
+				Handler: extension.GetExtensionHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/extensions",
+				Handler: extension.CreateExtensionHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPut,
+				Path:    "/api/v1/extensions/:account",
+				Handler: extension.UpdateExtensionHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodDelete,
+				Path:    "/api/v1/extensions/:account",
+				Handler: extension.DeleteExtensionHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/extensions/:account/registration",
+				Handler: extension.GetRegistrationHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/gateways",
+				Handler: gateway.ListGatewaysHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/gateways/:account/contact",
+				Handler: gateway.GetGatewayContactHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/gateways/:account/route",
+				Handler: gateway.RouteGatewayHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/lcr/rules",
+				Handler: lcr.ListLcrRulesHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/lcr/rules",
+				Handler: lcr.CreateLcrRuleHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPut,
+				Path:    "/api/v1/lcr/rules/:id",
+				Handler: lcr.UpdateLcrRuleHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodDelete,
+				Path:    "/api/v1/lcr/rules/:id",
+				Handler: lcr.DeleteLcrRuleHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/lcr/probe",
+				Handler: lcr.ProbeLcrHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/cdrs",
+				Handler: cdr.ListCdrsHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/cdrs/stats",
+				Handler: cdr.CdrStatsHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/fs/status",
+				Handler: fs.FsStatusHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/fs/api",
+				Handler: fs.FsApiHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/fs/bgapi",
+				Handler: fs.FsBgapiHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/fs/events",
+				Handler: fs.FsEventsHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/fs/reloadxml",
+				Handler: fs.FsReloadXmlHandler(serverCtx),
+			},
+		},
+	)
+
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/xml_curl",
+				Handler: xmlcurl.XmlCurlHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/xml_curl",
+				Handler: xmlcurl.XmlCurlHandler(serverCtx),
 			},
 		},
 	)

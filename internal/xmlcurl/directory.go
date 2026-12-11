@@ -1,0 +1,263 @@
+// Package xmlcurl 生成 FreeSWITCH xml_curl 所需的 directory XML。
+// 生成规则严格对齐 freeswitch_src/docs/install/scripts/gen_dir_user_xml.lua。
+package xmlcurl
+
+import (
+	"context"
+	"encoding/xml"
+	"strings"
+
+	"fspbx/internal/pbx/repo"
+
+	"github.com/shuguocloud/go-zero/core/logx"
+)
+
+// DefaultExtensionPassword 自动建档/密码缺失时使用的默认密码，与 gen_dir_user_xml.lua 保持一致。
+// 该值属于业务约定而非密钥，部署后应通过分机管理接口重置。
+const DefaultExtensionPassword = "1234"
+
+// directory 节点结构，字段顺序对齐 lua 输出。
+type directoryDocument struct {
+	XMLName xml.Name         `xml:"document"`
+	Type    string           `xml:"type,attr"`
+	Section directorySection `xml:"section"`
+}
+
+type directorySection struct {
+	Name   string          `xml:"name,attr"`
+	Domain directoryDomain `xml:"domain"`
+}
+
+type directoryDomain struct {
+	Name   string          `xml:"name,attr"`
+	Params directoryParams `xml:"params"`
+	Groups directoryGroups `xml:"groups"`
+}
+
+type directoryGroups struct {
+	Group directoryGroup `xml:"group"`
+}
+
+type directoryGroup struct {
+	Name  string         `xml:"name,attr"`
+	Users directoryUsers `xml:"users"`
+}
+
+type directoryUsers struct {
+	User directoryUser `xml:"user"`
+}
+
+type directoryUser struct {
+	Id        string             `xml:"id,attr"`
+	Params    directoryParams    `xml:"params"`
+	Variables directoryVariables `xml:"variables"`
+}
+
+type directoryParams struct {
+	Param []directoryParam `xml:"param"`
+}
+
+type directoryParam struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:"value,attr"`
+}
+
+type directoryVariables struct {
+	Variable []directoryVariable `xml:"variable"`
+}
+
+type directoryVariable struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:"value,attr"`
+}
+
+// DirectoryService 目录解析：优先 fs_xml_config 模板，其次 tb_sip_account。
+type DirectoryService struct {
+	extRepo *repo.ExtensionRepo
+	xmlRepo *repo.XmlConfigRepo
+}
+
+func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRepo) *DirectoryService {
+	return &DirectoryService{extRepo: extRepo, xmlRepo: xmlRepo}
+}
+
+// Resolve 处理 directory 请求。
+// 返回 (xml, true, nil) 表示命中并应返回 XML；
+// 返回 ("", false, nil) 表示未命中，应让 FreeSWITCH fail-open 回落本地 XML。
+func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domain, user string) (string, bool, error) {
+	if section != "" && section != "directory" {
+		return "", false, nil
+	}
+
+	account, domainName := splitAccountDomain(user, key, domain)
+	if account == "" || domainName == "" {
+		logx.WithContext(ctx).Infof("[xmlcurl] missing user/domain, skip. user=%q key=%q domain=%q", user, key, domain)
+		return "", false, nil
+	}
+
+	// 1) fs_xml_config 模板优先：先精确 user@domain，再退化到纯号码。
+	if s.xmlRepo != nil {
+		if xmlData, ok, err := s.lookupTemplate(ctx, account, domainName); err != nil {
+			return "", false, err
+		} else if ok {
+			return wrapUserTemplate(xmlData, domainName), true, nil
+		}
+	}
+
+	// 2) 回落 tb_sip_account 动态生成。
+	row, err := s.extRepo.FindByAccount(ctx, account)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			logx.WithContext(ctx).Infof("[xmlcurl] account %q not found, fallback to local xml", account)
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if row.Status != 0 {
+		logx.WithContext(ctx).Infof("[xmlcurl] account %q disabled(status=%d), deny", account, row.Status)
+		return "", false, nil
+	}
+
+	password := row.Password
+	if password == "" {
+		password = DefaultExtensionPassword
+	}
+
+	xmlData, err := buildDirectoryXML(account, password, domainName)
+	if err != nil {
+		return "", false, err
+	}
+
+	return xmlData, true, nil
+}
+
+func (s *DirectoryService) lookupTemplate(ctx context.Context, account, domain string) (string, bool, error) {
+	keys := []string{account + "@" + domain, account}
+	for _, key := range keys {
+		cfg, err := s.xmlRepo.Find(ctx, "directory", "user", key)
+		if err != nil {
+			if repo.IsNotFound(err) {
+				continue
+			}
+			return "", false, err
+		}
+		if strings.TrimSpace(cfg.XmlData) == "" {
+			continue
+		}
+		return cfg.XmlData, true, nil
+	}
+
+	return "", false, nil
+}
+
+// splitAccountDomain 从 user/key/domain 中解析出账号与域名。
+func splitAccountDomain(user, key, domain string) (string, string) {
+	account := strings.TrimSpace(user)
+	domainName := strings.TrimSpace(domain)
+
+	if account == "" {
+		candidate := strings.TrimSpace(key)
+		if idx := strings.LastIndex(candidate, "@"); idx > 0 {
+			account = candidate[:idx]
+			if domainName == "" {
+				domainName = candidate[idx+1:]
+			}
+		} else {
+			account = candidate
+		}
+	}
+
+	if account == "" {
+		return "", ""
+	}
+	if domainName == "" {
+		return "", ""
+	}
+
+	return account, domainName
+}
+
+// buildDirectoryXML 按 lua 的节点与变量清单生成完整 directory XML。
+func buildDirectoryXML(account, password, domain string) (string, error) {
+	doc := directoryDocument{
+		Type: "freeswitch/xml",
+		Section: directorySection{
+			Name: "directory",
+			Domain: directoryDomain{
+				Name: domain,
+				Params: directoryParams{
+					Param: []directoryParam{
+						{
+							Name:  "dial-string",
+							Value: "{presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(${dialed_user}@${dialed_domain})}",
+						},
+					},
+				},
+				Groups: directoryGroups{
+					Group: directoryGroup{
+						Name: "default",
+						Users: directoryUsers{
+							User: directoryUser{
+								Id: account,
+								Params: directoryParams{
+									Param: []directoryParam{
+										{Name: "password", Value: password},
+										{Name: "vm-password", Value: password},
+									},
+								},
+								Variables: directoryVariables{
+									Variable: []directoryVariable{
+										{Name: "toll_allow", Value: "domestic,international,local"},
+										{Name: "accountcode", Value: account},
+										{Name: "user_context", Value: "default"},
+										{Name: "directory-visible", Value: "true"},
+										{Name: "directory-exten-visible", Value: "true"},
+										{Name: "limit_max", Value: "15"},
+										{Name: "effective_caller_id_name", Value: "Extension " + account},
+										{Name: "effective_caller_id_number", Value: account},
+										{Name: "outbound_caller_id_name", Value: account},
+										{Name: "outbound_caller_id_number", Value: account},
+										{Name: "callgroup", Value: "techsupport"},
+										{Name: "sip-force-contact", Value: "NDLB-connectile-dysfunction"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	raw, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return "", err
+	}
+
+	return xml.Header + string(raw), nil
+}
+
+// wrapUserTemplate 将 fs_xml_config 中存储的 <user> 片段包装成完整 document。
+// 若模板本身已是完整 document，则原样返回。
+func wrapUserTemplate(xmlData, domain string) string {
+	trimmed := strings.TrimSpace(xmlData)
+	if strings.Contains(trimmed, "<document") {
+		return trimmed
+	}
+
+	var b strings.Builder
+	b.WriteString(xml.Header)
+	b.WriteString(`<document type="freeswitch/xml">`)
+	b.WriteString(`<section name="directory">`)
+	b.WriteString(`<domain name="`)
+	_ = xml.EscapeText(&b, []byte(domain))
+	b.WriteString(`">`)
+	b.WriteString(`<groups><group name="default"><users>`)
+	b.WriteString(trimmed)
+	b.WriteString(`</users></group></groups>`)
+	b.WriteString(`</domain>`)
+	b.WriteString(`</section>`)
+	b.WriteString(`</document>`)
+
+	return b.String()
+}

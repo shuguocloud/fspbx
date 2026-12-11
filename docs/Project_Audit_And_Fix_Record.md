@@ -12,18 +12,18 @@
 ---
 
 ## 📊 总览统计（AI每次扫描/更新后自动刷新）
-- 最近扫描日期：2026-10-30
-- 待修复总数：2
+- 最近扫描日期：2026-12-11
+- 待修复总数：5
 - 修复中总数：0
 - 已修复总数：0
 - 暂缓总数：0
 - 缺陷分类统计：
   - Bug：1
-  - 性能隐患：1
+  - 性能隐患：2
   - 编码规范问题：0
-  - 安全风险：0
-  - 架构隐患：0
-- 优先级分布：P0=1 / P1=1 / P2=0 / P3=0
+  - 安全风险：1
+  - 架构隐患：1
+- 优先级分布：P0=1 / P1=3 / P2=1 / P3=0
 
 ---
 
@@ -86,6 +86,63 @@
 - related_files：dao/sql.go
 - change_date：
 - verify_method：压测 + 长时间稳定性测试
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：
+
+---
+
+### 序号：003
+- scan_date：2026-12-11
+- module：tb_sip_account（分机账号表）
+- priority：P1
+- introduced_version：v1.4.0
+- original_problem：account 无唯一约束，仅 (account,status) 普通索引；并发自动建档/新增分机时两次查询都可能未命中并各自 INSERT，产生重复账号
+- problem_type：安全风险
+- root_cause：表结构缺少 UNIQUE(account)，注册链路（gen_dir_user_xml.lua）与 Go 侧新增分机均无数据库级去重
+- fix_solution：清理历史重复后为 account 增加 UNIQUE KEY，Go 侧 Create 先查后插并依赖唯一键兜底；(DDL 参考见 docs/sql/01_tb_sip_account.sql)
+- related_files：internal/pbx/service/extension_service.go、internal/pbx/repo/extension_repo.go、docs/sql/01_tb_sip_account.sql
+- change_date：
+- verify_method：并发压测新增同账号，确认仅 1 条成功、其余返回唯一键冲突
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：
+
+---
+
+### 序号：004
+- scan_date：2026-12-11
+- module：cdr（话单分区表）
+- priority：P1
+- introduced_version：v1.4.0
+- original_problem：cdr 按天 RANGE 分区，但仓库内无分区滚动脚本与定时任务说明，最后一个分区用尽后写入直接失败
+- problem_type：架构隐患
+- root_cause：部署缺少每日 ADD PARTITION 的运维编排，且表上禁止 MAXVALUE 分区（存在即无法再 ADD）
+- fix_solution：补齐每日提前创建未来 2 天分区的滚动脚本并纳入 cron；用 docs/sql/04_cdr.sql 的巡检 SQL 监控 days_ahead
+- related_files：internal/pbx/repo/cdr_repo.go、docs/sql/04_cdr.sql
+- change_date：
+- verify_method：模拟跨天写入，确认新分区已提前创建；巡检 days_ahead >= 2
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：
+
+---
+
+### 序号：005
+- scan_date：2026-12-11
+- module：FreeSWITCH RTP 端口配置
+- priority：P2
+- introduced_version：v1.4.0
+- original_problem：若 RTP 端口区间配置为 40000-41000，可用偶数端口不足以支撑 3000 并发，高并发时出现单通/无声
+- problem_type：性能隐患
+- root_cause：端口区间按 1000 个端口规划，未按 2×并发数（每路一收一发）预留
+- fix_solution：按 2×并发数扩展端口区间或启用动态端口；在部署文档中固化容量口径
+- related_files：docs/sql/README.md
+- change_date：
+- verify_method：压测 3000 并发放音，观察 RTP 端口分配失败计数为 0
 - verify_result：
 - status：待修复
 - changelog_synced：false

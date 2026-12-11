@@ -1,0 +1,115 @@
+package repo
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+
+	"fspbx/internal/pbx/model"
+
+	"github.com/shuguocloud/go-zero/core/stores/sqlx"
+)
+
+// ExtensionQuery 分机列表查询条件，字段为零值时不参与过滤。
+type ExtensionQuery struct {
+	Account string
+	Status  *int64
+	Offset  int64
+	Limit   int64
+}
+
+// ExtensionRepo 基于 FS 库 tb_sip_account 的分机数据访问。
+type ExtensionRepo struct {
+	conn sqlx.SqlConn
+}
+
+func NewExtensionRepo(conn sqlx.SqlConn) *ExtensionRepo {
+	return &ExtensionRepo{conn: conn}
+}
+
+// FindByAccount 按账号查询，不存在返回 sqlx.ErrNotFound。
+func (r *ExtensionRepo) FindByAccount(ctx context.Context, account string) (*model.SipAccount, error) {
+	var row model.SipAccount
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT id, account, password, status FROM tb_sip_account WHERE account = ? LIMIT 1", account)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// List 分页查询分机，返回当页数据与总数。
+func (r *ExtensionRepo) List(ctx context.Context, q ExtensionQuery) ([]model.SipAccount, int64, error) {
+	var (
+		where []string
+		args  []interface{}
+	)
+	if q.Account != "" {
+		where = append(where, "account = ?")
+		args = append(args, q.Account)
+	}
+	if q.Status != nil {
+		where = append(where, "status = ?")
+		args = append(args, *q.Status)
+	}
+
+	cond := ""
+	if len(where) > 0 {
+		cond = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int64
+	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM tb_sip_account"+cond, args...); err != nil {
+		return nil, 0, err
+	}
+
+	var rows []model.SipAccount
+	listSQL := "SELECT id, account, password, status FROM tb_sip_account" + cond +
+		" ORDER BY id ASC LIMIT ? OFFSET ?"
+	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
+	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
+		return nil, 0, err
+	}
+
+	return rows, total, nil
+}
+
+// Insert 新增分机，返回自增主键。
+func (r *ExtensionRepo) Insert(ctx context.Context, account, password string, status int64) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO tb_sip_account (account, password, status) VALUES (?, ?, ?)",
+		account, password, status)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// Update 按账号更新密码与状态。
+func (r *ExtensionRepo) Update(ctx context.Context, account, password string, status int64) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE tb_sip_account SET password = ?, status = ? WHERE account = ?",
+		password, status, account)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// Delete 按账号删除。
+func (r *ExtensionRepo) Delete(ctx context.Context, account string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM tb_sip_account WHERE account = ?", account)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// IsNotFound 判断是否为记录不存在。
+func IsNotFound(err error) bool {
+	return err == sql.ErrNoRows || err == sqlx.ErrNotFound
+}

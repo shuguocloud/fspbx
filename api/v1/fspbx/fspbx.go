@@ -31,6 +31,12 @@ func main() {
 	server := rest.MustNewServer(c.RestConf)
 	defer server.Stop()
 
+	// ESL 后台连接（配置未启用时为空操作），进程退出时关闭
+	if err := ctx.Esl.Start(context.Background()); err != nil {
+		logx.Errorf("start esl failed: %v", err)
+	}
+	defer ctx.Esl.Stop()
+
 	// 全局中间件：请求日志 + 客户端信息透传
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {

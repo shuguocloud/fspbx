@@ -2,7 +2,7 @@
 
 PBX 业务的 Go 微服务后端，基于 go-zero（`github.com/shuguocloud/go-zero`）构建：`api` 网关对外提供 HTTP 接口，`rpc` 服务之间走 gRPC，公共能力沉淀在 `pkg/`。
 
-当前为初始化骨架：一个 rest 网关（`fspbx-api`）与一个 zrpc 服务（`common.rpc`），打通了 `GET /api/v1/ping` → `commonclient.Ping` → `rpc/common` 的调用链，后续业务按同样结构横向增加服务即可。
+当前已落地自研 PBX 接口：分机管理、xml_curl 目录下发、动态网关选路、LCR 规则、话单查询统计、ESL 运维接口，业务实现位于仓库根 `internal/`（与 `api`/`rpc` 解耦，可被网关与 rpc 复用）。
 
 ## 目录结构
 
@@ -13,6 +13,12 @@ fspbx/
 │   ├── doc/fspbx.api
 │   ├── etc/fspbx-api.yaml
 │   └── internal/{config,svc,handler,logic,types}
+├── internal/                业务实现（与传输层解耦）
+│   ├── pbx/model/           数据模型（SipAccount/FsXmlConfig/FsLcrRule/Cdr）
+│   ├── pbx/repo/            数据访问（go-zero sqlx，全部 ? 占位）
+│   ├── pbx/service/         业务逻辑（分机/网关/LCR/话单）
+│   ├── xmlcurl/             directory XML 生成（对齐 gen_dir_user_xml.lua）
+│   └── esl/                 纯 Go ESL 客户端（auth/事件/api/bgapi/重连）
 ├── rpc/common/              zrpc 服务：proto、pb 代码、客户端、配置、logic、server、svc
 │   ├── common.go
 │   ├── common.proto
@@ -30,6 +36,7 @@ fspbx/
 │   └── xhttp/               HTTP 统一返回体与错误分流
 ├── i18n/                    多语言消息（en.json / zh-CN.json）
 ├── docs/                    源码审计与缺陷台账
+├── docs/sql/                FreeSWITCH 相关表 DDL 参考与风险标注
 ├── Makefile                 服务表驱动编译、交叉编译、本地打包
 ├── go.mod / go.sum
 ├── CHANGELOG.md / CHANGELOG.txt
@@ -105,6 +112,52 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 # {"code":200,"msg":"OK","data":{"pong":"hello"}}
 ```
 
+## 接口清单
+
+统一返回体 `{code,msg,data}`，成功 `code=200`；业务错误通过 `pkg/xerr` 错误码返回。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/ping` | 健康检查 |
+| GET | `/api/v1/extensions` | 分机列表（page/pageSize/account/status） |
+| GET | `/api/v1/extensions/:account` | 分机详情 |
+| POST | `/api/v1/extensions` | 新增分机 |
+| PUT | `/api/v1/extensions/:account` | 更新分机（password 为空保留原值） |
+| DELETE | `/api/v1/extensions/:account` | 删除分机 |
+| GET | `/api/v1/extensions/:account/registration` | 分机当前注册态（ESL） |
+| GET | `/api/v1/gateways` | 网关账号与注册态列表 |
+| GET | `/api/v1/gateways/:account/contact` | 域名网关 `sofia_contact` 与 hostpart |
+| POST | `/api/v1/gateways/:account/route` | 按注册联系地址构造动态网关 bridge 串 |
+| GET | `/api/v1/lcr/rules` | LCR 规则列表 |
+| POST | `/api/v1/lcr/rules` | 新增 LCR 规则 |
+| PUT | `/api/v1/lcr/rules/:id` | 更新 LCR 规则 |
+| DELETE | `/api/v1/lcr/rules/:id` | 删除 LCR 规则 |
+| POST | `/api/v1/lcr/probe` | 号码选路探测（最长前缀 + 费率/权重） |
+| GET | `/api/v1/cdrs` | 话单查询（时间范围/主叫/被叫/分页） |
+| GET | `/api/v1/cdrs/stats` | 话单统计（接通率/时长/挂断原因） |
+| GET | `/api/v1/fs/status` | ESL 连接状态 |
+| POST | `/api/v1/fs/api` | 执行 ESL `api` 命令 |
+| POST | `/api/v1/fs/bgapi` | 执行 ESL `bgapi` 命令 |
+| GET | `/api/v1/fs/events` | 最近 ESL 事件（内存环形缓冲） |
+| POST | `/api/v1/fs/reloadxml` | 重载 FreeSWITCH XML |
+| GET/POST | `/xml_curl` | FreeSWITCH 目录请求，命中返回 XML，未命中 404 回落本地 |
+
+### xml_curl 对接
+
+在 FreeSWITCH 侧将 `mod_xml_curl` 指向本服务：
+
+```xml
+<configuration name="xml_curl.conf" description="xml_curl">
+  <bindings>
+    <binding name="directory">
+      <param name="gateway-url" value="http://127.0.0.1:48890/xml_curl" bindings="directory"/>
+    </binding>
+  </bindings>
+</configuration>
+```
+
+规则：先查 `fs_xml_config`（`directory/user/user@domain` → 纯账号模板），未命中回落 `tb_sip_account`（`status=0` 才下发，密码为空用默认 `1234`）；都未命中返回 404，让 FreeSWITCH 回落本地目录。
+
 ## 端口规划
 
 | 服务 | 端口 | 说明 |
@@ -116,7 +169,9 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 
 ## 配置说明
 
-- `etc/*.yaml` 中的数据库、Redis、etcd 账号密码均为**占位符**，部署时按环境注入，禁止把真实密钥提交到仓库。
+- `etc/*.yaml` 中的数据库、Redis、etcd、ESL 账号密码均为**占位符**，部署时按环境注入，禁止把真实密钥提交到仓库。
+- `Store` 指向 FreeSWITCH 侧的 `freeswitch` 库（`tb_sip_account`/`fs_xml_config`/`fs_lcr_rule`/`cdr`），`DataSource` 需带 `parseTime=true` 以便时间字段正确解析。
+- `ESL.Enabled=true` 时才会建立 Event Socket 连接；`Addr`/`Password` 对应 FreeSWITCH `event_socket.conf.xml`。ESL 不可用时仅影响注册态查询与运维接口，分机/LCR/话单接口仍可用。
 - 开启 etcd v3 认证时 `Etcd.User` 与 `Etcd.Pass` 必须**同时**填写，只填其一会被视为未认证（go-zero `HasAccount()` 要求两者非空）。
 - `Locate` 取 `en` 或 `zh-CN`，对应 `i18n/` 下的语言文件。
 

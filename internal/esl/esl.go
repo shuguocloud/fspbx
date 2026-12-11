@@ -1,0 +1,505 @@
+// Package esl 提供纯 Go 实现的 FreeSWITCH Event Socket Library 客户端。
+// 支持 inbound 连接、auth 认证、事件订阅、api/bgapi 命令与指数退避重连。
+package esl
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/shuguocloud/go-zero/core/logx"
+)
+
+const (
+	maxFrameBody   = 8 << 20 // 单帧报文上限，防止异常 Content-Length 撑爆内存
+	defaultTimeout = 10 * time.Second
+)
+
+var (
+	// ErrDisabled ESL 未启用。
+	ErrDisabled = errors.New("esl disabled")
+	// ErrNotConnected ESL 尚未连接。
+	ErrNotConnected = errors.New("esl not connected")
+	// ErrTimeout ESL 命令超时。
+	ErrTimeout = errors.New("esl command timeout")
+	// ErrNotRegistered 网关账号未注册。
+	ErrNotRegistered = errors.New("esl user not registered")
+)
+
+// Config ESL 连接配置。
+type Config struct {
+	Enabled           bool
+	Addr              string
+	Password          string
+	ReconnectInterval time.Duration
+	EventBuffer       int
+}
+
+// Event 一条 ESL 事件。
+type Event struct {
+	Name       string            `json:"name"`
+	Headers    map[string]string `json:"headers"`
+	Body       string            `json:"body,omitempty"`
+	ReceivedAt time.Time         `json:"receivedAt"`
+}
+
+// Status ESL 运行状态快照。
+type Status struct {
+	Enabled      bool      `json:"enabled"`
+	Addr         string    `json:"addr"`
+	Connected    bool      `json:"connected"`
+	LastError    string    `json:"lastError,omitempty"`
+	RecentEvents int       `json:"recentEvents"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+type frame struct {
+	headers map[string]string
+	body    string
+}
+
+type commandRequest struct {
+	resp chan *frame
+}
+
+// Client ESL 客户端。
+type Client struct {
+	cfg Config
+
+	mu        sync.RWMutex
+	conn      net.Conn
+	connected bool
+	lastErr   string
+	updatedAt time.Time
+
+	writeMu sync.Mutex
+	cmdMu   sync.Mutex
+	cmdCh   chan *commandRequest
+
+	events chan Event
+
+	ringMu   sync.Mutex
+	ring     []Event
+	ringSize int
+
+	startOnce sync.Once
+	stopOnce  sync.Once
+	stopCh    chan struct{}
+}
+
+// NewClient 创建 ESL 客户端。
+func NewClient(cfg Config) *Client {
+	if cfg.ReconnectInterval <= 0 {
+		cfg.ReconnectInterval = 5 * time.Second
+	}
+	if cfg.EventBuffer <= 0 {
+		cfg.EventBuffer = 256
+	}
+	ringSize := cfg.EventBuffer
+	if ringSize > 1000 {
+		ringSize = 1000
+	}
+
+	return &Client{
+		cfg:      cfg,
+		cmdCh:    make(chan *commandRequest, 1),
+		events:   make(chan Event, cfg.EventBuffer),
+		ringSize: ringSize,
+		stopCh:   make(chan struct{}),
+	}
+}
+
+// Start 启动后台连接与事件循环，非阻塞。
+func (c *Client) Start(_ context.Context) error {
+	if !c.cfg.Enabled {
+		logx.Info("esl disabled, skip start")
+		return nil
+	}
+	if c.cfg.Addr == "" {
+		return errors.New("esl addr is empty")
+	}
+
+	c.startOnce.Do(func() {
+		go c.run()
+	})
+
+	return nil
+}
+
+// Stop 关闭客户端。
+func (c *Client) Stop() {
+	c.stopOnce.Do(func() {
+		close(c.stopCh)
+	})
+
+	c.mu.Lock()
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
+	c.mu.Unlock()
+}
+
+// Status 返回当前状态快照。
+func (c *Client) Status() Status {
+	c.mu.RLock()
+	status := Status{
+		Enabled:   c.cfg.Enabled,
+		Addr:      c.cfg.Addr,
+		Connected: c.connected,
+		LastError: c.lastErr,
+		UpdatedAt: c.updatedAt,
+	}
+	c.mu.RUnlock()
+
+	c.ringMu.Lock()
+	status.RecentEvents = len(c.ring)
+	c.ringMu.Unlock()
+
+	return status
+}
+
+// Events 返回事件通道（非阻塞投递，满了丢弃）。
+func (c *Client) Events() <-chan Event {
+	return c.events
+}
+
+// RecentEvents 返回最近 n 条事件（最新在后）。
+func (c *Client) RecentEvents(n int) []Event {
+	c.ringMu.Lock()
+	defer c.ringMu.Unlock()
+
+	if n <= 0 || n > len(c.ring) {
+		n = len(c.ring)
+	}
+	out := make([]Event, n)
+	copy(out, c.ring[len(c.ring)-n:])
+
+	return out
+}
+
+// Api 执行同步 API 命令并返回输出。
+func (c *Client) Api(ctx context.Context, command string) (string, error) {
+	fr, err := c.execute(ctx, "api "+command)
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimRight(fr.body, "\r\n"), nil
+}
+
+// Bgapi 执行后台 API 命令并返回 Job-UUID 回复。
+func (c *Client) Bgapi(ctx context.Context, command string) (string, error) {
+	fr, err := c.execute(ctx, "bgapi "+command)
+	if err != nil {
+		return "", err
+	}
+
+	return replyText(fr), nil
+}
+
+// SofiaContact 查询账号的注册联系地址，未注册返回 ErrNotRegistered。
+func (c *Client) SofiaContact(ctx context.Context, user string) (string, error) {
+	out, err := c.Api(ctx, "sofia_contact */"+user)
+	if err != nil {
+		return "", err
+	}
+	out = strings.TrimSpace(out)
+	if out == "" || strings.Contains(out, "error/") {
+		return out, ErrNotRegistered
+	}
+
+	return out, nil
+}
+
+// run 连接循环，按 ReconnectInterval 重连。
+func (c *Client) run() {
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		default:
+		}
+
+		if err := c.connectAndServe(); err != nil {
+			c.setOffline(err.Error())
+			logx.Errorf("esl connect err: %v", err)
+		}
+
+		select {
+		case <-c.stopCh:
+			return
+		case <-time.After(c.cfg.ReconnectInterval):
+		}
+	}
+}
+
+// connectAndServe 建立一次连接、完成握手并进入读循环。
+func (c *Client) connectAndServe() error {
+	conn, err := net.DialTimeout("tcp", c.cfg.Addr, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	reader := bufio.NewReader(conn)
+
+	// 1. 读取 auth/request 问候帧
+	if _, err := readFrame(reader); err != nil {
+		return err
+	}
+
+	// 2. auth 认证
+	if _, err := conn.Write([]byte("auth " + c.cfg.Password + "\n\n")); err != nil {
+		return err
+	}
+	authReply, err := readFrame(reader)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(replyText(authReply), "+OK") {
+		return errors.New("esl auth failed: " + replyText(authReply))
+	}
+
+	// 3. 订阅全部事件（plain 格式）
+	if _, err := conn.Write([]byte("event plain ALL\n\n")); err != nil {
+		return err
+	}
+	if _, err := readFrame(reader); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	c.conn = conn
+	c.connected = true
+	c.lastErr = ""
+	c.updatedAt = time.Now()
+	c.mu.Unlock()
+	logx.Infof("esl connected: %s", c.cfg.Addr)
+
+	defer func() {
+		c.mu.Lock()
+		c.conn = nil
+		c.connected = false
+		c.updatedAt = time.Now()
+		c.mu.Unlock()
+		c.drainPending()
+	}()
+
+	// 4. 读循环：分发事件与命令回复
+	for {
+		fr, err := readFrame(reader)
+		if err != nil {
+			return err
+		}
+
+		contentType := fr.headers["content-type"]
+		switch {
+		case strings.HasPrefix(contentType, "text/event-plain"):
+			ev := parseEvent(fr.body)
+			c.publish(ev)
+		case strings.HasPrefix(contentType, "text/disconnect-notice"):
+			return errors.New("esl disconnect notice")
+		default:
+			c.dispatchReply(fr)
+		}
+	}
+}
+
+// execute 串行执行一条命令并等待回复。
+func (c *Client) execute(ctx context.Context, command string) (*frame, error) {
+	if !c.cfg.Enabled {
+		return nil, ErrDisabled
+	}
+
+	c.cmdMu.Lock()
+	defer c.cmdMu.Unlock()
+
+	if !c.isConnected() {
+		return nil, ErrNotConnected
+	}
+
+	req := &commandRequest{resp: make(chan *frame, 1)}
+	select {
+	case c.cmdCh <- req:
+	default:
+		return nil, errors.New("esl command channel busy")
+	}
+
+	if err := c.write(command + "\n\n"); err != nil {
+		select {
+		case <-c.cmdCh:
+		default:
+		}
+		return nil, err
+	}
+
+	select {
+	case fr := <-req.resp:
+		if fr == nil {
+			return nil, ErrNotConnected
+		}
+		return fr, nil
+	case <-time.After(defaultTimeout):
+		return nil, ErrTimeout
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.stopCh:
+		return nil, ErrNotConnected
+	}
+}
+
+func (c *Client) write(s string) error {
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+	if conn == nil {
+		return ErrNotConnected
+	}
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err := conn.Write([]byte(s))
+
+	return err
+}
+
+func (c *Client) isConnected() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.connected
+}
+
+func (c *Client) setOffline(reason string) {
+	c.mu.Lock()
+	c.connected = false
+	c.lastErr = reason
+	c.updatedAt = time.Now()
+	c.mu.Unlock()
+}
+
+// drainPending 断线时释放所有等待中的命令，避免调用方永久阻塞。
+func (c *Client) drainPending() {
+	for {
+		select {
+		case req := <-c.cmdCh:
+			req.resp <- nil
+		default:
+			return
+		}
+	}
+}
+
+func (c *Client) dispatchReply(fr *frame) {
+	select {
+	case req := <-c.cmdCh:
+		req.resp <- fr
+	default:
+		logx.Debugf("esl unexpected frame: %v", fr.headers)
+	}
+}
+
+func (c *Client) publish(ev Event) {
+	c.ringMu.Lock()
+	c.ring = append(c.ring, ev)
+	if len(c.ring) > c.ringSize {
+		c.ring = c.ring[len(c.ring)-c.ringSize:]
+	}
+	c.ringMu.Unlock()
+
+	select {
+	case c.events <- ev:
+	default:
+	}
+}
+
+// readFrame 读取一个以空行分隔的 ESL 帧，按 Content-Length 读取正文。
+func readFrame(reader *bufio.Reader) (*frame, error) {
+	headers := make(map[string]string)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			break
+		}
+		if idx := strings.Index(line, ":"); idx > 0 {
+			key := strings.ToLower(strings.TrimSpace(line[:idx]))
+			value := strings.TrimSpace(line[idx+1:])
+			headers[key] = value
+		}
+	}
+
+	fr := &frame{headers: headers}
+	if length, ok := headers["content-length"]; ok {
+		n, err := strconv.Atoi(length)
+		if err == nil && n > 0 {
+			if n > maxFrameBody {
+				n = maxFrameBody
+			}
+			buf := make([]byte, n)
+			if _, err := io.ReadFull(reader, buf); err != nil {
+				return nil, err
+			}
+			fr.body = string(buf)
+		}
+	}
+
+	return fr, nil
+}
+
+// parseEvent 解析 text/event-plain 的正文（事件头 + 可选事件体）。
+func parseEvent(raw string) Event {
+	ev := Event{
+		Headers:    make(map[string]string),
+		ReceivedAt: time.Now(),
+	}
+
+	lines := strings.Split(raw, "\n")
+	idx := 0
+	for ; idx < len(lines); idx++ {
+		line := strings.TrimRight(lines[idx], "\r")
+		if line == "" {
+			idx++
+			break
+		}
+		if pos := strings.Index(line, ":"); pos > 0 {
+			key := strings.ToLower(strings.TrimSpace(line[:pos]))
+			value := strings.TrimSpace(line[pos+1:])
+			ev.Headers[key] = value
+		}
+	}
+
+	if length, ok := ev.Headers["content-length"]; ok && idx < len(lines) {
+		if n, err := strconv.Atoi(length); err == nil && n > 0 {
+			body := strings.Join(lines[idx:], "\n")
+			if len(body) > n {
+				body = body[:n]
+			}
+			ev.Body = body
+		}
+	}
+
+	ev.Name = ev.Headers["event-name"]
+
+	return ev
+}
+
+func replyText(fr *frame) string {
+	if fr == nil {
+		return ""
+	}
+	if text, ok := fr.headers["reply-text"]; ok {
+		return text
+	}
+
+	return strings.TrimRight(fr.body, "\r\n")
+}

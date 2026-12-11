@@ -1,0 +1,45 @@
+# fspbx 数据库 DDL 参考
+
+本目录收录 Go 侧业务代码依赖的 FreeSWITCH 相关表结构，作为实现契约与部署核对依据。
+**本仓库不执行建表/迁移**，DDL 以 FreeSWITCH 侧实际库为准；如需变更，请在 DBA 评审后执行。
+
+## 文件清单
+
+| 文件 | 表 | 归属模块 | 用途 |
+|---|---|---|---|
+| `01_tb_sip_account.sql` | `tb_sip_account` | 业务（ys 侧） | 分机/网关账号，注册鉴权唯一来源 |
+| `02_fs_xml_config.sql` | `fs_xml_config` | `mod_xml_mysql` | XML 配置模板（directory/dialplan 等） |
+| `03_fs_lcr_rule.sql` | `fs_lcr_rule` | `mod_lcr_mysql` | 最低成本路由规则 |
+| `04_cdr.sql` | `cdr` | `mod_cdr_mysql` | 话单，按天 RANGE 分区 |
+
+## 代码与表的对应关系
+
+- `internal/pbx/repo/extension_repo.go` → `tb_sip_account`
+- `internal/pbx/repo/xmlconfig_repo.go` → `fs_xml_config`
+- `internal/pbx/repo/lcr_repo.go` → `fs_lcr_rule`
+- `internal/pbx/repo/cdr_repo.go` → `cdr`
+- `internal/xmlcurl/directory.go` → `fs_xml_config`（优先）+ `tb_sip_account`（回落）
+
+## 已知风险（部署前必须确认）
+
+1. **`tb_sip_account.account` 缺少唯一约束**
+   - 现状：仅有 `(account,status)` 普通索引，并发注册时两条请求都可能查不到记录并各自 INSERT，产生重复账号。
+   - 影响：`gen_dir_user_xml.lua` 的自动建档与 Go 侧新增分机均可能写出重复行，后续 `LIMIT 1` 查到哪条不确定。
+   - 建议：为 `account` 增加唯一索引（见 `01_tb_sip_account.sql`）。加索引前先清理历史重复数据。
+
+2. **CDR 分区滚动脚本缺失**
+   - 现状：`cdr` 按天 RANGE 分区，但仓库内没有 `cdr_mysql_partition_roll.sh` 的部署与定时任务说明。
+   - 影响：最后一个分区用尽后写入直接失败（`Table has no partition for value`）。
+   - 建议：补齐每日新增未来 2 天分区的滚动脚本并纳入 cron；用 `04_cdr.sql` 的巡检 SQL 监控余量。
+   - 约束：**禁止新增 MAXVALUE 分区**，否则 `ADD PARTITION` 永久失败。
+
+3. **RTP 端口区间不足**
+   - 现状：FreeSWITCH 默认 `rtp-start-port=16384`、`rtp-end-port=32768`；若按 `40000-41000` 配置则仅约 500 个偶端口，3000 并发不够。
+   - 影响：高并发外呼/对讲时 RTP 端口耗尽，出现单通、无声。
+   - 建议：按 `2 × 并发数` 预留偶数端口，或改用 `switch_rtp` 动态端口。
+
+4. **`fs_xml_config` 大小写敏感**
+   - 表与列使用 `utf8mb4_bin`，`cfg_key` 大小写、尾随空格敏感。Go 侧按 `account@domain` 精确匹配，查不到再退化到纯账号，与模块行为一致。
+
+5. **`cdr` 主键为 `(uuid, end_stamp)`**
+   - 分区列必须进唯一键。同一 `uuid` 若 `end_stamp` 不同不算重复，`INSERT IGNORE` 只能挡完全同主键的重复投递。

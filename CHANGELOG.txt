@@ -13,7 +13,7 @@
 汇总区（AI 维护时自动刷新）
 ====================================================================
 
-当前版本：v1.3.0（2026-12-11）
+当前版本：v1.4.0（2026-12-11）
 
 本月统计（2026-12）
 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
@@ -21,31 +21,68 @@
 
 类型        数量    其中进行中
 --------------------------------
-新增        1       0
+新增        3       0
 修改        2       0
 修复        0       0
 重构        0       0
 优化        0       0
-配置        0       0
+配置        1       0
 回滚        0       0
 升级        0       0
 --------------------------------
-合计        3       0
+合计        6       0
 
 进行中 / 待验证清单
 - 无
 
 最近 5 条变更
-当前累计变更 5 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+当前累计变更 8 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 日期          版本      标题                                    类型    状态
 --------------------------------------------------------------------------
+2026-12-11    v1.4.0    构建自研 PBX 接口（分机/xml_curl/网关/LCR/话单/ESL）  新增    已完成
+2026-12-11    v1.4.0    补充 FreeSWITCH 表 DDL 参考与风险标注    新增    已完成
+2026-12-11    v1.4.0    网关配置与启动流程接入 Store/ESL        配置    已完成
 2026-12-11    v1.3.0    补全 README 项目说明                    修改    已完成
 2026-12-11    v1.3.0    按 sgs-release-v1 架构初始化服务骨架    新增    已完成
-2026-12-11    v1.2.1    校订 AI 提示词与双台账文档体系一致性    修改    已完成
-2026-10-16    v1.2.0    优化用户登录接口并发性能                优化    已完成
-2026-10-15    v1.2.0    修复订单超时未释放库存 bug              修复    已完成
 
 ====================================================================
+
+v1.4.0（2026-12-11）
+
+构建自研 PBX 接口（分机/xml_curl/网关/LCR/话单/ESL）
+- 日期：2026-12-11
+- 类型：新增
+- 模块/文件：internal/pbx/{model,repo,service}/**、internal/xmlcurl/**、internal/esl/**、api/v1/fspbx/internal/{handler,logic,types,svc}/**、api/v1/fspbx/doc/fspbx.api
+- 变更内容：①新增仓库根 internal/ 业务层：model 定义 SipAccount/FsXmlConfig/FsLcrRule/Cdr（含 NullableString/NullableTime 正确处理 NULL），repo 基于 go-zero sqlx 全部使用 ? 占位实现分页 CRUD，service 实现分机（注册 status=0 校验）、网关（sofia_contact 注册态与 bridge 构造）、LCR（最长前缀选路与 strip/prepend/append 计算）、话单（查询与统计）；②新增 internal/xmlcurl 按 gen_dir_user_xml.lua 的节点与变量清单生成 directory XML，优先 fs_xml_config 模板、回落 tb_sip_account，未命中返回 404 让 FS fail-open；③新增 internal/esl 纯 Go ESL 客户端（auth、event plain ALL、api/bgapi、指数退避重连、最近事件环形缓冲）；④网关新增 extensions/gateways/lcr/cdrs/fs 路由与 GET/POST /xml_curl，统一走 pkg/xhttp 返回。
+- 原因/背景：依据 D:\work\projects\freeswitch 及项目分析文档，将 FreeSWITCH 的目录注册、动态网关、LCR、话单等能力沉淀为自研 PBX 后端接口。
+- 结果/影响：go build ./...、go vet ./...、gofmt -l 均无输出；ESL 未启用仅影响注册态与运维接口，分机/LCR/话单接口不依赖 ESL；数据层不建库不连库执行，表结构以 docs/sql 参考为准。
+- 状态：已完成
+- 关联：CHANGELOG.md v1.4.0；docs/sql/README.md
+- 备注/风险：tb_sip_account.account 缺唯一约束、cdr 分区滚动脚本缺失、RTP 端口不足三项风险已登记缺陷台账（待修复），部署前需按 docs/sql 处理。
+
+补充 FreeSWITCH 表 DDL 参考与风险标注
+- 日期：2026-12-11
+- 类型：新增
+- 模块/文件：docs/sql/{README.md,01_tb_sip_account.sql,02_fs_xml_config.sql,03_fs_lcr_rule.sql,04_cdr.sql}
+- 变更内容：整理 tb_sip_account、fs_xml_config、fs_lcr_rule、cdr 四张表的参考 DDL 与巡检 SQL；给出 account 唯一索引修复语句；标注分区滚动缺失、RTP 端口容量、utf8mb4_bin 大小写敏感等风险。
+- 原因/背景：Go 侧数据访问需要明确的表结构契约，且存量表存在部署级风险需可追溯。
+- 结果/影响：仅文档与 SQL 参考，不在仓库执行；与 internal/pbx/repo 查询字段逐一对齐。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 003/004/005
+- 备注/风险：加唯一索引前需先清理历史重复账号。
+
+网关配置与启动流程接入 Store/ESL
+- 日期：2026-12-11
+- 类型：配置
+- 模块/文件：api/v1/fspbx/internal/config/config.go、api/v1/fspbx/internal/svc/servicecontext.go、api/v1/fspbx/fspbx.go、api/v1/fspbx/etc/fspbx-api.yaml
+- 变更内容：Config 新增 Store（DriverName/DataSource）与 ESL（Enabled/Addr/Password/ReconnectSeconds）段；ServiceContext 构建 sqlx 连接、四个 repo、四个 service 与 DirectoryService、ESL 客户端；main 启动 ESL 后台连接并在退出时关闭；示例 yaml 补充占位符配置。
+- 原因/背景：业务层需要数据库连接与 ESL 连接，且必须避免硬编码密钥。
+- 结果/影响：ESL.Enabled 默认 false，未配置时不影响启动；Store.DataSource 需带 parseTime=true。
+- 状态：已完成
+- 关联：CHANGELOG.md v1.4.0
+- 备注/风险：yaml 内账号密码均为占位符，部署时注入。
+
+--------------------------------------------------------------------
 
 v1.3.0（2026-12-11）
 

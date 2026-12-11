@@ -30,3 +30,250 @@ service fspbx-api {
 	@handler PingHandler
 	get /ping (PingReq) returns (Response)
 }
+
+// ========================= 分机 =========================
+
+type ListExtensionsReq {
+	Page     int64  `form:"page,optional"`
+	PageSize int64  `form:"pageSize,optional"`
+	Account  string `form:"account,optional"`
+	Status   string `form:"status,optional"`
+}
+
+type GetExtensionReq {
+	Account string `path:"account"`
+}
+
+type CreateExtensionReq {
+	Account  string `json:"account"`
+	Password string `json:"password"`
+	Status   int64  `json:"status,optional"`
+}
+
+type UpdateExtensionReq {
+	Account  string `path:"account"`
+	Password string `json:"password,optional"`
+	Status   int64  `json:"status,optional"`
+}
+
+type DeleteExtensionReq {
+	Account string `path:"account"`
+}
+
+type GetExtensionRegistrationReq {
+	Account string `path:"account"`
+}
+
+@server (
+	prefix: api/v1
+	group:  extension
+)
+service fspbx-api {
+	@doc "分机列表"
+	@handler ListExtensionsHandler
+	get /extensions (ListExtensionsReq) returns (Response)
+
+	@doc "分机详情"
+	@handler GetExtensionHandler
+	get /extensions/:account (GetExtensionReq) returns (Response)
+
+	@doc "新增分机"
+	@handler CreateExtensionHandler
+	post /extensions (CreateExtensionReq) returns (Response)
+
+	@doc "更新分机"
+	@handler UpdateExtensionHandler
+	put /extensions/:account (UpdateExtensionReq) returns (Response)
+
+	@doc "删除分机"
+	@handler DeleteExtensionHandler
+	delete /extensions/:account (DeleteExtensionReq) returns (Response)
+
+	@doc "分机注册态"
+	@handler GetRegistrationHandler
+	get /extensions/:account/registration (GetExtensionRegistrationReq) returns (Response)
+}
+
+// ========================= 网关 =========================
+
+type ListGatewaysReq {}
+
+type GetGatewayContactReq {
+	Account string `path:"account"`
+}
+
+type RouteGatewayReq {
+	Account     string `path:"account"`
+	Destination string `json:"destination"`
+}
+
+@server (
+	prefix: api/v1
+	group:  gateway
+)
+service fspbx-api {
+	@doc "网关列表与注册态"
+	@handler ListGatewaysHandler
+	get /gateways (ListGatewaysReq) returns (Response)
+
+	@doc "网关注册联系地址"
+	@handler GetGatewayContactHandler
+	get /gateways/:account/contact (GetGatewayContactReq) returns (Response)
+
+	@doc "动态网关选路（构造 bridge 串）"
+	@handler RouteGatewayHandler
+	post /gateways/:account/route (RouteGatewayReq) returns (Response)
+}
+
+// ========================= LCR =========================
+
+type ListLcrRulesReq {
+	Page       int64  `form:"page,optional"`
+	PageSize   int64  `form:"pageSize,optional"`
+	LcrProfile string `form:"lcrProfile,optional"`
+	Prefix     string `form:"prefix,optional"`
+	Enabled    string `form:"enabled,optional"`
+}
+
+type CreateLcrRuleReq {
+	LcrProfile    string  `json:"lcrProfile,optional"`
+	Prefix        string  `json:"prefix"`
+	GwName        string  `json:"gwName"`
+	Rate          float64 `json:"rate,optional"`
+	Weight        int64   `json:"weight,optional"`
+	Priority      int64   `json:"priority,optional"`
+	StripDigits   int64   `json:"stripDigits,optional"`
+	Prepend       string  `json:"prepend,optional"`
+	Append        string  `json:"append,optional"`
+	EffectiveFrom string  `json:"effectiveFrom,optional"`
+	EffectiveTo   string  `json:"effectiveTo,optional"`
+	Enabled       int64   `json:"enabled,optional"`
+	Remark        string  `json:"remark,optional"`
+}
+
+type UpdateLcrRuleReq {
+	Id            uint64  `path:"id"`
+	LcrProfile    string  `json:"lcrProfile,optional"`
+	Prefix        string  `json:"prefix"`
+	GwName        string  `json:"gwName"`
+	Rate          float64 `json:"rate,optional"`
+	Weight        int64   `json:"weight,optional"`
+	Priority      int64   `json:"priority,optional"`
+	StripDigits   int64   `json:"stripDigits,optional"`
+	Prepend       string  `json:"prepend,optional"`
+	Append        string  `json:"append,optional"`
+	EffectiveFrom string  `json:"effectiveFrom,optional"`
+	EffectiveTo   string  `json:"effectiveTo,optional"`
+	Enabled       int64   `json:"enabled,optional"`
+	Remark        string  `json:"remark,optional"`
+}
+
+type DeleteLcrRuleReq {
+	Id uint64 `path:"id"`
+}
+
+type ProbeLcrReq {
+	Profile string `json:"profile,optional"`
+	Number  string `json:"number"`
+	Limit   int64  `json:"limit,optional"`
+}
+
+@server (
+	prefix: api/v1
+	group:  lcr
+)
+service fspbx-api {
+	@doc "LCR 规则列表"
+	@handler ListLcrRulesHandler
+	get /lcr/rules (ListLcrRulesReq) returns (Response)
+
+	@doc "新增 LCR 规则"
+	@handler CreateLcrRuleHandler
+	post /lcr/rules (CreateLcrRuleReq) returns (Response)
+
+	@doc "更新 LCR 规则"
+	@handler UpdateLcrRuleHandler
+	put /lcr/rules/:id (UpdateLcrRuleReq) returns (Response)
+
+	@doc "删除 LCR 规则"
+	@handler DeleteLcrRuleHandler
+	delete /lcr/rules/:id (DeleteLcrRuleReq) returns (Response)
+
+	@doc "号码选路探测"
+	@handler ProbeLcrHandler
+	post /lcr/probe (ProbeLcrReq) returns (Response)
+}
+
+// ========================= 话单 =========================
+
+type ListCdrsReq {
+	Page        int64  `form:"page,optional"`
+	PageSize    int64  `form:"pageSize,optional"`
+	StartTime   string `form:"startTime,optional"`
+	EndTime     string `form:"endTime,optional"`
+	Caller      string `form:"caller,optional"`
+	Destination string `form:"destination,optional"`
+	Context     string `form:"context,optional"`
+}
+
+type CdrStatsReq {
+	StartTime   string `form:"startTime,optional"`
+	EndTime     string `form:"endTime,optional"`
+	Caller      string `form:"caller,optional"`
+	Destination string `form:"destination,optional"`
+	Context     string `form:"context,optional"`
+}
+
+@server (
+	prefix: api/v1
+	group:  cdr
+)
+service fspbx-api {
+	@doc "话单列表"
+	@handler ListCdrsHandler
+	get /cdrs (ListCdrsReq) returns (Response)
+
+	@doc "话单统计"
+	@handler CdrStatsHandler
+	get /cdrs/stats (CdrStatsReq) returns (Response)
+}
+
+// ========================= FreeSWITCH 运维 =========================
+
+type FsStatusReq {}
+
+type FsApiReq {
+	Command string `json:"command"`
+}
+
+type FsEventsReq {
+	Limit int64 `form:"limit,optional"`
+}
+
+type FsReloadXmlReq {}
+
+@server (
+	prefix: api/v1
+	group:  fs
+)
+service fspbx-api {
+	@doc "ESL 状态"
+	@handler FsStatusHandler
+	get /fs/status (FsStatusReq) returns (Response)
+
+	@doc "执行 api 命令"
+	@handler FsApiHandler
+	post /fs/api (FsApiReq) returns (Response)
+
+	@doc "执行 bgapi 命令"
+	@handler FsBgapiHandler
+	post /fs/bgapi (FsApiReq) returns (Response)
+
+	@doc "最近事件"
+	@handler FsEventsHandler
+	get /fs/events (FsEventsReq) returns (Response)
+
+	@doc "重载 XML"
+	@handler FsReloadXmlHandler
+	post /fs/reloadxml (FsReloadXmlReq) returns (Response)
+}
