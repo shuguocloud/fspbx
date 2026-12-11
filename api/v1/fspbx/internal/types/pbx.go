@@ -221,12 +221,12 @@ type FsReloadXmlResp struct {
 // ---------- XML 配置 ----------
 
 type ListXmlConfigsReq struct {
-	Page     int64  `form:"page,optional"`
-	PageSize int64  `form:"pageSize,optional"`
-	Section  string `form:"section,optional"`
-	Tag      string `form:"tag,optional"`
-	Key      string `form:"key,optional"`
-	Enabled  string `form:"enabled,optional"`
+	Page       int64  `form:"page,optional"`
+	PageSize   int64  `form:"pageSize,optional"`
+	CfgSection string `form:"cfgSection,optional"`
+	CfgTag     string `form:"cfgTag,optional"`
+	CfgKey     string `form:"cfgKey,optional"`
+	Enabled    string `form:"enabled,optional"`
 }
 
 type ListXmlConfigsResp struct {
@@ -245,20 +245,20 @@ type XmlConfigResp struct {
 }
 
 type CreateXmlConfigReq struct {
-	Section string `json:"section"`
-	Tag     string `json:"tag"`
-	Key     string `json:"key"`
-	XmlData string `json:"xmlData"`
-	Enabled int64  `json:"enabled,optional"`
+	CfgSection string `json:"cfgSection"`
+	CfgTag     string `json:"cfgTag"`
+	CfgKey     string `json:"cfgKey"`
+	XmlData    string `json:"xmlData"`
+	Enabled    int64  `json:"enabled,optional"`
 }
 
 type UpdateXmlConfigReq struct {
-	Id      uint64 `path:"id"`
-	Section string `json:"section"`
-	Tag     string `json:"tag"`
-	Key     string `json:"key"`
-	XmlData string `json:"xmlData"`
-	Enabled int64  `json:"enabled,optional"`
+	Id         uint64 `path:"id"`
+	CfgSection string `json:"cfgSection"`
+	CfgTag     string `json:"cfgTag"`
+	CfgKey     string `json:"cfgKey"`
+	XmlData    string `json:"xmlData"`
+	Enabled    int64  `json:"enabled,optional"`
 }
 
 type DeleteXmlConfigReq struct {
@@ -281,7 +281,7 @@ type ProbeXmlConfigResp struct {
 type ListDialplansReq struct {
 	Page     int64  `form:"page,optional"`
 	PageSize int64  `form:"pageSize,optional"`
-	Context  string `form:"context,optional"`
+	CfgKey   string `form:"cfgKey,optional"`
 	Enabled  string `form:"enabled,optional"`
 }
 
@@ -301,14 +301,14 @@ type DialplanResp struct {
 }
 
 type CreateDialplanReq struct {
-	Context string `json:"context"`
+	CfgKey  string `json:"cfgKey"`
 	XmlData string `json:"xmlData"`
 	Enabled int64  `json:"enabled,optional"`
 }
 
 type UpdateDialplanReq struct {
 	Id      uint64 `path:"id"`
-	Context string `json:"context"`
+	CfgKey  string `json:"cfgKey"`
 	XmlData string `json:"xmlData"`
 	Enabled int64  `json:"enabled,optional"`
 }
@@ -318,12 +318,11 @@ type DeleteDialplanReq struct {
 }
 
 type PreviewDialplanReq struct {
-	Context string `form:"context"`
+	CfgKey string `form:"cfgKey"`
 }
 
 type PreviewDialplanResp struct {
-	Context string `json:"context"`
-	XmlData string `json:"xmlData"`
+	Dialplan *model.FsXmlConfig `json:"dialplan"`
 }
 
 // ---------- FreeSWITCH 实时查询 ----------

@@ -38,9 +38,9 @@ func (l *XmlConfigLogic) List(req types.ListXmlConfigsReq) (*types.ListXmlConfig
 	offset, limit := service.NormalizePage(req.Page, req.PageSize)
 
 	rows, total, err := l.svcCtx.XmlConfigService.List(l.ctx, repo.XmlConfigQuery{
-		CfgSection: service.Trimmed(req.Section),
-		CfgTag:     service.Trimmed(req.Tag),
-		CfgKey:     service.Trimmed(req.Key),
+		CfgSection: service.Trimmed(req.CfgSection),
+		CfgTag:     service.Trimmed(req.CfgTag),
+		CfgKey:     service.Trimmed(req.CfgKey),
 		Enabled:    enabled,
 		Offset:     offset,
 		Limit:      limit,
@@ -64,9 +64,9 @@ func (l *XmlConfigLogic) Get(req types.GetXmlConfigReq) (*types.XmlConfigResp, e
 
 func (l *XmlConfigLogic) Create(req types.CreateXmlConfigReq) (*types.XmlConfigResp, error) {
 	cfg := &model.FsXmlConfig{
-		CfgSection: req.Section,
-		CfgTag:     req.Tag,
-		CfgKey:     req.Key,
+		CfgSection: req.CfgSection,
+		CfgTag:     req.CfgTag,
+		CfgKey:     req.CfgKey,
 		XmlData:    req.XmlData,
 		Enabled:    req.Enabled,
 	}
@@ -85,9 +85,9 @@ func (l *XmlConfigLogic) Create(req types.CreateXmlConfigReq) (*types.XmlConfigR
 func (l *XmlConfigLogic) Update(req types.UpdateXmlConfigReq) (*types.XmlConfigResp, error) {
 	cfg := &model.FsXmlConfig{
 		Id:         req.Id,
-		CfgSection: req.Section,
-		CfgTag:     req.Tag,
-		CfgKey:     req.Key,
+		CfgSection: req.CfgSection,
+		CfgTag:     req.CfgTag,
+		CfgKey:     req.CfgKey,
 		XmlData:    req.XmlData,
 		Enabled:    req.Enabled,
 	}
@@ -108,7 +108,7 @@ func (l *XmlConfigLogic) Delete(req types.DeleteXmlConfigReq) (*types.DeleteResp
 	return &types.DeleteResp{Affected: 1}, nil
 }
 
-// Probe 按 (section, tag, key) 模拟 xml_curl 查询，命中返回配置内容。
+// Probe 按 (cfgSection, cfgTag, cfgKey) 模拟 xml_curl 查询，命中返回配置内容。
 func (l *XmlConfigLogic) Probe(req types.ProbeXmlConfigReq) (*types.ProbeXmlConfigResp, error) {
 	cfg, ok, err := l.svcCtx.XmlConfigService.Resolve(l.ctx, req.Section, req.Tag, req.Key)
 	if err != nil {

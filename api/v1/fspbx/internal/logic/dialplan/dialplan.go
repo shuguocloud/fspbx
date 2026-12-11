@@ -35,7 +35,7 @@ func (l *DialplanLogic) List(req types.ListDialplansReq) (*types.ListDialplansRe
 	page, pageSize := service.EchoPage(req.Page, req.PageSize)
 	offset, limit := service.NormalizePage(req.Page, req.PageSize)
 
-	rows, total, err := l.svcCtx.DialplanService.List(l.ctx, req.Context, enabled, offset, limit)
+	rows, total, err := l.svcCtx.DialplanService.List(l.ctx, req.CfgKey, enabled, offset, limit)
 	if err != nil {
 		l.Errorf("list dialplans err=%s", err.Error())
 		return nil, err
@@ -59,7 +59,7 @@ func (l *DialplanLogic) Create(req types.CreateDialplanReq) (*types.DialplanResp
 		enabled = 1
 	}
 
-	cfg, err := l.svcCtx.DialplanService.Create(l.ctx, req.Context, req.XmlData, enabled)
+	cfg, err := l.svcCtx.DialplanService.Create(l.ctx, req.CfgKey, req.XmlData, enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (l *DialplanLogic) Create(req types.CreateDialplanReq) (*types.DialplanResp
 }
 
 func (l *DialplanLogic) Update(req types.UpdateDialplanReq) (*types.DialplanResp, error) {
-	cfg, err := l.svcCtx.DialplanService.Update(l.ctx, req.Id, req.Context, req.XmlData, req.Enabled)
+	cfg, err := l.svcCtx.DialplanService.Update(l.ctx, req.Id, req.CfgKey, req.XmlData, req.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -85,10 +85,10 @@ func (l *DialplanLogic) Delete(req types.DeleteDialplanReq) (*types.DeleteResp, 
 }
 
 func (l *DialplanLogic) Preview(req types.PreviewDialplanReq) (*types.PreviewDialplanResp, error) {
-	cfg, err := l.svcCtx.DialplanService.Preview(l.ctx, req.Context)
+	cfg, err := l.svcCtx.DialplanService.Preview(l.ctx, req.CfgKey)
 	if err != nil {
 		return nil, err
 	}
 
-	return &types.PreviewDialplanResp{Context: cfg.CfgKey, XmlData: cfg.XmlData}, nil
+	return &types.PreviewDialplanResp{Dialplan: cfg}, nil
 }
