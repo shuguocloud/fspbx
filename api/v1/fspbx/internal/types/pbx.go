@@ -266,9 +266,9 @@ type DeleteXmlConfigReq struct {
 }
 
 type ProbeXmlConfigReq struct {
-	Section string `form:"section"`
-	Tag     string `form:"tag"`
-	Key     string `form:"key"`
+	CfgSection string `form:"cfgSection"`
+	CfgTag     string `form:"cfgTag"`
+	CfgKey     string `form:"cfgKey"`
 }
 
 type ProbeXmlConfigResp struct {

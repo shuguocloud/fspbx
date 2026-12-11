@@ -110,7 +110,7 @@ func (l *XmlConfigLogic) Delete(req types.DeleteXmlConfigReq) (*types.DeleteResp
 
 // Probe 按 (cfgSection, cfgTag, cfgKey) 模拟 xml_curl 查询，命中返回配置内容。
 func (l *XmlConfigLogic) Probe(req types.ProbeXmlConfigReq) (*types.ProbeXmlConfigResp, error) {
-	cfg, ok, err := l.svcCtx.XmlConfigService.Resolve(l.ctx, req.Section, req.Tag, req.Key)
+	cfg, ok, err := l.svcCtx.XmlConfigService.Resolve(l.ctx, req.CfgSection, req.CfgTag, req.CfgKey)
 	if err != nil {
 		return nil, err
 	}
