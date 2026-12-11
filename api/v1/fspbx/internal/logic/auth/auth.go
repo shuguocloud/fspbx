@@ -35,12 +35,12 @@ func (l *AuthLogic) Login(req *types.LoginReq) (*types.LoginResp, error) {
 
 	expire := l.svcCtx.Config.JwtAuth.AccessExpire
 	claims := auth.Claims{
-		Sub:   u.Username,
-		Name:  u.Name,
-		Role:  u.Role,
-		Iss:   "fspbx",
-		Exp:   time.Now().Unix() + expire,
-		Iat:   time.Now().Unix(),
+		Sub:  u.Username,
+		Name: u.Name,
+		Role: u.Role,
+		Iss:  "fspbx",
+		Exp:  time.Now().Unix() + expire,
+		Iat:  time.Now().Unix(),
 	}
 	token, err := auth.GenerateToken(l.svcCtx.Config.JwtAuth.AccessSecret, claims, expire)
 	if err != nil {
