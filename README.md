@@ -16,8 +16,8 @@ fspbx/
 ├── internal/                业务实现（与传输层解耦）
 │   ├── pbx/model/           数据模型（SipAccount/FsXmlConfig/FsLcrRule/Cdr）
 │   ├── pbx/repo/            数据访问（go-zero sqlx，全部 ? 占位）
-│   ├── pbx/service/         业务逻辑（分机/网关/LCR/话单）
-│   ├── xmlcurl/             directory XML 生成（对齐 gen_dir_user_xml.lua）
+│   ├── pbx/service/         业务逻辑（分机/网关/LCR/话单/XML 配置/拨号计划）
+│   ├── xmlcurl/             xml_curl XML 生成与多 section 分发（directory 对齐 gen_dir_user_xml.lua）
 │   └── esl/                 纯 Go ESL 客户端（auth/事件/api/bgapi/重连）
 ├── rpc/common/              zrpc 服务：proto、pb 代码、客户端、配置、logic、server、svc
 │   ├── common.go
@@ -180,6 +180,37 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 - `dialplan` / `configuration` / `languages`：按 `section/tag/key` 精确查 `fs_xml_config`，命中的 `<context>`、`<configuration>` 等片段会被包装成 `<document><section name="…">` 返回；若存储内容本身已是 `<document>` 则原样返回；
 - 都未命中返回 404，让 FreeSWITCH 回落本地 XML。
 
+### XML 配置与拨号计划
+
+存储契约（`fs_xml_config`）：
+
+| 字段 | 说明 |
+|---|---|
+| `cfg_section` / `cfg_tag` / `cfg_key` | 唯一键，xml_curl 按三者精确匹配；表为 `utf8mb4_bin`，大小写与尾随空格敏感 |
+| `xml_data` | XML 片段，根节点必须等于 `cfg_tag`（如 `tag=user` → `<user>`，`tag=context` → `<context>`） |
+| `enabled` | `1` 才下发给 FreeSWITCH；`0` 保留记录但查询不命中 |
+
+- `/api/v1/xml-configs` 面向任意 section；`/api/v1/dialplans` 是固定 `section=dialplan`、`tag=context` 的薄封装，`context` 即 `cfg_key`。
+- 写入前校验 XML 可解析且根节点与 tag 一致，避免坏配置导致 FreeSWITCH 解析失败。
+- 写入或启停后调用 `POST /api/v1/fs/reloadxml`（或等待 FreeSWITCH 重新拉取）生效。
+- 不触发 FreeSWITCH 即可验证命中：`GET /api/v1/xml-configs/probe?section=dialplan&tag=context&key=default`。
+
+新增 dialplan 示例：
+
+```bash
+curl -X POST "http://127.0.0.1:48890/api/v1/dialplans" \
+  -H "Content-Type: application/json" \
+  -d '{"context":"default","xmlData":"<context name=\"default\"><extension name=\"1001\"><condition field=\"destination_number\" expression=\"^1001$\"><action application=\"transfer\" data=\"1001 XML default\"/></condition></extension></context>"}'
+```
+
+## 前端联调（fspbx-app）
+
+- 前端仓库：`D:\work\go\src\github.com\shuguocloud\fs\fspbx-app`（Vue3 + Vite + TypeScript + Element Plus），开发端口 5173。
+- `vite.config.*` 已配置代理：`/api`、`/xml_curl` → `VITE_PROXY_TARGET`（默认 `http://localhost:48890`）；后端路由自带 `/api/v1` 前缀，不需要 rewrite。
+- 现有页面与接口对应：`/extension/list` → `/api/v1/extensions`、`/gateway/trunk` → `/api/v1/gateways`、`/lcr/rules` → `/api/v1/lcr/rules`、`/cdr/list` → `/api/v1/cdrs`、`/fs/status` → `/api/v1/fs/*`。
+- 登录当前为前端 mock，后续接入后端鉴权时替换 `src/api` 与登录逻辑即可。
+- 启动顺序：先起 `fspbx-api`（48890），再 `npm run dev`；跨域直连时需将前端地址加入 `CorsAllowOrigins`。
+
 ## 端口规划
 
 | 服务 | 端口 | 说明 |
@@ -194,6 +225,7 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 - `etc/*.yaml` 中的数据库、Redis、etcd、ESL 账号密码均为**占位符**，部署时按环境注入，禁止把真实密钥提交到仓库。
 - `Store` 指向 FreeSWITCH 侧的 `freeswitch` 库（`tb_sip_account`/`fs_xml_config`/`fs_lcr_rule`/`cdr`），`DataSource` 需带 `parseTime=true` 以便时间字段正确解析。
 - `ESL.Enabled=true` 时才会建立 Event Socket 连接；`Addr`/`Password` 对应 FreeSWITCH `event_socket.conf.xml`。ESL 不可用时仅影响注册态查询与运维接口，分机/LCR/话单接口仍可用。
+- 实时查询接口（`/fs/registrations`、`/fs/channels`、`/fs/gateways`、`/fs/sofia-profiles`）只执行固定只读命令，返回 FreeSWITCH 原始文本；`profile` 参数会先做字符校验再拼接命令。
 - 开启 etcd v3 认证时 `Etcd.User` 与 `Etcd.Pass` 必须**同时**填写，只填其一会被视为未认证（go-zero `HasAccount()` 要求两者非空）。
 - `Locate` 取 `en` 或 `zh-CN`，对应 `i18n/` 下的语言文件。
 
