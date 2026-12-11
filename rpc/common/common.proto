@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package common;
+
+option go_package = "fspbx/rpc/common/common";
+
+message Request {
+  string ping = 1;
+}
+
+message Response {
+  string pong = 1;
+}
+
+service Common {
+  // 检测服务是否正常
+  rpc Ping(Request) returns (Response);
+}

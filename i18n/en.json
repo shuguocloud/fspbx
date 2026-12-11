@@ -1,0 +1,11 @@
+{
+  "api.param.error": {
+    "other": "invalid parameter"
+  },
+  "api.auth.expired": {
+    "other": "authorization expired, please login again"
+  },
+  "api.request.fail": {
+    "other": "request failed, please try again later"
+  }
+}

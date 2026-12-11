@@ -1,0 +1,26 @@
+.idea
+log
+logs
+.DS_Store
+node_modules
+/dist
+vendor
+
+# Compiled Object files, Static and Dynamic libs (Shared Objects)
+*.o
+*.a
+*.so
+
+*.exe
+*.test
+*.prof
+
+# Log files
+*.log
+*.log.jsonl
+*.log.gz
+
+# Build output
+/bin/*/
+
+!/CHANGELOG.txt

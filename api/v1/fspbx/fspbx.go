@@ -1,0 +1,64 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net/http"
+
+	"fspbx/api/v1/fspbx/internal/config"
+	"fspbx/api/v1/fspbx/internal/handler"
+	"fspbx/api/v1/fspbx/internal/svc"
+	"fspbx/pkg/tools"
+
+	"github.com/shuguocloud/go-zero/core/conf"
+	"github.com/shuguocloud/go-zero/core/logx"
+	"github.com/shuguocloud/go-zero/core/trace"
+	"github.com/shuguocloud/go-zero/rest"
+	"github.com/shuguocloud/go-zero/rest/httpx"
+)
+
+var configFile = flag.String("f", "etc/fspbx-api.yaml", "the config file")
+
+func main() {
+	flag.Parse()
+
+	var c config.Config
+	conf.MustLoad(*configFile, &c)
+	tools.RegisterSysLocate(c.Locate)
+	ctx := svc.NewServiceContext(c)
+
+	server := rest.MustNewServer(c.RestConf)
+	defer server.Stop()
+
+	// 全局中间件：请求日志 + 客户端信息透传
+	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			ip := httpx.GetRemoteAddr(r)
+			method := r.Method
+			url := r.RequestURI
+			query := r.URL.RawQuery
+			userAgent := r.UserAgent()
+			contentLength := fmt.Sprintf("%v", r.ContentLength)
+
+			logx.Infof("request fspbx ip=%s&method=%s&url=%s&user_agent=%s&query=%s&content_length=%s", ip, method, url, userAgent, query, contentLength)
+
+			// 暴露客户端请求信息
+			gCtx := r.Context()
+			gClientInfo := make(map[string]string)
+			gClientInfo["remoteAddr"] = ip
+			gClientInfo["requestURI"] = url
+			gClientInfo["sessionId"] = trace.TraceIDFromContext(gCtx)
+
+			for k, v := range gClientInfo {
+				gCtx = context.WithValue(gCtx, k, v)
+			}
+
+			next(w, r.WithContext(gCtx))
+		}
+	})
+	handler.RegisterHandlers(server, ctx)
+
+	fmt.Printf("Starting server at %s:%d...\n", c.Host, c.Port)
+	server.Start()
+}

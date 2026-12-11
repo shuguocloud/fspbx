@@ -1,0 +1,32 @@
+syntax = "v1"
+
+info (
+	title:   "fspbx-api"
+	desc:    "fspbx 网关服务"
+	author:  "shuguocloud"
+	version: "v1"
+)
+
+type Response {
+	Code int         `json:"code"`
+	Msg  string      `json:"msg"`
+	Data interface{} `json:"data,omitempty"`
+}
+
+type PingReq {
+	Ping string `form:"ping,optional"`
+}
+
+type PingResp {
+	Pong string `json:"pong"`
+}
+
+@server (
+	prefix: api/v1
+	group:  system
+)
+service fspbx-api {
+	@doc "健康检查"
+	@handler PingHandler
+	get /ping (PingReq) returns (Response)
+}

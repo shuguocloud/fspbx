@@ -1,0 +1,33 @@
+Name: fspbx-api
+Locate: zh-CN
+Log:
+  Mode: console
+Mode: dev
+Host: 0.0.0.0
+Port: 48890
+MaxBytes: 104857600
+Timeout: 30000
+CorsAllowOrigins: ["http://127.0.0.1:8080"]
+
+# jwtAuth
+Auth:
+  AccessSecret: change-me-to-a-random-secret
+  AccessExpire: 86400
+
+#redisService
+CacheRedis:
+  - Host: 127.0.0.1:6379
+    Pass: ""
+    Type: node
+
+#commonService
+CommonRpc:
+  Etcd:
+    Hosts:
+      - 127.0.0.1:2379
+    Key: common.rpc
+    # 开启 etcd v3 认证时 User/Pass 必须同时填写
+    # User: root
+    # Pass: <etcd-password>
+  App: commonRpc
+  Timeout: 30000

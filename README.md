@@ -1,8 +1,135 @@
-# Go项目AI Agent 文档体系说明（README）
+# fspbx
 
-> 本目录是一套面向 Go 后端项目的 AI 辅助开发 + 质量追溯文档体系，版本 v1.0.1。
+PBX 业务的 Go 微服务后端，基于 go-zero（`github.com/shuguocloud/go-zero`）构建：`api` 网关对外提供 HTTP 接口，`rpc` 服务之间走 gRPC，公共能力沉淀在 `pkg/`。
 
-## 文档清单
+当前为初始化骨架：一个 rest 网关（`fspbx-api`）与一个 zrpc 服务（`common.rpc`），打通了 `GET /api/v1/ping` → `commonclient.Ping` → `rpc/common` 的调用链，后续业务按同样结构横向增加服务即可。
+
+## 目录结构
+
+```
+fspbx/
+├── api/v1/fspbx/            rest 网关：入口、.api 定义、配置、handler、logic、types
+│   ├── fspbx.go
+│   ├── doc/fspbx.api
+│   ├── etc/fspbx-api.yaml
+│   └── internal/{config,svc,handler,logic,types}
+├── rpc/common/              zrpc 服务：proto、pb 代码、客户端、配置、logic、server、svc
+│   ├── common.go
+│   ├── common.proto
+│   ├── common/              protoc 生成的 pb 代码
+│   ├── commonclient/        rpc 客户端封装，供 api/其他 rpc 调用
+│   ├── etc/common.yaml
+│   └── internal/{config,svc,server,logic}
+├── pkg/                     公共库
+│   ├── constants/           常量（语言、header、grpc 报文上限等）
+│   ├── dao/                 数据库连接适配（mysql / dm）
+│   ├── i18n/                多语言加载与翻译
+│   ├── interceptor/         rpc 日志拦截器
+│   ├── tools/               通用工具、多语言注册
+│   ├── xerr/                错误码与自定义错误
+│   └── xhttp/               HTTP 统一返回体与错误分流
+├── i18n/                    多语言消息（en.json / zh-CN.json）
+├── docs/                    源码审计与缺陷台账
+├── Makefile                 服务表驱动编译、交叉编译、本地打包
+├── go.mod / go.sum
+├── CHANGELOG.md / CHANGELOG.txt
+└── README.md
+```
+
+## 环境要求
+
+| 依赖 | 版本 | 说明 |
+|---|---|---|
+| Go | 1.24+ | 见 `go.mod` |
+| protoc | 3.14+ | 修改 `.proto` 后重新生成 pb 代码 |
+| protoc-gen-go / protoc-gen-go-grpc | 已安装并加入 `PATH` | `go install google.golang.org/protobuf/cmd/protoc-gen-go@latest`、`go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest` |
+| make | 可选 | Windows 下可直接用 `go build` |
+
+依赖未 vendor，首次编译执行 `go mod download`（或直接 `go build` 自动拉取）；模块缓存已就绪时可离线编译。
+
+## 生成 pb 代码
+
+修改 `rpc/*/**.proto` 后，在项目根目录执行（`module=fspbx` 保证输出落在 proto 同级的包目录）：
+
+```bash
+protoc -I rpc/common \
+  --go_out=. --go_opt=module=fspbx \
+  --go-grpc_out=. --go-grpc_opt=module=fspbx \
+  rpc/common/common.proto
+```
+
+新增 rpc 服务的产出位置与上面一致：`rpc/<svc>/<svc>/*.pb.go`。
+
+## 编译
+
+```bash
+# 全量编译校验
+go build ./...
+
+# 本机架构 release 编译（含 trimpath、-ldflags "-w -s"）
+make
+
+# 交叉编译
+make linux-amd64
+make linux-arm64
+make BUILD_MODE=debug linux-arm64   # 保留符号与堆栈
+
+# 本地打包 tar.gz（不推送远端）
+make pack
+
+make clean                          # 清理 bin 产物
+```
+
+产物目录：`bin/<平台>/fspbx/<服务目录>/<二进制>`，配置文件同步拷贝到同目录。
+
+Windows 下无 make 时等价命令：
+
+```bash
+cd rpc/common && go build -o ../../bin/common/common common.go
+cd api/v1/fspbx && go build -o ../../../../bin/fspbx-api/fspbx-api fspbx.go
+```
+
+## 运行
+
+本地起服务（需要 etcd、MySQL、Redis 可达，配置见 `etc/*.yaml`）：
+
+```bash
+go run rpc/common/common.go -f rpc/common/etc/common.yaml
+go run api/v1/fspbx/fspbx.go -f api/v1/fspbx/etc/fspbx-api.yaml
+```
+
+健康检查：
+
+```bash
+curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
+# {"code":200,"msg":"OK","data":{"pong":"hello"}}
+```
+
+## 端口规划
+
+| 服务 | 端口 | 说明 |
+|---|---|---|
+| fspbx-api | 48890 | HTTP 网关 |
+| common.rpc | 48230 | 公共服务 gRPC |
+
+新增服务请顺延该段端口，避免与同一台机器上的 sgs 服务（48887/48888、48201~48215）冲突。
+
+## 配置说明
+
+- `etc/*.yaml` 中的数据库、Redis、etcd 账号密码均为**占位符**，部署时按环境注入，禁止把真实密钥提交到仓库。
+- 开启 etcd v3 认证时 `Etcd.User` 与 `Etcd.Pass` 必须**同时**填写，只填其一会被视为未认证（go-zero `HasAccount()` 要求两者非空）。
+- `Locate` 取 `en` 或 `zh-CN`，对应 `i18n/` 下的语言文件。
+
+## 开发约定
+
+- 保持存量代码风格与格式化不变，不执行 `gofmt/goimports` 重排已有文件；新文件按 Go 官方风格编写。
+- HTTP 接口统一用 `pkg/xhttp` 返回（`code/msg/data`），错误统一走 `pkg/xerr` 错误码。
+- 资源必须释放（`io`/`net`/`db`），`goroutine` 必须受 `context` 控制；SQL 禁止拼接，连接池参数按并发量评估。
+- 新增服务时同步更新 `Makefile` 的服务表、`docs/` 台账与 `CHANGELOG`。
+
+## 文档体系
+
+本仓库同时维护一套 AI 辅助开发 + 质量追溯文档：
 
 | 文件 | 位置 | 用途 |
 |---|---|---|
