@@ -207,6 +207,26 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Handler: fs.FsStatusHandler(serverCtx),
 			},
 			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/fs/registrations",
+				Handler: fs.FsRegistrationsHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/fs/channels",
+				Handler: fs.FsChannelsHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/fs/gateways",
+				Handler: fs.FsGatewaysHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/fs/sofia-profiles",
+				Handler: fs.FsSofiaProfilesHandler(serverCtx),
+			},
+			{
 				Method:  http.MethodPost,
 				Path:    "/api/v1/fs/api",
 				Handler: fs.FsApiHandler(serverCtx),

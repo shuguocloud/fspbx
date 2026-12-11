@@ -15,15 +15,15 @@
 - 最近扫描日期：2026-12-11
 - 待修复总数：5
 - 修复中总数：0
-- 已修复总数：0
+- 已修复总数：1
 - 暂缓总数：0
 - 缺陷分类统计：
-  - Bug：1
+  - Bug：2
   - 性能隐患：2
   - 编码规范问题：0
   - 安全风险：1
   - 架构隐患：1
-- 优先级分布：P0=1 / P1=3 / P2=1 / P3=0
+- 优先级分布：P0=1 / P1=4 / P2=1 / P3=0
 
 ---
 
@@ -147,6 +147,25 @@
 - status：待修复
 - changelog_synced：false
 - ref：
+
+---
+
+### 序号：006
+- scan_date：2026-12-11
+- module：api/v1/fspbx/internal/handler/routes.go
+- priority：P1
+- introduced_version：v1.5.0
+- original_problem：新增的 FreeSWITCH 实时查询 handler（FsRegistrations/FsChannels/FsGateways/FsSofiaProfiles）未注册路由，访问 /api/v1/fs/{registrations,channels,gateways,sofia-profiles} 全部返回 404
+- problem_type：Bug
+- root_cause：handler/logic/types 已实现且编译通过，但 routes.go 的 fs 路由组遗漏 AddRoutes 条目，Go 编译不会发现未使用的导出 handler
+- fix_solution：在 fs 路由组内补充 4 条 GET 路由（registrations/channels/gateways/sofia-profiles）
+- related_files：api/v1/fspbx/internal/handler/routes.go
+- change_date：2026-12-11
+- verify_method：重启 fspbx-api 后 curl 四个接口，确认不再 404，而是命中 handler 并按 ESL 状态返回业务错误码
+- verify_result：通过；四个接口均返回 code=10002「ESL 未启用，请检查配置 ESL.Enabled」，证明路由与 handler 生效
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.5.0「修复 FreeSWITCH 实时查询接口未注册路由」
 
 ---
 
