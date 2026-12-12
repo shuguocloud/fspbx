@@ -68,6 +68,10 @@ func requiredRank(method, path string) int {
 	if path == "/api/v1/cdrs/export" {
 		return rankOperator
 	}
+	// 话机配置预览会渲染分机注册密码，要求 operator 及以上。
+	if strings.HasPrefix(path, "/api/v1/devices/") && strings.HasSuffix(path, "/provision") {
+		return rankOperator
+	}
 	if method == http.MethodPost && callKillPattern.MatchString(path) {
 		return rankAdmin
 	}

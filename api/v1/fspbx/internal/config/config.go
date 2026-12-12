@@ -92,6 +92,20 @@ type Config struct {
 		AllowedIPs []string `json:",optional"`
 	}
 
+	// Provisioning 话机自动配置：按设备渲染模板并经 /provision/{deviceKey} 下发。
+	// 渲染内容含分机注册密码，Token 为空时视为未启用，避免无鉴权暴露凭据。
+	Provisioning struct {
+		Enabled bool `json:",default=false"`
+		// BaseURL 话机可访问的控制面地址（如 http://10.0.0.10:48890）；
+		// 为空时用请求 Host 推导，Nginx 反代场景建议显式配置
+		BaseURL string `json:",optional"`
+		// Token 下发地址签名密钥（HMAC-SHA256 的 key），留空表示未启用
+		Token string `json:",optional"`
+		// SipServer / SipPort 模板变量 {{sipServer}} / {{sipPort}} 的默认值
+		SipServer string `json:",default=127.0.0.1"`
+		SipPort   int64  `json:",default=5060"`
+	}
+
 	Locate           string `json:",default=en,options=en|zh-CN"`
 	CorsAllowOrigins []string
 }

@@ -16,6 +16,7 @@ import (
 	fs "fspbx/api/v1/fspbx/internal/handler/fs"
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
+	provision "fspbx/api/v1/fspbx/internal/handler/provision"
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
@@ -331,6 +332,19 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/devices", Handler: device.CreateDeviceHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/devices/:deviceKey", Handler: device.UpdateDeviceHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/devices/:deviceKey", Handler: device.DeleteDeviceHandler(serverCtx)},
+		},
+	)
+
+	// P2-1：话机自动配置（模板 CRUD + 预览 + 话机免 JWT 拉取，签名在 handler 校验）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/device-templates", Handler: provision.ListDeviceTemplatesHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/device-templates", Handler: provision.CreateDeviceTemplateHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/device-templates/:id", Handler: provision.GetDeviceTemplateHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/device-templates/:id", Handler: provision.UpdateDeviceTemplateHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/device-templates/:id", Handler: provision.DeleteDeviceTemplateHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/devices/:deviceKey/provision", Handler: provision.DeviceProvisionHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/provision/:deviceKey", Handler: provision.ProvisionFileHandler(serverCtx)},
 		},
 	)
 

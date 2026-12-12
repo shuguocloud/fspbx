@@ -10,14 +10,14 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.23.0（2026-12-13）
+### 当前版本：v1.24.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 29 | 2 |
+| 新增 | 30 | 2 |
 | 修改 | 18 | 0 |
 | 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
@@ -25,21 +25,42 @@
 | 配置 | 6 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **72** | **2** |
+| **合计** | **73** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 75 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 76 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.24.0 | P2-1 话机自动配置：模板匹配 + 变量渲染 + 签名下发 | 新增 | 已完成 |
 | 2026-12-13 | v1.23.0 | 话单查询/统计增强 + 服务端流式 CSV 导出与导出权限 | 新增 | 已完成 |
 | 2026-12-13 | v1.22.0 | 用户/角色/审计日志：DB 化账号 + 接口级 RBAC + 审计落库 | 新增 | 已完成 |
 | 2026-12-13 | v1.21.0 | 实时通话监控与监听/强插/强拆（含角色鉴权） | 新增 | 待验证 |
 | 2026-12-13 | v1.20.0 | 坐席软电话：WS 通话动作 + ESL 命令白名单 | 新增 | 待验证 |
-| 2026-12-13 | v1.19.3 | 话单统计新增按天/context/被叫 TOP 聚合 | 新增 | 已完成 |
+
+---
+
+## v1.24.0（2026-12-13）
+
+### 新增话机自动配置（模板 / 厂商 / 下发 URL）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：docs/sql/10_pbx_device_template.sql、internal/pbx/model/provision.go、internal/pbx/repo/device_template_repo.go、internal/pbx/service/{device_template_service,permission}.go、internal/pbx/service/device_template_service_test.go、api/v1/fspbx/internal/{types/provision.go,logic/provision,handler/provision,handler/routes.go,config/config.go,svc/servicecontext.go,middleware/{jwt,rbac}.go}、api/v1/fspbx/etc/fspbx-api.yaml、docs/sql/README.md、docs/P2_Device_Provisioning_2026-12-13.md
+- 变更内容：
+  - 新增 `pbx_device_template` 表：名称、厂商、型号、默认标记、内容（≤64KB）、启停、备注；匹配优先级为「厂商+型号精确 > 厂商通用 > 全局通用」，同层 `is_default` 优先。
+  - 新增模板 CRUD：`GET/POST /api/v1/device-templates`、`GET/PUT/DELETE /api/v1/device-templates/:id`；校验名称/长度/内容大小/0-1 枚举。
+  - 新增渲染与预览：`GET /api/v1/devices/:deviceKey/provision`，按设备与分机实时替换 `{{extension}}`/`{{sipPassword}}`/`{{sipServer}}`/`{{sipPort}}`/`{{provisionUrl}}` 等变量；分机不存在或停用直接报错。
+  - 新增话机免 JWT 下发：`GET /provision/:deviceKey?token=<签名>`，签名为 `HMAC-SHA256(Provisioning.Token, deviceKey)`，常量时间比较；返回 `text/plain`，错误用 403/404/400 纯文本。
+  - 新增 `Provisioning` 配置段（Enabled/BaseURL/Token/SipServer/SipPort）；Token 为空视为未启用，避免无鉴权暴露分机密码。
+  - RBAC：预览接口按 operator+ 收口（响应含分机密码）；operator 权限点新增 `device.provision`。
+- 原因/背景：P2-1 要求话机开机自动拉取配置，替代逐台手工填写 SIP 账号；原 `pbx_device` 只有台账字段，无模板与下发能力。
+- 结果/影响：`go build ./...`、`go vet ./internal/... ./api/...` 通过；新增单测（变量渲染、未知占位符保留、签名/验签、URL 转义、模板校验）与既有 `./internal/callctl ./internal/ws` 全部通过。运行时：创建设备 dev-test-01 与 yealink 通用模板后，预览返回 `account=1001` / `password=1234` / `server=127.0.0.1:5060` 与含 token 的地址；无 JWT 携带正确签名拉取 200，错误签名 403；viewer 预览 403 且无 `device.provision` 权限点。
+- 状态：已完成
+- 关联：前端 v0.12.0「话机自动配置」页；docs/P2_Device_Provisioning_2026-12-13.md
+- 备注/风险：未在真实话机上验证厂商配置格式；下发为明文 HTTP（生产建议 HTTPS/内网）；签名无过期时间，轮换 Token 会使旧地址失效；模板不做厂商语法校验。
 
 ---
 

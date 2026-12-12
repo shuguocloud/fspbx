@@ -16,6 +16,7 @@
 | `07_pbx_skill_group.sql` | `pbx_skill_group` / `pbx_skill_group_item` / `pbx_agent_skill_group` / `pbx_queue_skill_route` | Go 控制面（P3） | 技能组、组成员技能与默认等级、坐席归属、队列技能路由（组优先级） |
 | `08_cdr_partition_roll.sql` | `cdr`（运维脚本） | `mod_cdr_mysql` | 每日提前创建未来 2 天分区（存储过程 + 事件/任务计划 + 巡检） |
 | `09_pbx_user.sql` | `pbx_user` / `pbx_audit_log` | Go 控制面（P1-3） | 平台用户（PBKDF2 摘要）、写操作与登录审计 |
+| `10_pbx_device_template.sql` | `pbx_device_template` | Go 控制面（P2-1） | 话机自动配置模板（厂商/型号匹配 + `{{变量}}` 渲染下发） |
 
 ## 代码与表的对应关系
 
@@ -24,6 +25,7 @@
 - `internal/pbx/repo/lcr_repo.go` → `fs_lcr_rule`
 - `internal/pbx/repo/cdr_repo.go` → `cdr`
 - `internal/pbx/repo/device_repo.go` → `pbx_device`
+- `internal/pbx/repo/device_template_repo.go` → `pbx_device_template`
 - `internal/pbx/repo/agent_repo.go` → `pbx_agent`
 - `internal/pbx/repo/queue_repo.go` → `pbx_queue` / `pbx_queue_agent`
 - `internal/pbx/repo/skill_repo.go` → `pbx_skill` / `pbx_agent_skill` / `pbx_queue_skill` / `pbx_skill_group` / `pbx_skill_group_item` / `pbx_agent_skill_group` / `pbx_queue_skill_route`

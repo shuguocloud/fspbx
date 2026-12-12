@@ -41,9 +41,11 @@ type ServiceContext struct {
 	LcrRepo       *repo.LcrRepo
 	CdrRepo       *repo.CdrRepo
 	DeviceRepo    *repo.DeviceRepo
-	AgentRepo     *repo.AgentRepo
-	QueueRepo     *repo.QueueRepo
-	SkillRepo     *repo.SkillRepo
+	// P2-1：话机自动配置模板
+	DeviceTemplateRepo *repo.DeviceTemplateRepo
+	AgentRepo          *repo.AgentRepo
+	QueueRepo          *repo.QueueRepo
+	SkillRepo          *repo.SkillRepo
 	// P1-3：平台用户与审计日志
 	UserRepo  *repo.UserRepo
 	AuditRepo *repo.AuditRepo
@@ -57,10 +59,12 @@ type ServiceContext struct {
 	XmlConfigService *service.XmlConfigService
 	DialplanService  *service.DialplanService
 	DeviceService    *service.DeviceService
-	AgentService     *service.AgentService
-	QueueService     *service.QueueService
-	SkillService     *service.SkillService
-	DirectoryService *xmlcurl.DirectoryService
+	// P2-1：话机自动配置（模板 CRUD + 渲染 + 下发签名）
+	DeviceTemplateService *service.DeviceTemplateService
+	AgentService          *service.AgentService
+	QueueService          *service.QueueService
+	SkillService          *service.SkillService
+	DirectoryService      *xmlcurl.DirectoryService
 
 	// Acd ACD 撮合引擎（运行态 Redis），AgentHub 坐席 WS 网关，Dispatcher ESL 事件桥接
 	Acd        *acd.Engine
@@ -79,6 +83,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	lcrRepo := repo.NewLcrRepo(store)
 	cdrRepo := repo.NewCdrRepo(store)
 	deviceRepo := repo.NewDeviceRepo(store)
+	deviceTemplateRepo := repo.NewDeviceTemplateRepo(store)
 	agentRepo := repo.NewAgentRepo(store)
 	queueRepo := repo.NewQueueRepo(store)
 	skillRepo := repo.NewSkillRepo(store)
@@ -159,16 +164,17 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Esl:       eslClient,
 		CallCtl:   callController,
 
-		ExtensionRepo: extensionRepo,
-		XmlConfigRepo: xmlConfigRepo,
-		LcrRepo:       lcrRepo,
-		CdrRepo:       cdrRepo,
-		DeviceRepo:    deviceRepo,
-		AgentRepo:     agentRepo,
-		QueueRepo:     queueRepo,
-		SkillRepo:     skillRepo,
-		UserRepo:      userRepo,
-		AuditRepo:     auditRepo,
+		ExtensionRepo:      extensionRepo,
+		XmlConfigRepo:      xmlConfigRepo,
+		LcrRepo:            lcrRepo,
+		CdrRepo:            cdrRepo,
+		DeviceRepo:         deviceRepo,
+		DeviceTemplateRepo: deviceTemplateRepo,
+		AgentRepo:          agentRepo,
+		QueueRepo:          queueRepo,
+		SkillRepo:          skillRepo,
+		UserRepo:           userRepo,
+		AuditRepo:          auditRepo,
 
 		AuthService:      service.NewAuthService(userRepo),
 		UserService:      service.NewUserService(userRepo),
@@ -179,6 +185,14 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		XmlConfigService: xmlConfigService,
 		DialplanService:  service.NewDialplanService(xmlConfigService),
 		DeviceService:    service.NewDeviceService(deviceRepo, extensionRepo),
+		DeviceTemplateService: service.NewDeviceTemplateService(deviceTemplateRepo, deviceRepo, extensionRepo,
+			service.ProvisionConfig{
+				Enabled:   c.Provisioning.Enabled,
+				BaseURL:   c.Provisioning.BaseURL,
+				Token:     c.Provisioning.Token,
+				SipServer: c.Provisioning.SipServer,
+				SipPort:   c.Provisioning.SipPort,
+			}),
 		AgentService:     agentService,
 		QueueService:     service.NewQueueService(queueRepo, agentRepo),
 		SkillService:     skillService,

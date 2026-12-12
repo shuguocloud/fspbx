@@ -79,5 +79,12 @@ func isWhitelisted(path string) bool {
 	case "/api/v1/ws/agent":
 		return true
 	}
+
+	// 话机自动配置下发：话机无法携带 JWT，改用 Provisioning.Token 派生的
+	// 每设备 HMAC 签名（?token=），由 handler 校验。
+	if strings.HasPrefix(path, "/provision/") {
+		return true
+	}
+
 	return false
 }

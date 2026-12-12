@@ -90,3 +90,13 @@ ESL:
 XmlCurl:
   Token: ""
   AllowedIPs: []
+
+# 话机自动配置：按设备渲染模板，话机通过 /provision/{deviceKey}?token=<签名> 拉取
+# Token 为下发地址签名密钥（HMAC-SHA256），留空视为未启用；渲染内容含分机注册密码，生产必须配置
+Provisioning:
+  Enabled: true
+  # 话机可访问的控制面地址；留空时用请求 Host 推导，Nginx 反代场景请显式配置
+  BaseURL: ""
+  Token: "change-me-provision-token"
+  SipServer: 127.0.0.1
+  SipPort: 5060

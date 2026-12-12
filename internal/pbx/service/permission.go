@@ -9,7 +9,7 @@ var rolePermissions = map[string][]string{
 	RoleAdmin: {"*"},
 	RoleOperator: {
 		"extension.view", "extension.add", "extension.edit", "extension.delete",
-		"device.view", "device.add", "device.edit", "device.delete",
+		"device.view", "device.add", "device.edit", "device.delete", "device.provision",
 		"gateway.view", "gateway.add", "gateway.edit", "gateway.delete",
 		"agent.view", "agent.add", "agent.edit", "agent.delete",
 		"queue.view", "queue.add", "queue.edit", "queue.delete",
