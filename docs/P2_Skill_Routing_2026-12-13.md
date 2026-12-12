@@ -180,3 +180,52 @@ npm run build (fspbx-app)                               → 退出码 0
 - `go build ./...`、`go test ./internal/acd ./internal/ws ./internal/acdbridge`、`go vet`、`gofmt -l` 均通过。
 
 结论：P2 三项（技能组 / 技能路由 / 技能队列）在当前代码库均已交付，本轮无待实现项；剩余仅「技能维度 ZSET 交集」性能优化（已知限制 1）与离线坐席下次登录生效（限制 2）等设计取舍。
+
+---
+
+## 十、v1.19.0 增量：队列技能要求覆盖自检（2026-12-13）
+
+### 背景与问题
+
+技能要求是**硬约束**：配了 `vip>=3` 但无人达标时，呼叫只会一直排队，从监控上只能看到「等待数上涨」，很难第一时间判断是话务高峰还是配置错误。此前需要人工逐个核对坐席技能。
+
+### 设计
+
+新增只读诊断接口，不改变撮合行为：
+
+- `Skills[]`：逐条技能要求统计「满足等级的在线坐席数（`total`）」与「其中空闲数（`idle`）」——用于定位是哪一条要求无人达标；
+- `EligibleTotal` / `EligibleIdle`：同时满足**全部**技能要求的在线/空闲坐席数——与撮合语义一致，`EligibleIdle=0` 即表示当前呼叫只能排队；
+- 离线坐席不参与接听，因此不计入 `total`（与撮合一致）；
+- 数据来自 `AgentStates`（Redis 索引扫描）与 `GetQueueSkills`，无新增存储。
+
+### 接口
+
+`GET /api/v1/acd/queues/:queueNo/skill-coverage`
+
+```json
+{"code":200,"data":{"coverage":{
+  "skills":[{"skillKey":"vip","minLevel":3,"total":2,"idle":1}],
+  "eligibleTotal":2,"eligibleIdle":1
+}}}
+```
+
+### 代码改动
+
+| 文件 | 内容 |
+|---|---|
+| `internal/acd/coverage.go`（新增） | `SkillCoverage` / `SkillCoverageResult` / `QueueSkillCoverage` |
+| `api/.../types/acd.go` | `AcdSkillCoverageReq/Resp` |
+| `api/.../logic/acd/acd.go` | `SkillCoverage` |
+| `api/.../handler/acd/acd.go`、`handler/routes.go` | `AcdSkillCoverageHandler` 与路由注册 |
+| 前端 `src/api/index.ts`、`src/views/queue/list.vue` | `acdSkillCoverage`；技能要求抽屉新增「覆盖自检」按钮、整体可接听提示（空闲为 0 时 warning）与逐条覆盖明细 |
+
+### 验证
+
+```
+go build ./...                                  → 退出码 0
+gofmt -l internal api pkg                       → 无输出
+npm run build                                   → 退出码 0
+GET /api/v1/acd/queues/600/skill-coverage       → HTTP 200（本机 Redis NOAUTH 返回 10002，属预期）
+```
+
+> 真机验证建议：给队列绑定 `vip>=10` 且无坐席达标，点击「覆盖自检」应显示 `eligibleIdle=0` 的 warning；补齐坐席技能后再次自检应变为 success。

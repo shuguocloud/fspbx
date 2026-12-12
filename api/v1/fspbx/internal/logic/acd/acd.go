@@ -224,6 +224,21 @@ func (l *AcdLogic) ForceStatus(req types.AcdForceStatusReq) (*types.AcdForceStat
 	return &types.AcdForceStatusResp{State: state}, nil
 }
 
+// SkillCoverage 队列技能要求覆盖自检：逐条技能与「全部满足」的在线/空闲坐席数。
+func (l *AcdLogic) SkillCoverage(req types.AcdSkillCoverageReq) (*types.AcdSkillCoverageResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	coverage, err := eng.QueueSkillCoverage(l.ctx, req.QueueNo)
+	if err != nil {
+		return nil, service.ErrParam("AcdLogic.SkillCoverage", err.Error())
+	}
+
+	return &types.AcdSkillCoverageResp{Coverage: coverage}, nil
+}
+
 // QueueStat 队列运行态。
 func (l *AcdLogic) QueueStat(req types.AcdQueueStatReq) (*types.AcdQueueStatResp, error) {
 	eng, err := l.engine()

@@ -245,6 +245,15 @@ type AcdForceStatusResp struct {
 	State *acd.AgentState `json:"state"`
 }
 
+// AcdSkillCoverageReq 队列技能要求覆盖自检。
+type AcdSkillCoverageReq struct {
+	QueueNo string `path:"queueNo"`
+}
+
+type AcdSkillCoverageResp struct {
+	Coverage *acd.SkillCoverageResult `json:"coverage"`
+}
+
 type AcdQueueStatReq struct {
 	QueueNo string `path:"queueNo"`
 }

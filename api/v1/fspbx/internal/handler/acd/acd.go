@@ -109,6 +109,20 @@ func AcdAgentForceStatusHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+func AcdSkillCoverageHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.AcdSkillCoverageReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("AcdSkillCoverageHandler", r, w, err)
+			return
+		}
+
+		l := acd.NewAcdLogic(r.Context(), ctx)
+		resp, err := l.SkillCoverage(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
 func AcdQueueStatHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.AcdQueueStatReq

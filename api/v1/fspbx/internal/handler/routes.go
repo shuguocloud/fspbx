@@ -345,6 +345,7 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodGet, Path: "/api/v1/acd/agent-statuses", Handler: acd.AcdStatusCatalogHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/acd/ws/sessions", Handler: acd.AcdWsSessionsHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/acd/queues/:queueNo/stat", Handler: acd.AcdQueueStatHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/acd/queues/:queueNo/skill-coverage", Handler: acd.AcdSkillCoverageHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/acd/queues/:queueNo/waiting", Handler: acd.AcdWaitingHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/queues/:queueNo/enqueue", Handler: acd.AcdEnqueueHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/queues/:queueNo/match", Handler: acd.AcdMatchHandler(serverCtx)},
