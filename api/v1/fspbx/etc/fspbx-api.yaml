@@ -45,6 +45,16 @@ Acd:
   AgentTTLSeconds: 300
   MaxQueueSize: 200
   CallTTLSeconds: 21600
+  # 话后处理超时（秒）：通话结束先进入「话后处理」，超时自动置空闲；0 表示直接置空闲
+  WrapUpSeconds: 30
+  # 服务水平阈值（秒）：等待不超过该值计为达标，用于计算 SLA
+  ServiceLevelSeconds: 20
+  # 队列当日统计过期时间（秒）
+  StatsTTLSeconds: 259200
+
+# 坐席工具条 WebSocket 网关：动作白名单（留空表示允许全部内置动作）
+WS:
+  Actions: []
 
 # FreeSWITCH Event Socket（注册态查询与运维命令）
 ESL:

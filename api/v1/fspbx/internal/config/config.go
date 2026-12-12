@@ -37,6 +37,18 @@ type Config struct {
 		MaxQueueSize int64 `json:",default=200"`
 		// CallTTLSeconds 呼叫跟踪记录过期时间（秒），挂断事件据此释放坐席，默认 21600
 		CallTTLSeconds int64 `json:",default=21600"`
+		// WrapUpSeconds 话后处理超时时间（秒），通话结束先进入话后处理；0 表示直接置空闲
+		WrapUpSeconds int64 `json:",default=30"`
+		// ServiceLevelSeconds 服务水平阈值（秒），等待不超过该值视为达标，默认 20
+		ServiceLevelSeconds int64 `json:",default=20"`
+		// StatsTTLSeconds 队列当日统计过期时间（秒），默认 259200（3 天）
+		StatsTTLSeconds int64 `json:",default=259200"`
+	}
+
+	// WS 坐席工具条 WebSocket 网关配置。
+	WS struct {
+		// Actions 动作白名单，留空表示允许全部内置动作
+		Actions []string `json:",optional"`
 	}
 
 	// ESL FreeSWITCH Event Socket 连接配置，用于注册态查询与运维命令。

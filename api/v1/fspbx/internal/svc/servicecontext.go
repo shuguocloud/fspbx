@@ -89,12 +89,17 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		}
 	}
 	acdEngine := acd.NewEngine(acdRedis, acd.Config{
-		Prefix:          c.Acd.KeyPrefix,
-		AgentTTLSeconds: c.Acd.AgentTTLSeconds,
-		MaxQueueSize:    c.Acd.MaxQueueSize,
-		CallTTLSeconds:  c.Acd.CallTTLSeconds,
+		Prefix:              c.Acd.KeyPrefix,
+		AgentTTLSeconds:     c.Acd.AgentTTLSeconds,
+		MaxQueueSize:        c.Acd.MaxQueueSize,
+		CallTTLSeconds:      c.Acd.CallTTLSeconds,
+		WrapUpSeconds:       c.Acd.WrapUpSeconds,
+		ServiceLevelSeconds: c.Acd.ServiceLevelSeconds,
+		StatsTTLSeconds:     c.Acd.StatsTTLSeconds,
 	})
 	agentHub := ws.NewHub(acdEngine, agentService)
+	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
+	agentHub.SetAllowedActions(c.WS.Actions)
 
 	// ESL 事件桥接仅在 ESL 启用时创建，避免无事件源时启动空循环
 	var dispatcher *acdbridge.Dispatcher

@@ -3,7 +3,9 @@ package ws
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fspbx/internal/acd"
@@ -27,6 +29,7 @@ type inbound struct {
 	QueueNo   string `json:"queueNo,omitempty"`
 	Extension string `json:"extension,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	Limit     int64  `json:"limit,omitempty"`
 }
 
 // outbound 下行事件。
@@ -41,12 +44,27 @@ type outbound struct {
 	Ts      int64           `json:"ts,omitempty"`
 }
 
+// SessionInfo 一条 WS 会话快照（供 REST 观测网关连接）。
+type SessionInfo struct {
+	AgentNo     string `json:"agentNo"`
+	RemoteAddr  string `json:"remoteAddr"`
+	ConnectedAt int64  `json:"connectedAt"`
+	LastSeenAt  int64  `json:"lastSeenAt"`
+	Actions     int64  `json:"actions"`
+	LoggedIn    bool   `json:"loggedIn"`
+}
+
 // Client 一个坐席（或监控端）的 WS 连接。
 type Client struct {
-	agentNo string
-	conn    *Conn
-	send    chan []byte
-	hub     *Hub
+	agentNo     string
+	remoteAddr  string
+	connectedAt int64
+	send        chan []byte
+	hub         *Hub
+
+	lastSeen int64 // 原子：最近一次收到上行信令的毫秒时间戳
+	actions  int64 // 原子：累计处理的动作数
+	loggedIn int32 // 原子：是否已 login
 }
 
 // Hub 坐席 WS 网关，维护 agentNo → 连接集合的映射。
@@ -54,18 +72,59 @@ type Hub struct {
 	mu       sync.RWMutex
 	clients  map[string]map[*Client]struct{}
 	all      map[*Client]struct{}
+	allowed  map[string]struct{} // 动作白名单，nil 表示全部允许
 	engine   *acd.Engine
 	resolver AgentResolver
+	actions  *actionRegistry
 }
 
 // NewHub 创建 Hub。
 func NewHub(engine *acd.Engine, resolver AgentResolver) *Hub {
-	return &Hub{
+	h := &Hub{
 		clients:  make(map[string]map[*Client]struct{}),
 		all:      make(map[*Client]struct{}),
 		engine:   engine,
 		resolver: resolver,
 	}
+	h.actions = h.buildRegistry()
+
+	return h
+}
+
+// SetAllowedActions 设置动作白名单（空表示允许全部内置动作）。
+func (h *Hub) SetAllowedActions(names []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if len(names) == 0 {
+		h.allowed = nil
+		return
+	}
+	allowed := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name != "" {
+			allowed[name] = struct{}{}
+		}
+	}
+	h.allowed = allowed
+}
+
+// allowAction 判断动作是否在白名单内。
+func (h *Hub) allowAction(name string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if h.allowed == nil {
+		return true
+	}
+	_, ok := h.allowed[name]
+
+	return ok
+}
+
+// ActionSpecs 返回全部内置动作元数据。
+func (h *Hub) ActionSpecs() []ActionSpec {
+	return h.actions.list()
 }
 
 // Count 当前在线连接数。
@@ -74,6 +133,27 @@ func (h *Hub) Count() int {
 	defer h.mu.RUnlock()
 
 	return len(h.all)
+}
+
+// Sessions 返回当前全部 WS 会话快照（按连接时间升序）。
+func (h *Hub) Sessions() []SessionInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	out := make([]SessionInfo, 0, len(h.all))
+	for c := range h.all {
+		out = append(out, SessionInfo{
+			AgentNo:     c.agentNo,
+			RemoteAddr:  c.remoteAddr,
+			ConnectedAt: c.connectedAt,
+			LastSeenAt:  atomic.LoadInt64(&c.lastSeen),
+			Actions:     atomic.LoadInt64(&c.actions),
+			LoggedIn:    atomic.LoadInt32(&c.loggedIn) == 1,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ConnectedAt < out[j].ConnectedAt })
+
+	return out
 }
 
 func (h *Hub) register(c *Client) {
@@ -136,15 +216,21 @@ func (h *Hub) NotifyQueueStat(stat acd.QueueStat) {
 
 // Serve 接管一条已升级的连接，阻塞至断开。
 func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
+	now := time.Now().UnixMilli()
 	c := &Client{
-		agentNo: agentNo,
-		conn:    conn,
-		send:    make(chan []byte, 64),
-		hub:     h,
+		agentNo:     agentNo,
+		remoteAddr:  conn.RemoteAddr(),
+		connectedAt: now,
+		send:        make(chan []byte, 64),
+		hub:         h,
 	}
+	atomic.StoreInt64(&c.lastSeen, now)
 	h.register(c)
 	defer func() {
 		h.unregister(c)
+		if atomic.LoadInt32(&c.loggedIn) == 1 {
+			h.offline(ctx, agentNo)
+		}
 		close(c.send)
 		_ = conn.Close()
 	}()
@@ -159,16 +245,12 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 		}
 	}()
 
-	loggedIn := false
-	c.push(outbound{Type: "welcome", AgentNo: agentNo, Ts: time.Now().UnixMilli()})
+	c.push(outbound{Type: "welcome", AgentNo: agentNo, Ts: now})
 
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 		_, payload, err := conn.ReadMessage()
 		if err != nil {
-			if loggedIn {
-				h.offline(ctx, agentNo)
-			}
 			logx.Infof("ws agent=%s disconnected: %v", agentNo, err)
 			return
 		}
@@ -179,137 +261,20 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 			continue
 		}
 
-		switch msg.Action {
-		case "ping":
-			if h.engine != nil && agentNo != "" {
-				_ = h.engine.TouchAgent(ctx, agentNo)
-			}
-			c.push(outbound{Type: "pong", Ts: time.Now().UnixMilli()})
-		case "login":
-			loggedIn = h.login(ctx, c, agentNo, msg)
-		case "logout":
-			if loggedIn {
-				h.offline(ctx, agentNo)
-				loggedIn = false
-			}
-			c.push(outbound{Type: "agent_state", Event: "logout",
-				State: &acd.AgentState{AgentNo: agentNo, Status: acd.StatusOffline, UpdatedAt: time.Now().UnixMilli()}})
-		case "pause":
-			h.setStatus(ctx, c, agentNo, acd.StatusPaused, msg.Reason)
-		case "resume":
-			h.setStatus(ctx, c, agentNo, acd.StatusIdle, "")
-		case "stat":
-			if h.engine == nil {
-				c.push(outbound{Type: "error", Msg: "ACD 引擎未启用"})
-				continue
-			}
-			stat, err := h.engine.QueueStat(ctx, msg.QueueNo)
-			if err != nil {
-				c.push(outbound{Type: "error", Msg: "查询队列统计失败: " + err.Error()})
-				continue
-			}
-			c.push(outbound{Type: "queue_stat", Stat: stat, Ts: time.Now().UnixMilli()})
-		default:
+		atomic.StoreInt64(&c.lastSeen, time.Now().UnixMilli())
+		atomic.AddInt64(&c.actions, 1)
+
+		if !h.allowAction(msg.Action) {
+			c.push(outbound{Type: "error", Msg: "动作未启用: " + msg.Action})
+			continue
+		}
+		handler, ok := h.actions.lookup(msg.Action)
+		if !ok {
 			c.push(outbound{Type: "error", Msg: "未知 action: " + msg.Action})
+			continue
 		}
+		handler(ctx, c, msg)
 	}
-}
-
-// login 坐席登录：写 Redis 状态 + 加入已绑定队列的可用集合。
-func (h *Hub) login(ctx context.Context, c *Client, agentNo string, msg inbound) bool {
-	if h.engine == nil {
-		c.push(outbound{Type: "error", Msg: "ACD 引擎未启用（Redis 未配置）"})
-		return false
-	}
-	if agentNo == "" {
-		c.push(outbound{Type: "error", Msg: "登录需在 URL 指定 agentNo"})
-		return false
-	}
-
-	agent, err := h.resolver.Get(ctx, agentNo)
-	if err != nil {
-		c.push(outbound{Type: "error", Msg: "坐席不存在: " + agentNo})
-		return false
-	}
-
-	extension := agent.Extension
-	if msg.Extension != "" {
-		extension = msg.Extension
-	}
-
-	queues, err := h.resolver.ListQueueNos(ctx, agentNo)
-	if err != nil {
-		c.push(outbound{Type: "error", Msg: "查询坐席队列失败: " + err.Error()})
-		return false
-	}
-	if msg.QueueNo != "" {
-		queues = []string{msg.QueueNo}
-	}
-
-	state := acd.AgentState{
-		AgentNo:   agentNo,
-		Name:      agent.Name,
-		Extension: extension,
-		Status:    acd.StatusIdle,
-		UpdatedAt: time.Now().UnixMilli(),
-	}
-	if len(queues) > 0 {
-		state.QueueNo = queues[0]
-	}
-	if err := h.engine.SetAgentState(ctx, state); err != nil {
-		c.push(outbound{Type: "error", Msg: "写入坐席状态失败: " + err.Error()})
-		return false
-	}
-	for _, queueNo := range queues {
-		if err := h.engine.AddAgentToQueue(ctx, queueNo, agentNo); err != nil {
-			c.push(outbound{Type: "error", Msg: "加入队列 " + queueNo + " 失败: " + err.Error()})
-		}
-	}
-
-	c.push(outbound{Type: "agent_state", Event: "login", State: &state, Data: queues})
-	h.NotifyAgentState(state)
-
-	return true
-}
-
-// setStatus 修改坐席运行态（小休 / 恢复）。
-func (h *Hub) setStatus(ctx context.Context, c *Client, agentNo string, status int64, reason string) {
-	if h.engine == nil {
-		c.push(outbound{Type: "error", Msg: "ACD 引擎未启用"})
-		return
-	}
-	if agentNo == "" {
-		c.push(outbound{Type: "error", Msg: "未指定坐席"})
-		return
-	}
-
-	state, err := h.engine.SetAgentStatus(ctx, agentNo, status, reason)
-	if err != nil {
-		c.push(outbound{Type: "error", Msg: err.Error()})
-		return
-	}
-	// 恢复空闲时重新加入已绑定队列
-	if status == acd.StatusIdle {
-		if queues, err := h.resolver.ListQueueNos(ctx, agentNo); err == nil {
-			for _, queueNo := range queues {
-				_ = h.engine.AddAgentToQueue(ctx, queueNo, agentNo)
-			}
-		}
-	}
-
-	c.push(outbound{Type: "agent_state", Event: "update", State: state})
-	h.NotifyAgentState(*state)
-}
-
-// offline 断开时释放坐席状态并广播。
-func (h *Hub) offline(ctx context.Context, agentNo string) {
-	if h.engine == nil || agentNo == "" {
-		return
-	}
-	if err := h.engine.RemoveAgentState(ctx, agentNo); err != nil {
-		logx.Errorf("ws offline agent=%s err: %v", agentNo, err)
-	}
-	h.NotifyAgentState(acd.AgentState{AgentNo: agentNo, Status: acd.StatusOffline, UpdatedAt: time.Now().UnixMilli()})
 }
 
 // push 向单个连接投递消息。
@@ -323,4 +288,23 @@ func (c *Client) push(v interface{}) {
 	case c.send <- data:
 	default:
 	}
+}
+
+// errorf 向单连接推送错误事件。
+func (c *Client) errorf(msg string) {
+	c.push(outbound{Type: "error", Msg: msg})
+}
+
+// isLoggedIn 是否已登录。
+func (c *Client) isLoggedIn() bool {
+	return atomic.LoadInt32(&c.loggedIn) == 1
+}
+
+// setLoggedIn 更新登录标记。
+func (c *Client) setLoggedIn(v bool) {
+	flag := int32(0)
+	if v {
+		flag = 1
+	}
+	atomic.StoreInt32(&c.loggedIn, flag)
 }

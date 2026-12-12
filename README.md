@@ -233,6 +233,26 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 
 配置：`ESL.Enabled=true` 并填写 `ESL.Addr` / `ESL.Password`；`Acd.Enabled=false` 或 Redis 不可用时事件分发器自动跳过（启动日志有提示）。呼叫跟踪 TTL 由 `Acd.CallTTLSeconds` 控制（默认 21600 秒）。
 
+### 坐席状态机、队列统计与 WS 网关（P1）
+
+**状态机**（`internal/acd/state.go`）：`0 离线 / 1 空闲 / 2 通话中 / 3 小休 / 4 话后处理`，迁移非法直接拒绝：
+
+| 当前 \ 目标 | 0 离线 | 1 空闲 | 2 通话中 | 3 小休 | 4 话后处理 |
+|---|---|---|---|---|---|
+| 0 离线 | — | 登录 | — | — | — |
+| 1 空闲 | 下线 | — | 分配呼叫 | 小休（需 reason） | — |
+| 2 通话中 | 下线 | 强制释放 | — | — | 挂断 |
+| 3 小休 | 下线 | 恢复 | — | — | — |
+| 4 话后处理 | 下线 | 超时/手动完成 | — | 申请小休 | — |
+
+- 挂断后若 `Acd.WrapUpSeconds > 0`（默认 30）先进入话后处理，Dispatcher 每 5 秒调用 `ReleaseExpiredWrapUp` 超时置空闲并回填队列；置 0 则直接回空闲。
+- `GET /api/v1/acd/agent-statuses` 返回状态目录、迁移边与 WS 动作清单，前端据此渲染按钮可用性。
+
+**队列统计**：`GET /api/v1/acd/queues/:queueNo/stat` 在原有 `waiting/agents/readyAgents` 基础上新增
+`longestWaitMs`、`busyAgents`、`pausedAgents`、`offered/answered/abandoned`（按自然日 HASH 计数，key `acd:queue:{no}:stats:{yyyymmdd}`，TTL `Acd.StatsTTLSeconds`）、`avgWaitMs`、`serviceLevel`（等待 ≤ `Acd.ServiceLevelSeconds` 视为达标）。
+
+**WS 网关**（`internal/ws`）：动作改为注册表 `ActionRegistry`，`Serve` 不再维护 switch；新增动作 `ready`（置闲）、`wrapup`（话后处理）、`status`（自身状态 + 可用动作）、`queues`（绑定队列运行态）、`waiting`（等待列表）、`overview`（全局概览）。`WS.Actions` 可收紧白名单（留空放行全部）。`GET /api/v1/acd/ws/sessions` 返回连接快照（工号、远端地址、登录态、动作数、连接/最后活跃时间）。
+
 ## 前端联调（fspbx-app）
 
 - 前端仓库：`D:\work\go\src\github.com\shuguocloud\fs\fspbx-app`（Vue3 + Vite + TypeScript + Element Plus），开发端口 5173。

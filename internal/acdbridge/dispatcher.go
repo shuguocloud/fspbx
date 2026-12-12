@@ -73,18 +73,48 @@ func (d *Dispatcher) Stop() {
 	close(d.stopCh)
 }
 
-// loop 消费 ESL 事件直到 Stop。
+// loop 消费 ESL 事件直到 Stop；同时每 5 秒释放话后处理超时的坐席。
 func (d *Dispatcher) loop() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
 	for {
 		select {
 		case <-d.stopCh:
 			return
+		case <-ticker.C:
+			d.sweepWrapUp(context.Background())
 		case ev, ok := <-d.events:
 			if !ok {
 				return
 			}
 			d.HandleEvent(context.Background(), ev)
 		}
+	}
+}
+
+// sweepWrapUp 释放话后处理超时的坐席并重新加入绑定队列。
+func (d *Dispatcher) sweepWrapUp(ctx context.Context) {
+	states, err := d.engine.ReleaseExpiredWrapUp(ctx)
+	if err != nil {
+		if err != acd.ErrDisabled {
+			logx.Errorf("acd wrapup sweep failed: %v", err)
+		}
+		return
+	}
+
+	for _, st := range states {
+		if d.agents != nil {
+			if queues, err := d.agents.ListQueueNos(ctx, st.AgentNo); err == nil {
+				for _, queueNo := range queues {
+					_ = d.engine.AddAgentToQueue(ctx, queueNo, st.AgentNo)
+				}
+			}
+		}
+		if d.hub != nil {
+			d.hub.NotifyAgentState(st)
+		}
+		logx.Infof("acd wrapup timeout agent=%s", st.AgentNo)
 	}
 }
 
@@ -155,16 +185,25 @@ func (d *Dispatcher) onHangup(ctx context.Context, ev esl.Event) {
 	}
 
 	if !found {
-		// 未跟踪的呼叫也要兜底清理等待队列（可能来自 REST 手动入队之外的路径）
-		if err := d.engine.RemoveWaiting(ctx, callUuid); err != nil {
+		// 未跟踪的呼叫也要兜底清理等待队列，并按队列累计「放弃」计数
+		removed, err := d.engine.RemoveWaiting(ctx, callUuid)
+		if err != nil {
 			logx.Errorf("acd remove waiting failed call=%s err=%v", callUuid, err)
+			return
+		}
+		for queueNo, count := range removed {
+			if err := d.engine.RecordAbandoned(ctx, queueNo, int64(count)); err != nil {
+				logx.Errorf("acd record abandoned failed queue=%s err=%v", queueNo, err)
+			}
+			d.notifyStat(ctx, queueNo)
 		}
 		return
 	}
 
 	if info.AgentNo == "" {
-		// 排队中被挂断：只需刷新队列统计
+		// 排队中被挂断：累计放弃数并刷新队列统计
 		logx.Infof("acd call abandoned queue=%s call=%s", info.QueueNo, callUuid)
+		_ = d.engine.RecordAbandoned(ctx, info.QueueNo, 1)
 		d.notifyStat(ctx, info.QueueNo)
 		return
 	}
@@ -178,8 +217,8 @@ func (d *Dispatcher) onHangup(ctx context.Context, ev esl.Event) {
 		return
 	}
 
-	// 坐席回到空闲后重新加入其绑定的队列可用集合
-	if d.agents != nil {
+	// 只有直接回到空闲的坐席才重新加入队列；进入话后处理的坐席由 sweepWrapUp 超时后恢复
+	if state.Status == acd.StatusIdle && d.agents != nil {
 		queues, err := d.agents.ListQueueNos(ctx, info.AgentNo)
 		if err != nil {
 			logx.Errorf("acd list agent queues failed agent=%s err=%v", info.AgentNo, err)
@@ -192,7 +231,7 @@ func (d *Dispatcher) onHangup(ctx context.Context, ev esl.Event) {
 		}
 	}
 
-	logx.Infof("acd agent released agent=%s queue=%s call=%s", info.AgentNo, info.QueueNo, callUuid)
+	logx.Infof("acd agent released agent=%s status=%s queue=%s call=%s", info.AgentNo, acd.StatusName(state.Status), info.QueueNo, callUuid)
 	if d.hub != nil {
 		d.hub.NotifyAgentState(*state)
 	}

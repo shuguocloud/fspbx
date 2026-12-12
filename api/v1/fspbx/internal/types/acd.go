@@ -4,6 +4,7 @@ import (
 	"fspbx/internal/acd"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
+	"fspbx/internal/ws"
 )
 
 // ---------- 终端设备 ----------
@@ -270,4 +271,28 @@ type AcdQueuesReq struct{}
 
 type AcdQueuesResp struct {
 	Queues []string `json:"queues"`
+}
+
+// ---------- P1：坐席状态机与 WS 网关观测 ----------
+
+// AcdAgentWrapUpReq 进入话后处理（ACW）。
+type AcdAgentWrapUpReq struct {
+	AgentNo string `path:"agentNo"`
+	Reason  string `json:"reason,optional"`
+}
+
+// AcdStatusCatalogReq 查询坐席状态目录与迁移规则。
+type AcdStatusCatalogReq struct{}
+
+type AcdStatusCatalogResp struct {
+	Statuses    []acd.StatusInfo     `json:"statuses"`
+	Transitions []acd.TransitionRule `json:"transitions"`
+	Actions     []ws.ActionSpec      `json:"actions"`
+}
+
+// AcdWsSessionsReq 查询坐席 WS 会话快照。
+type AcdWsSessionsReq struct{}
+
+type AcdWsSessionsResp struct {
+	List []ws.SessionInfo `json:"list"`
 }

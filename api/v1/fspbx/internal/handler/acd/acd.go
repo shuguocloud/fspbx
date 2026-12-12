@@ -164,3 +164,48 @@ func AcdQueuesHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		xhttp.HttpResult(r, w, resp, err)
 	}
 }
+
+// AcdWrapUpHandler 进入话后处理（P1 状态机）。
+func AcdWrapUpHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.AcdAgentWrapUpReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("AcdWrapUpHandler", r, w, err)
+			return
+		}
+
+		l := acd.NewAcdLogic(r.Context(), ctx)
+		resp, err := l.WrapUp(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
+// AcdStatusCatalogHandler 状态目录 + 迁移规则 + WS 动作清单。
+func AcdStatusCatalogHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.AcdStatusCatalogReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("AcdStatusCatalogHandler", r, w, err)
+			return
+		}
+
+		l := acd.NewAcdLogic(r.Context(), ctx)
+		resp, err := l.StatusCatalog(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
+// AcdWsSessionsHandler 坐席 WS 会话快照。
+func AcdWsSessionsHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.AcdWsSessionsReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("AcdWsSessionsHandler", r, w, err)
+			return
+		}
+
+		l := acd.NewAcdLogic(r.Context(), ctx)
+		resp, err := l.WsSessions(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}

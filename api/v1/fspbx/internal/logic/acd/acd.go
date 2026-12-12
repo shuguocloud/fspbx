@@ -9,6 +9,7 @@ import (
 	"fspbx/api/v1/fspbx/internal/types"
 	"fspbx/internal/acd"
 	"fspbx/internal/pbx/service"
+	"fspbx/internal/ws"
 
 	"github.com/shuguocloud/go-zero/core/logx"
 )
@@ -110,6 +111,34 @@ func (l *AcdLogic) Pause(req types.AcdAgentPauseReq) (*types.AcdAgentStateResp, 
 // Resume 坐席恢复空闲，重新加入已绑定队列。
 func (l *AcdLogic) Resume(req types.AcdAgentResumeReq) (*types.AcdAgentStateResp, error) {
 	return l.setStatus(req.AgentNo, acd.StatusIdle, "")
+}
+
+// WrapUp 坐席进入话后处理，超时由引擎自动置空闲。
+func (l *AcdLogic) WrapUp(req types.AcdAgentWrapUpReq) (*types.AcdAgentStateResp, error) {
+	return l.setStatus(req.AgentNo, acd.StatusWrapUp, req.Reason)
+}
+
+// StatusCatalog 坐席状态目录、迁移规则与 WS 可用动作。
+func (l *AcdLogic) StatusCatalog(_ types.AcdStatusCatalogReq) (*types.AcdStatusCatalogResp, error) {
+	resp := &types.AcdStatusCatalogResp{
+		Statuses:    acd.StatusCatalog(),
+		Transitions: acd.TransitionRules(),
+	}
+	if l.svcCtx.AgentHub != nil {
+		resp.Actions = l.svcCtx.AgentHub.ActionSpecs()
+	}
+
+	return resp, nil
+}
+
+// WsSessions 坐席 WS 会话快照。
+func (l *AcdLogic) WsSessions(_ types.AcdWsSessionsReq) (*types.AcdWsSessionsResp, error) {
+	resp := &types.AcdWsSessionsResp{List: []ws.SessionInfo{}}
+	if l.svcCtx.AgentHub != nil {
+		resp.List = l.svcCtx.AgentHub.Sessions()
+	}
+
+	return resp, nil
 }
 
 // State 查询坐席运行态，未登录返回 status=0。

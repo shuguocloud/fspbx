@@ -18,13 +18,7 @@ import (
 	"github.com/shuguocloud/go-zero/core/stores/redis"
 )
 
-// 坐席运行态。0 离线 / 1 空闲 / 2 通话中 / 3 小休。
-const (
-	StatusOffline int64 = 0
-	StatusIdle    int64 = 1
-	StatusBusy    int64 = 2
-	StatusPaused  int64 = 3
-)
+// 坐席运行态常量与迁移矩阵见 state.go（P1 状态机）。
 
 // ErrDisabled Redis 未配置或不可用，ACD 引擎降级。
 var ErrDisabled = errors.New("acd engine disabled: redis unavailable")
@@ -45,17 +39,24 @@ type Config struct {
 	MaxQueueSize int64
 	// CallTTLSeconds 呼叫跟踪记录过期时间，默认 21600 秒（6 小时）
 	CallTTLSeconds int64
+	// WrapUpSeconds 话后处理超时时间（秒），通话结束先进入话后处理，超时自动置空闲；0 表示直接置空闲
+	WrapUpSeconds int64
+	// ServiceLevelSeconds 服务水平阈值（秒），等待时间不超过该值视为达标，默认 20
+	ServiceLevelSeconds int64
+	// StatsTTLSeconds 队列当日统计数据过期时间（秒），默认 259200（3 天）
+	StatsTTLSeconds int64
 }
 
 // AgentState 坐席运行态快照（存 Redis HASH）。
 type AgentState struct {
-	AgentNo   string `json:"agentNo"`
-	Name      string `json:"name"`
-	Extension string `json:"extension"`
-	Status    int64  `json:"status"`
-	Reason    string `json:"reason"`
-	QueueNo   string `json:"queueNo"`
-	UpdatedAt int64  `json:"updatedAt"`
+	AgentNo     string `json:"agentNo"`
+	Name        string `json:"name"`
+	Extension   string `json:"extension"`
+	Status      int64  `json:"status"`
+	Reason      string `json:"reason"`
+	QueueNo     string `json:"queueNo"`
+	UpdatedAt   int64  `json:"updatedAt"`
+	WrapUpUntil int64  `json:"wrapUpUntil"`
 }
 
 // WaitingCall 一条等待中的呼叫。
@@ -84,12 +85,21 @@ type CallInfo struct {
 	EnqueueAt int64  `json:"enqueueAt"`
 }
 
-// QueueStat 单个队列的运行态统计。
+// QueueStat 单个队列的运行态统计（含当日累计指标与服务水平）。
 type QueueStat struct {
-	QueueNo     string `json:"queueNo"`
-	Waiting     int    `json:"waiting"`
-	Agents      int    `json:"agents"`
-	ReadyAgents int    `json:"readyAgents"`
+	QueueNo       string  `json:"queueNo"`
+	Waiting       int     `json:"waiting"`
+	LongestWaitMs int64   `json:"longestWaitMs"`
+	Agents        int     `json:"agents"`
+	ReadyAgents   int     `json:"readyAgents"`
+	BusyAgents    int     `json:"busyAgents"`
+	PausedAgents  int     `json:"pausedAgents"`
+	Offered       int64   `json:"offered"`
+	Answered      int64   `json:"answered"`
+	Abandoned     int64   `json:"abandoned"`
+	AvgWaitMs     int64   `json:"avgWaitMs"`
+	ServiceLevel  float64 `json:"serviceLevel"`
+	UpdatedAt     int64   `json:"updatedAt"`
 }
 
 // Overview ACD 全局概览。
@@ -105,6 +115,7 @@ type Overview struct {
 
 // matchScript 原子撮合：取最早等待呼叫 + 取最长空闲坐席，并刷新该坐席的最近分配时间。
 // KEYS[1]=等待队列 ZSET，KEYS[2]=可用坐席 ZSET，ARGV[1]=当前毫秒时间戳。
+// 返回 {呼叫 member, 坐席号, 呼叫入队时间戳}；无呼叫/无坐席时返回空表并回填队列。
 const matchScript = `
 local call = redis.call('ZPOPMIN', KEYS[1])
 if #call == 0 then
@@ -116,7 +127,7 @@ if #agents == 0 then
   return {}
 end
 redis.call('ZADD', KEYS[2], ARGV[1], agents[1])
-return {call[1], agents[1]}
+return {call[1], agents[1], call[2]}
 `
 
 // Engine ACD 撮合引擎。rds 为 nil 时所有操作返回 ErrDisabled。
@@ -135,6 +146,12 @@ func NewEngine(rds *redis.Redis, cfg Config) *Engine {
 	}
 	if cfg.CallTTLSeconds <= 0 {
 		cfg.CallTTLSeconds = 21600
+	}
+	if cfg.ServiceLevelSeconds <= 0 {
+		cfg.ServiceLevelSeconds = 20
+	}
+	if cfg.StatsTTLSeconds <= 0 {
+		cfg.StatsTTLSeconds = 259200
 	}
 
 	return &Engine{rds: rds, cfg: cfg}
@@ -191,6 +208,11 @@ func (e *Engine) callKey(callUuid string) string {
 	return e.cfg.Prefix + ":call:" + callUuid
 }
 
+// wrapUpKey 话后处理超时索引 ZSET（score=到期毫秒，member=agentNo）。
+func (e *Engine) wrapUpKey() string {
+	return e.cfg.Prefix + ":wrapup"
+}
+
 // ---------- 坐席状态 ----------
 
 // SetAgentState 写入坐席状态（HASH + TTL）。status 与 login 的成员索引分开维护。
@@ -207,13 +229,14 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
 
 	key := e.agentKey(st.AgentNo)
 	fields := map[string]string{
-		"agent_no":   st.AgentNo,
-		"name":       st.Name,
-		"extension":  st.Extension,
-		"status":     strconv.FormatInt(st.Status, 10),
-		"reason":     st.Reason,
-		"queue_no":   st.QueueNo,
-		"updated_at": strconv.FormatInt(st.UpdatedAt, 10),
+		"agent_no":     st.AgentNo,
+		"name":         st.Name,
+		"extension":    st.Extension,
+		"status":       strconv.FormatInt(st.Status, 10),
+		"reason":       st.Reason,
+		"queue_no":     st.QueueNo,
+		"updated_at":   strconv.FormatInt(st.UpdatedAt, 10),
+		"wrapup_until": strconv.FormatInt(st.WrapUpUntil, 10),
 	}
 	for k, v := range fields {
 		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
@@ -243,15 +266,17 @@ func (e *Engine) GetAgentState(ctx context.Context, agentNo string) (*AgentState
 
 	status, _ := strconv.ParseInt(m["status"], 10, 64)
 	updatedAt, _ := strconv.ParseInt(m["updated_at"], 10, 64)
+	wrapUpUntil, _ := strconv.ParseInt(m["wrapup_until"], 10, 64)
 
 	return &AgentState{
-		AgentNo:   m["agent_no"],
-		Name:      m["name"],
-		Extension: m["extension"],
-		Status:    status,
-		Reason:    m["reason"],
-		QueueNo:   m["queue_no"],
-		UpdatedAt: updatedAt,
+		AgentNo:     m["agent_no"],
+		Name:        m["name"],
+		Extension:   m["extension"],
+		Status:      status,
+		Reason:      m["reason"],
+		QueueNo:     m["queue_no"],
+		UpdatedAt:   updatedAt,
+		WrapUpUntil: wrapUpUntil,
 	}, nil
 }
 
@@ -397,6 +422,8 @@ func (e *Engine) Enqueue(ctx context.Context, queueNo, callUuid, caller string) 
 		Caller:    caller,
 		EnqueueAt: nowMs(),
 	})
+	// 当日入队量 +1（统计失败不影响排队主流程）
+	_ = e.incrDaily(ctx, queueNo, statFieldOffered, 1)
 
 	return waiting, nil
 }
@@ -491,14 +518,16 @@ func (e *Engine) ReleaseCall(ctx context.Context, callUuid string) (*CallInfo, b
 }
 
 // RemoveWaiting 把呼叫从所有队列等待集合中移除（挂断时兜底清理）。
-func (e *Engine) RemoveWaiting(ctx context.Context, callUuid string) error {
+// 返回每个队列实际移除的成员数，调用方据此累计「放弃」计数。
+func (e *Engine) RemoveWaiting(ctx context.Context, callUuid string) (map[string]int, error) {
 	if err := e.available(); err != nil {
-		return err
+		return nil, err
 	}
 
+	removed := make(map[string]int)
 	queues, err := e.ListQueues(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, queueNo := range queues {
 		key := e.queueWaitingKey(queueNo)
@@ -509,17 +538,19 @@ func (e *Engine) RemoveWaiting(ctx context.Context, callUuid string) error {
 		for _, member := range members {
 			if member == callUuid || strings.HasPrefix(member, callUuid+"|") {
 				if _, err := e.rds.ZremCtx(ctx, key, member); err != nil {
-					return err
+					return removed, err
 				}
+				removed[queueNo]++
 			}
 		}
 	}
 
-	return nil
+	return removed, nil
 }
 
-// ReleaseAgent 通话结束把坐席置为空闲（保留 extension 与 queue_no），
-// 队列可用集合的重新加入由调用方按绑定关系完成。
+// ReleaseAgent 通话结束释放坐席：
+// 配置了 WrapUpSeconds 时先进入「话后处理」，超时由 ReleaseExpiredWrapUp 置回空闲；
+// 否则直接置空闲。队列可用集合的重新加入由调用方按绑定关系完成。
 func (e *Engine) ReleaseAgent(ctx context.Context, agentNo string) (*AgentState, error) {
 	st, err := e.GetAgentState(ctx, agentNo)
 	if err != nil {
@@ -532,10 +563,98 @@ func (e *Engine) ReleaseAgent(ctx context.Context, agentNo string) (*AgentState,
 		return st, nil
 	}
 
-	st.Status = StatusIdle
-	st.Reason = ""
+	next := StatusIdle
+	if e.cfg.WrapUpSeconds > 0 {
+		next = StatusWrapUp
+	}
+	if err := e.applyStatus(ctx, st, next, ""); err != nil {
+		return nil, err
+	}
+
+	return st, nil
+}
+
+// ReleaseExpiredWrapUp 释放话后处理超时的坐席（返回已置空闲的坐席状态）。
+func (e *Engine) ReleaseExpiredWrapUp(ctx context.Context) ([]AgentState, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	now := nowMs()
+	pairs, err := e.rds.ZrangebyscoreWithScoresAndLimitCtx(ctx, e.wrapUpKey(), 0, now, 0, 200)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]AgentState, 0, len(pairs))
+	for _, p := range pairs {
+		agentNo := p.Key
+		st, err := e.GetAgentState(ctx, agentNo)
+		if err != nil || st == nil || st.Status != StatusWrapUp {
+			_, _ = e.rds.ZremCtx(ctx, e.wrapUpKey(), agentNo)
+			continue
+		}
+		if st.WrapUpUntil > 0 && st.WrapUpUntil > now {
+			continue
+		}
+		if err := e.applyStatus(ctx, st, StatusIdle, ""); err != nil {
+			continue
+		}
+		_, _ = e.rds.ZremCtx(ctx, e.wrapUpKey(), agentNo)
+		out = append(out, *st)
+	}
+
+	return out, nil
+}
+
+// applyStatus 落库坐席状态并维护队列可用集合与话后处理索引。
+func (e *Engine) applyStatus(ctx context.Context, st *AgentState, status int64, reason string) error {
+	st.Status = status
+	st.Reason = reason
 	st.UpdatedAt = nowMs()
-	if err := e.SetAgentState(ctx, *st); err != nil {
+
+	switch status {
+	case StatusWrapUp:
+		st.WrapUpUntil = st.UpdatedAt + e.cfg.WrapUpSeconds*1000
+	case StatusPaused, StatusOffline:
+		st.WrapUpUntil = 0
+	default:
+		st.WrapUpUntil = 0
+	}
+
+	// 非空闲状态一律移出队列可用集合，避免被继续分配
+	if status != StatusIdle {
+		if err := e.removeAgentFromAllQueues(ctx, st.AgentNo); err != nil {
+			return err
+		}
+	}
+	// 话后处理超时索引
+	if status == StatusWrapUp {
+		if _, err := e.rds.ZaddCtx(ctx, e.wrapUpKey(), st.WrapUpUntil, st.AgentNo); err != nil {
+			return err
+		}
+	} else {
+		if _, err := e.rds.ZremCtx(ctx, e.wrapUpKey(), st.AgentNo); err != nil {
+			return err
+		}
+	}
+
+	return e.SetAgentState(ctx, *st)
+}
+
+// SetAgentStatus 修改坐席运行态（小休/恢复/话后处理），迁移必须满足状态机规则。
+func (e *Engine) SetAgentStatus(ctx context.Context, agentNo string, status int64, reason string) (*AgentState, error) {
+	st, err := e.GetAgentState(ctx, agentNo)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, fmt.Errorf("坐席 %s 未登录", agentNo)
+	}
+	if err := ValidateTransition(st.Status, status, reason); err != nil {
+		return nil, err
+	}
+	if err := e.applyStatus(ctx, st, status, reason); err != nil {
 		return nil, err
 	}
 
@@ -619,6 +738,11 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 	if callUuid == "" || agentNo == "" {
 		return &MatchResult{Matched: false, QueueNo: queueNo}, nil
 	}
+	// 入队时间戳（用于统计等待时长与服务水平）
+	enqueueAt := int64(0)
+	if len(items) >= 3 {
+		enqueueAt, _ = strconv.ParseInt(asString(items[2]), 10, 64)
+	}
 	if idx := strings.Index(callUuid, "|"); idx > 0 {
 		callUuid = callUuid[:idx]
 	}
@@ -632,52 +756,51 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 	}
 	// 记录呼叫-坐席绑定，挂断事件（CHANNEL_HANGUP_COMPLETE）据此释放坐席。
 	_ = e.BindCallAgent(ctx, callUuid, queueNo, agentNo)
+	// 当日接通量、等待总时长与 SLA 命中数
+	waitMs := int64(0)
+	if enqueueAt > 0 {
+		waitMs = nowMs() - enqueueAt
+		if waitMs < 0 {
+			waitMs = 0
+		}
+	}
+	_ = e.RecordAnswered(ctx, queueNo, waitMs)
 
 	return &MatchResult{Matched: true, CallUuid: callUuid, AgentNo: agentNo, QueueNo: queueNo}, nil
 }
 
-// SetAgentStatus 修改坐席运行态（小休/恢复/通话结束置空闲）。
-func (e *Engine) SetAgentStatus(ctx context.Context, agentNo string, status int64, reason string) (*AgentState, error) {
-	st, err := e.GetAgentState(ctx, agentNo)
-	if err != nil {
-		return nil, err
-	}
-	if st == nil {
-		return nil, fmt.Errorf("坐席 %s 未登录", agentNo)
-	}
-
-	st.Status = status
-	st.Reason = reason
-	st.UpdatedAt = nowMs()
-	if status == StatusPaused || status == StatusOffline {
-		// 小休/下线时从队列可用集合移除，恢复时由调用方重新加入
-		if err := e.removeAgentFromAllQueues(ctx, agentNo); err != nil {
-			return nil, err
-		}
-	}
-	if err := e.SetAgentState(ctx, *st); err != nil {
-		return nil, err
-	}
-
-	return st, nil
-}
-
-// QueueStat 统计单个队列。
+// QueueStat 统计单个队列：实时排队/坐席分布 + 当日累计与服务指标。
 func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, error) {
 	if err := e.available(); err != nil {
 		return nil, err
 	}
 
+	stat := &QueueStat{QueueNo: queueNo, UpdatedAt: nowMs()}
+
 	waiting, err := e.rds.ZcardCtx(ctx, e.queueWaitingKey(queueNo))
 	if err != nil {
 		return nil, err
 	}
+	stat.Waiting = waiting
+
+	// 最长等待：等待队列 score 最小的即最早入队
+	if waiting > 0 {
+		pairs, err := e.rds.ZrangeWithScoresCtx(ctx, e.queueWaitingKey(queueNo), 0, 0)
+		if err == nil {
+			for _, p := range pairs {
+				if p.Score > 0 {
+					stat.LongestWaitMs = nowMs() - p.Score
+				}
+			}
+		}
+	}
+
 	agents, err := e.rds.ZcardCtx(ctx, e.queueAgentsKey(queueNo))
 	if err != nil {
 		return nil, err
 	}
+	stat.Agents = agents
 
-	ready := 0
 	members, err := e.rds.ZrangeCtx(ctx, e.queueAgentsKey(queueNo), 0, 199)
 	if err == nil {
 		for _, agentNo := range members {
@@ -685,13 +808,29 @@ func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, err
 			if err != nil || st == nil {
 				continue
 			}
-			if st.Status == StatusIdle {
-				ready++
+			switch st.Status {
+			case StatusIdle:
+				stat.ReadyAgents++
+			case StatusBusy:
+				stat.BusyAgents++
+			case StatusPaused:
+				stat.PausedAgents++
 			}
 		}
 	}
 
-	return &QueueStat{QueueNo: queueNo, Waiting: waiting, Agents: agents, ReadyAgents: ready}, nil
+	// 当日累计（Redis 不可用或统计缺失时保持 0，不影响实时字段）
+	if counters, err := e.DailyCounters(ctx, queueNo); err == nil {
+		stat.Offered = counters.Offered
+		stat.Answered = counters.Answered
+		stat.Abandoned = counters.Abandoned
+		if counters.Answered > 0 {
+			stat.AvgWaitMs = counters.WaitMsSum / counters.Answered
+			stat.ServiceLevel = float64(counters.SLAHits) / float64(counters.Answered) * 100
+		}
+	}
+
+	return stat, nil
 }
 
 // Overview 汇总全局运行态。Redis 不可用时返回 redisAvailable=false 的降级快照，

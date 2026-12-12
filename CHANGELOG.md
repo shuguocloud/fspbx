@@ -10,37 +10,74 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.7.0（2026-12-13）
+### 当前版本：v1.8.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 10 | 0 |
-| 修改 | 7 | 0 |
+| 新增 | 11 | 0 |
+| 修改 | 9 | 0 |
 | 修复 | 2 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 0 | 0 |
 | 配置 | 2 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **21** | **0** |
+| **合计** | **24** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 23 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 26 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.8.0 | 新增坐席状态机（5 态 + 迁移校验 + 话后处理超时） | 新增 | 已完成 |
+| 2026-12-13 | v1.8.0 | 扩展队列统计：接通/放弃/平均等待/SLA | 修改 | 已完成 |
+| 2026-12-13 | v1.8.0 | WS 网关动作注册表 + 动作白名单 + 会话观测 | 修改 | 已完成 |
 | 2026-12-13 | v1.7.0 | 新增 ESL 事件桥接：呼叫自动入队 / 挂断自动恢复 | 新增 | 已完成 |
 | 2026-12-13 | v1.7.0 | 扩展 ACD 引擎：呼叫跟踪与坐席自动释放 | 修改 | 已完成 |
-| 2026-12-12 | v1.6.0 | 新增设备/坐席/队列管理与绑定接口 | 新增 | 已完成 |
-| 2026-12-12 | v1.6.0 | 新增 ACD 撮合引擎（Redis + Lua） | 新增 | 已完成 |
-| 2026-12-12 | v1.6.0 | 新增坐席工具条 WS 网关 | 新增 | 已完成 |
 | 2026-12-12 | v1.6.0 | 修复 etcd 不可用导致进程启动 panic | 修复 | 已完成 |
 | 2026-12-12 | v1.6.0 | ACD Overview 在 Redis 不可用时降级 | 修改 | 已完成 |
+
+---
+
+## v1.8.0（2026-12-13）
+
+### 新增坐席状态机（5 态 + 迁移校验 + 话后处理超时）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/acd/state.go、internal/acd/state_test.go、internal/acd/engine.go、internal/acdbridge/dispatcher.go、api/v1/fspbx/internal/{types/acd.go,logic/acd/acd.go,handler/acd/acd.go,handler/routes.go,config/config.go}、api/v1/fspbx/etc/fspbx-api.yaml
+- 变更内容：①状态扩展为 `0 离线 / 1 空闲 / 2 通话中 / 3 小休 / 4 话后处理`，新增 `state.go` 维护状态目录与迁移矩阵，`ValidateTransition` 拒绝非法迁移、小休强制填写原因；②引擎 `SetAgentStatus` 统一走校验 + `applyStatus`（非空闲移出队列可用集合、话后处理写 ZSET `acd:wrapup`）；③`ReleaseAgent` 在 `Acd.WrapUpSeconds>0`（默认 30）时先置话后处理，`ReleaseExpiredWrapUp` 由 Dispatcher 每 5 秒扫描到期置空闲并回填队列；④新增 `GET /api/v1/acd/agent-statuses`（状态目录 + 迁移边 + WS 动作）与 `POST /api/v1/acd/agents/:agentNo/wrapup`。
+- 原因/背景：P0 只有 4 个状态且无迁移约束，坐席可从未登录直接小休、通话结束立即置空闲，无法表达「话后处理」这一呼叫中心标准环节。
+- 结果/影响：go build ./... 与 go test ./internal/acd 通过；非法迁移返回中文错误，不写脏状态；调用 `/api/v1/acd/agent-statuses` 已验证返回 5 状态 + 12 条迁移边。
+- 状态：已完成
+- 关联：docs/P1_Agent_State_Stats_WS_2026-12-13.md；README「坐席状态机、队列统计与 WS 网关（P1）」
+- 备注/风险：话后处理超时扫描依赖 Dispatcher（ESL 启用时运行）；`Acd.WrapUpSeconds=0` 时退化为挂断直接空闲。
+
+### 扩展队列统计：接通/放弃/平均等待/SLA
+- 日期：2026-12-13
+- 类型：修改
+- 模块/文件：internal/acd/engine.go、internal/acd/stats.go、internal/acdbridge/dispatcher.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml
+- 变更内容：①新增当日统计 HASH `acd:queue:{no}:stats:{yyyymmdd}`（offered/answered/abandoned/wait_ms_sum/sla_hits，TTL `Acd.StatsTTLSeconds` 默认 3 天，跨零点自然分桶）；②`Enqueue` 记入队，`Match` 记接通/等待时长/SLA 达标（Lua 增加返回呼叫入队时间戳），挂断仍在排队记放弃；③`QueueStat` 扩展为 `longestWaitMs/busyAgents/pausedAgents/offered/answered/abandoned/avgWaitMs/serviceLevel`；④新增配置 `Acd.ServiceLevelSeconds`（默认 20）作为 SLA 阈值。
+- 原因/背景：原有 `QueueStat` 只有等待数/坐席数/空闲数，管理端无法判断队列健康度（接通率、放弃、等待时长、SLA）。
+- 结果/影响：`GET /api/v1/acd/queues/:queueNo/stat` 向后兼容（仅新增字段）；Redis 不可用时新字段保持 0，不影响降级；`RemoveWaiting` 改为返回各队列移除数供放弃计数。
+- 状态：已完成
+- 关联：docs/P1_Agent_State_Stats_WS_2026-12-13.md 第二节；前端 ACD 监控页新增统计列
+- 备注/风险：统计为「当日自然日」口径，未提供历史查询（报表需接 cdr 或后续统计表）；等待超时自动放弃（`pbx_queue.max_wait_sec`）尚未接入。
+
+### WS 网关动作注册表 + 动作白名单 + 会话观测
+- 日期：2026-12-13
+- 类型：修改
+- 模块/文件：internal/ws/{hub.go,actions.go,actions_test.go}、api/v1/fspbx/internal/{types/acd.go,logic/acd/acd.go,handler/acd/acd.go,handler/routes.go,svc/servicecontext.go,config/config.go}、api/v1/fspbx/etc/fspbx-api.yaml
+- 变更内容：①WS 动作改为 `actionRegistry` 注册表（动作名 → 处理器 + 描述），`Serve` 只做白名单判断与分发，新增动作无需改分发代码；②新增动作 `ready`（置闲）、`wrapup`（话后处理）、`status`（自身状态 + 可用动作）、`queues`（绑定队列运行态）、`waiting`（等待列表）、`overview`（全局概览），内置动作共 12 个；③新增 `WS.Actions` 白名单配置（留空放行全部）；④Client 增加连接时间/最后活跃/动作计数/登录标记，`Hub.Sessions()` + `GET /api/v1/acd/ws/sessions` 提供会话观测；⑤断线仅对已登录连接触发坐席释放，避免监控端误删状态。
+- 原因/背景：P0 的 WS 只有 5 个动作且写在 switch 里，扩展动作需要改分发逻辑；同时缺少连接级可观测数据，排障只能看日志。
+- 结果/影响：go test ./internal/ws 通过（动作注册、白名单、空会话）；`GET /api/v1/acd/ws/sessions` 返回 `{"list":[]}`；原有动作语义不变，`resume` 与 `ready` 等价。
+- 状态：已完成
+- 关联：docs/P1_Agent_State_Stats_WS_2026-12-13.md 第三节；前端坐席工具条新增「置闲 / 话后处理 / 网关状态」按钮
+- 备注/风险：未做单位时间动作限流，仅依赖 90s 读超时与 64 帧发送缓冲；`status` 返回的动作清单包含全部内置动作（不反映白名单裁剪）。
 
 ---
 
