@@ -83,7 +83,7 @@ func (l *AcdLogic) Login(req types.AcdAgentLoginReq) (*types.AcdAgentStateResp, 
 			state.Groups = groups
 		}
 	}
-	if err := eng.SetAgentState(l.ctx, state); err != nil {
+	if err := eng.SetAgentState(l.ctx, state, "login"); err != nil {
 		return nil, service.ErrParam("AcdLogic.Login", "写入坐席状态失败："+err.Error())
 	}
 	for _, queueNo := range queues {
@@ -168,6 +168,24 @@ func (l *AcdLogic) State(req types.AcdAgentStateReq) (*types.AcdAgentStateResp, 
 	}
 
 	return &types.AcdAgentStateResp{State: state}, nil
+}
+
+// AgentHistory 坐席状态变更历史（最新在前，Redis 不可用时返回错误）。
+func (l *AcdLogic) AgentHistory(req types.AcdAgentHistoryReq) (*types.AcdAgentHistoryResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.AgentNo) == "" {
+		return nil, service.ErrParam("AcdLogic.AgentHistory", "agentNo 不能为空")
+	}
+
+	history, err := eng.ListAgentHistory(l.ctx, req.AgentNo, req.Limit)
+	if err != nil {
+		return nil, service.ErrParam("AcdLogic.AgentHistory", err.Error())
+	}
+
+	return &types.AcdAgentHistoryResp{History: history}, nil
 }
 
 // QueueStat 队列运行态。
@@ -278,7 +296,17 @@ func (l *AcdLogic) setStatus(agentNo string, status int64, reason string) (*type
 		return nil, err
 	}
 
-	state, err := eng.SetAgentStatus(l.ctx, agentNo, status, reason)
+	source := "rest"
+	switch status {
+	case acd.StatusPaused:
+		source = "pause"
+	case acd.StatusIdle:
+		source = "resume"
+	case acd.StatusWrapUp:
+		source = "wrapup"
+	}
+
+	state, err := eng.SetAgentStatus(l.ctx, agentNo, status, reason, source)
 	if err != nil {
 		return nil, service.ErrParam("AcdLogic.setStatus", err.Error())
 	}

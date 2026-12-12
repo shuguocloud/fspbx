@@ -107,6 +107,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		StatsTTLSeconds:     c.Acd.StatsTTLSeconds,
 		StaleBusySeconds:    c.Acd.StaleBusySeconds,
 		MaxCallSeconds:      c.Acd.MaxCallSeconds,
+		HistoryMaxEntries:   c.Acd.HistoryMaxEntries,
+		HistoryTTLSeconds:   c.Acd.HistoryTTLSeconds,
 	})
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）

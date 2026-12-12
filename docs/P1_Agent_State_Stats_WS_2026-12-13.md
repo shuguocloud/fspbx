@@ -202,3 +202,79 @@ npm run build (fspbx-app)                     → 退出码 0
 启动日志确认：`acd dispatcher started (wrapup sweeper only, esl events unavailable)` —— ESL 未启用时话后处理扫描仍运行（限制 4 已关闭）。
 
 结论：P1 三项（坐席状态机 / 队列统计 / WebSocket 网关）在当前代码库均已交付且可运行复核，无待实现项。
+
+---
+
+## 九、v1.17.0 增量：坐席状态变更审计历史（2026-12-13）
+
+### 背景与问题
+
+P1 之前只保留坐席「当前状态」，无法回答运维最常问的问题：
+
+- 某坐席被置忙/小休的时间点、操作人和原因（是坐席自己点的小休，还是 ESL 挂断事件释放的？）；
+- 话后处理是否被 `wrapup-timeout` 自动释放；
+- 对账/兜底任务是否释放过错滞的 busy 坐席（审计 011/R2 的副作用是否发生）。
+
+Redis 中状态 HASH 只存最后一次写入，覆盖后不可追溯。
+
+### 设计
+
+每条坐席独立一个 List：`acd:agent:{no}:history`，`LPUSH` 最新在前，`LTRIM` 限长，`EXPIRE` 到期自动清理。
+
+```json
+{"at":1765587000000,"from":1,"to":3,"reason":"用餐","source":"pause","queueNo":"600"}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `at` | 迁移发生时间（毫秒） |
+| `from` / `to` | 迁移前后状态码（0 离线/1 空闲/2 通话中/3 小休/4 话后处理） |
+| `reason` | 小休原因、话后处理原因等 |
+| `source` | 迁移来源：`login` / `pause` / `resume` / `wrapup` / `logout` / `match` / `hangup` / `wrapup-timeout` / `set` |
+| `queueNo` | 关联队列（撮合与队列成员变更时） |
+
+写入点：
+
+- `applyStatus`：所有状态迁移的公共出口（小休、恢复、话后处理、挂断释放、超时释放、撮合置忙）；
+- `SetAgentState`：登录/整体覆盖写（REST 与 WS 登录均标注 `login`）；
+- `Match`：Lua 撮合时已把 `status` 置 2，`applyStatus` 无迁移可记，补记 `1→2`（来源 `match`）。
+
+关键约束：
+
+- `from == to` 不记录，避免重复刷新产生噪声；
+- 历史写入失败**不阻断**状态迁移（`recordHistory` 错误被忽略，仅影响审计）；
+- 查询失败返回业务错误（Redis 不可用时不返回伪空列表，避免误判「无异常」）；
+- 默认保留 200 条 / 7 天，可通过 `Acd.HistoryMaxEntries`、`Acd.HistoryTTLSeconds` 调整。
+
+### 接口
+
+`GET /api/v1/acd/agents/:agentNo/history?limit=50`（JWT 鉴权，limit 默认 50、上限 500）：
+
+```json
+{"code":200,"data":{"history":[{"at":1765587000000,"from":1,"to":3,"reason":"用餐","source":"pause","queueNo":"600"}]}}
+```
+
+### 代码改动
+
+| 文件 | 内容 |
+|---|---|
+| `internal/acd/history.go`（新增） | `AgentHistoryEntry`、`recordHistory`、`ListAgentHistory`、`DeleteAgentHistory`、`agentHistoryKey` |
+| `internal/acd/engine.go` | Config 增加历史参数；`applyStatus`/`SetAgentState`/`SetAgentStatus` 支持来源标注并写历史；`Match` 补记 1→2 |
+| `internal/ws/actions.go`、`api/.../logic/acd/acd.go` | 登录标注 `login`；WS 状态动作传 `event`（pause/resume/wrapup/logout）；REST 按目标状态映射来源 |
+| `api/.../types/acd.go`、`handler/acd/acd.go`、`handler/routes.go` | `AcdAgentHistoryReq/Resp`、`AcdAgentHistoryHandler`、路由注册 |
+| `api/.../config/config.go`、`etc/fspbx-api.yaml`、`svc/servicecontext.go` | `HistoryMaxEntries`（200）/ `HistoryTTLSeconds`（604800）及注入 |
+| `internal/acd/history_test.go`（新增） | `TestAgentHistory`（倒序、来源、非法迁移不入库）、`TestAgentHistoryTrim`（条数上限） |
+| 前端 `src/api/index.ts`、`src/views/agent/list.vue` | `acdAgentHistory`；工具条新增「状态历史」抽屉（时间/迁移/原因/来源/队列） |
+
+### 验证
+
+```
+go build ./...                                            → 退出码 0
+go test ./internal/acd ./internal/ws ./internal/acdbridge → ok（Redis 不可用时历史用例自动 skip）
+go vet ./internal/... ./api/...                           → 无输出
+gofmt -l internal api pkg                                 → 无输出
+npm run build                                             → 退出码 0
+GET /api/v1/acd/agents/1001/history?limit=5               → HTTP 200（本机 Redis NOAUTH，返回 10002 及 detail，属预期）
+```
+
+> 真机验证建议：配置 `TEST_REDIS_PASS` 后执行 `go test ./internal/acd -run TestAgentHistory -v`；或用工具条依次执行 登录→小休→恢复，再打开「状态历史」核对三条记录及来源。

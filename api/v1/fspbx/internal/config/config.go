@@ -48,6 +48,10 @@ type Config struct {
 		StaleBusySeconds int64 `json:",default=7200"`
 		// MaxCallSeconds 业务允许的最长通话时长（秒），0 表示沿用 StaleBusySeconds（R2）
 		MaxCallSeconds int64 `json:",default=0"`
+		// HistoryMaxEntries 单坐席状态变更历史保留条数，默认 200
+		HistoryMaxEntries int64 `json:",default=200"`
+		// HistoryTTLSeconds 状态变更历史过期时间（秒），默认 604800（7 天）
+		HistoryTTLSeconds int64 `json:",default=604800"`
 		// LeaderLeaseSeconds 多实例定时任务 leader 租约（秒），默认 30（R1）
 		LeaderLeaseSeconds int64 `json:",default=30"`
 		// LeaderRenewSeconds leader 续租间隔（秒），默认 10（R1）

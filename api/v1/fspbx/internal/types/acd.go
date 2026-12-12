@@ -224,6 +224,16 @@ type AcdAgentStateResp struct {
 	State *acd.AgentState `json:"state"`
 }
 
+// AcdAgentHistoryReq 查询坐席状态变更历史（最新在前）。
+type AcdAgentHistoryReq struct {
+	AgentNo string `path:"agentNo"`
+	Limit   int64  `form:"limit,optional"`
+}
+
+type AcdAgentHistoryResp struct {
+	History []acd.AgentHistoryEntry `json:"history"`
+}
+
 type AcdQueueStatReq struct {
 	QueueNo string `path:"queueNo"`
 }

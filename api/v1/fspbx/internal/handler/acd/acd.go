@@ -81,6 +81,20 @@ func AcdAgentStateHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+func AcdAgentHistoryHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.AcdAgentHistoryReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("AcdAgentHistoryHandler", r, w, err)
+			return
+		}
+
+		l := acd.NewAcdLogic(r.Context(), ctx)
+		resp, err := l.AgentHistory(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
 func AcdQueueStatHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.AcdQueueStatReq

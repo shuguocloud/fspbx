@@ -10,35 +10,61 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.16.0（2026-12-13）
+### 当前版本：v1.17.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 21 | 0 |
+| 新增 | 22 | 0 |
 | 修改 | 18 | 0 |
 | 修复 | 17 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
-| 配置 | 3 | 0 |
+| 配置 | 4 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **60** | **0** |
+| **合计** | **62** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 63 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 65 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.17.0 | 新增坐席状态变更审计历史（Redis List + 查询接口） | 新增 | 已完成 |
+| 2026-12-13 | v1.17.0 | 新增 Acd.HistoryMaxEntries / HistoryTTLSeconds 配置 | 配置 | 已完成 |
 | 2026-12-13 | v1.16.0 | 新增 skill-weighted 技能等级加权分配策略 | 新增 | 已完成 |
 | 2026-12-13 | v1.16.0 | 队列策略校验扩展 skill-weighted | 修改 | 已完成 |
 | 2026-12-13 | v1.15.0 | 新增 WS 单连接动作限流（令牌桶 + 限流观测） | 新增 | 已完成 |
-| 2026-12-13 | v1.15.0 | 新增 WS.ActionRate / WS.ActionBurst 配置项 | 配置 | 已完成 |
-| 2026-12-13 | v1.14.0 | 新增 ESL 断线现场复验报告 | 新增 | 已完成 |
+
+---
+
+## v1.17.0（2026-12-13）
+
+### 新增坐席状态变更审计历史（Redis List + 查询接口）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/acd/history.go、internal/acd/engine.go、internal/acd/history_test.go、internal/ws/actions.go、api/v1/fspbx/internal/{types,logic,handler}/acd、handler/routes.go、docs/P1_Agent_State_Stats_WS_2026-12-13.md
+- 变更内容：①新增 `acd:agent:{no}:history`（LPUSH 最新在前 + LTRIM 限长 + EXPIRE），记录 `at/from/to/reason/source/queueNo`；②接入 `applyStatus`、`SetAgentState`、`SetAgentStatus`，并覆盖 `match`（Lua 已置忙需补记 1→2）、`hangup`、`wrapup-timeout`、`login/pause/resume/wrapup/logout` 等来源；③`from==to` 不记录，历史写入失败不阻断状态迁移；④新增 `GET /api/v1/acd/agents/:agentNo/history?limit=50`；⑤新增 `TestAgentHistory`、`TestAgentHistoryTrim`；⑥前端工具条新增「状态历史」抽屉。
+- 原因/背景：状态 HASH 只保留当前值，运维无法追溯置忙/小休/自动释放的时间点与来源（尤其是 ESL 挂断与对账兜底是否生效）。
+- 结果/影响：`go build ./...` 退出码 0；`go test ./internal/acd ./internal/ws ./internal/acdbridge` 通过（Redis 不可用时历史用例 skip）；`go vet`/`gofmt -l` 无输出；`npm run build` 退出码 0；`GET /api/v1/acd/agents/1001/history` 返回 HTTP 200（本机 Redis NOAUTH 返回 10002，属预期）。
+- 状态：已完成
+- 关联：docs/P1_Agent_State_Stats_WS_2026-12-13.md 第九节；前端 v0.7.3
+- 备注/风险：历史为 Redis 内存态，未做持久化；坐席删除后历史靠 TTL 过期（7 天）；多实例读取同一 Redis，结果一致。
+
+### 新增 Acd.HistoryMaxEntries / HistoryTTLSeconds 配置
+- 日期：2026-12-13
+- 类型：配置
+- 模块/文件：api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml、api/v1/fspbx/internal/svc/servicecontext.go
+- 变更内容：新增 `HistoryMaxEntries`（默认 200 条）与 `HistoryTTLSeconds`（默认 604800 秒 = 7 天），启动时注入 `acd.Config`。
+- 原因/背景：不同规模对审计深度与 Redis 内存占用诉求不同，需可调。
+- 结果/影响：未配置时使用默认值；单坐席历史内存占用上限约 200×150B。
+- 状态：已完成
+- 关联：internal/acd/history.go `recordHistory`
+- 备注/风险：无。
 
 ---
 

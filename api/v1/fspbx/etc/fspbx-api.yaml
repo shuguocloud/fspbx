@@ -55,6 +55,9 @@ Acd:
   StaleBusySeconds: 7200
   # 业务允许的最长通话时长（秒），0 表示沿用 StaleBusySeconds；对账阈值取两者较大值
   MaxCallSeconds: 0
+  # 坐席状态变更审计历史：保留条数与过期时间（秒）
+  HistoryMaxEntries: 200
+  HistoryTTLSeconds: 604800
   # 多实例定时任务 leader 租约与续租间隔（秒）
   LeaderLeaseSeconds: 30
   LeaderRenewSeconds: 10

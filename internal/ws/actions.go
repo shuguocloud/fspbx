@@ -278,7 +278,7 @@ func (h *Hub) login(ctx context.Context, c *Client, agentNo string, msg inbound)
 	if len(queues) > 0 {
 		state.QueueNo = queues[0]
 	}
-	if err := h.engine.SetAgentState(ctx, state); err != nil {
+	if err := h.engine.SetAgentState(ctx, state, "login"); err != nil {
 		c.errorf("写入坐席状态失败: " + err.Error())
 		return false
 	}
@@ -305,7 +305,7 @@ func (h *Hub) setStatus(ctx context.Context, c *Client, status int64, reason, ev
 		return
 	}
 
-	state, err := h.engine.SetAgentStatus(ctx, c.agentNo, status, reason)
+	state, err := h.engine.SetAgentStatus(ctx, c.agentNo, status, reason, event)
 	if err != nil {
 		c.errorf(err.Error())
 		return

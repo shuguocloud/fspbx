@@ -57,6 +57,10 @@ type Config struct {
 	// MaxCallSeconds 业务允许的最长通话时长（秒），0 表示沿用 StaleBusySeconds；
 	// 对账阈值取两者较大值，避免超长通话被误释放（R2）
 	MaxCallSeconds int64
+	// HistoryMaxEntries 单坐席状态变更历史保留条数，默认 200
+	HistoryMaxEntries int64
+	// HistoryTTLSeconds 状态变更历史过期时间（秒），默认 604800（7 天）
+	HistoryTTLSeconds int64
 }
 
 // AgentState 坐席运行态快照（存 Redis HASH）。
@@ -362,6 +366,12 @@ func NewEngine(rds *redis.Redis, cfg Config) *Engine {
 	if cfg.StaleBusySeconds <= 0 {
 		cfg.StaleBusySeconds = 7200
 	}
+	if cfg.HistoryMaxEntries <= 0 {
+		cfg.HistoryMaxEntries = 200
+	}
+	if cfg.HistoryTTLSeconds <= 0 {
+		cfg.HistoryTTLSeconds = 604800
+	}
 
 	return &Engine{rds: rds, cfg: cfg}
 }
@@ -563,7 +573,8 @@ func (e *Engine) agentKeyPrefix() string {
 // ---------- 坐席状态 ----------
 
 // SetAgentState 写入坐席状态（HASH + TTL）。status 与 login 的成员索引分开维护。
-func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
+// sources 用于标注状态变更来源（login / set 等），仅影响历史审计记录。
+func (e *Engine) SetAgentState(ctx context.Context, st AgentState, sources ...string) error {
 	if err := e.available(); err != nil {
 		return err
 	}
@@ -572,6 +583,12 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
 	}
 	if st.UpdatedAt == 0 {
 		st.UpdatedAt = nowMs()
+	}
+
+	// 记录迁移前状态，用于状态变更审计历史
+	from := int64(StatusOffline)
+	if prev, err := e.GetAgentState(ctx, st.AgentNo); err == nil && prev != nil {
+		from = prev.Status
 	}
 
 	key := e.agentKey(st.AgentNo)
@@ -596,6 +613,8 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
 	if _, err := e.rds.ZaddCtx(ctx, e.agentsIndexKey(), st.UpdatedAt, st.AgentNo); err != nil {
 		return err
 	}
+	// 审计历史失败不阻断状态写入
+	_ = e.recordHistory(ctx, st.AgentNo, from, st.Status, st.Reason, pickSource(sources, "set"), st.QueueNo)
 
 	return e.rds.ExpireCtx(ctx, key, int(e.cfg.AgentTTLSeconds))
 }
@@ -1134,7 +1153,7 @@ func (e *Engine) ReleaseAgent(ctx context.Context, agentNo string) (*AgentState,
 	if e.cfg.WrapUpSeconds > 0 {
 		next = StatusWrapUp
 	}
-	if err := e.applyStatus(ctx, st, next, ""); err != nil {
+	if err := e.applyStatus(ctx, st, next, "", "hangup"); err != nil {
 		return nil, err
 	}
 
@@ -1164,7 +1183,7 @@ func (e *Engine) ReleaseExpiredWrapUp(ctx context.Context) ([]AgentState, error)
 		if st.WrapUpUntil > 0 && st.WrapUpUntil > now {
 			continue
 		}
-		if err := e.applyStatus(ctx, st, StatusIdle, ""); err != nil {
+		if err := e.applyStatus(ctx, st, StatusIdle, "", "wrapup-timeout"); err != nil {
 			continue
 		}
 		_, _ = e.rds.ZremCtx(ctx, e.wrapUpKey(), agentNo)
@@ -1175,7 +1194,8 @@ func (e *Engine) ReleaseExpiredWrapUp(ctx context.Context) ([]AgentState, error)
 }
 
 // applyStatus 落库坐席状态并维护队列可用集合与话后处理索引。
-func (e *Engine) applyStatus(ctx context.Context, st *AgentState, status int64, reason string) error {
+func (e *Engine) applyStatus(ctx context.Context, st *AgentState, status int64, reason string, sources ...string) error {
+	from := st.Status
 	st.Status = status
 	st.Reason = reason
 	st.UpdatedAt = nowMs()
@@ -1214,11 +1234,18 @@ func (e *Engine) applyStatus(ctx context.Context, st *AgentState, status int64, 
 		}
 	}
 
-	return e.SetAgentState(ctx, *st)
+	if err := e.SetAgentState(ctx, *st); err != nil {
+		return err
+	}
+	// 状态审计：applyStatus 已把 st.Status 改为目标值，需用迁移前状态补记
+	_ = e.recordHistory(ctx, st.AgentNo, from, status, reason, pickSource(sources, "system"), st.QueueNo)
+
+	return nil
 }
 
 // SetAgentStatus 修改坐席运行态（小休/恢复/话后处理），迁移必须满足状态机规则。
-func (e *Engine) SetAgentStatus(ctx context.Context, agentNo string, status int64, reason string) (*AgentState, error) {
+// sources 用于标注动作来源（pause / resume / wrapup / logout 等），写入历史审计。
+func (e *Engine) SetAgentStatus(ctx context.Context, agentNo string, status int64, reason string, sources ...string) (*AgentState, error) {
 	st, err := e.GetAgentState(ctx, agentNo)
 	if err != nil {
 		return nil, err
@@ -1229,7 +1256,7 @@ func (e *Engine) SetAgentStatus(ctx context.Context, agentNo string, status int6
 	if err := ValidateTransition(st.Status, status, reason); err != nil {
 		return nil, err
 	}
-	if err := e.applyStatus(ctx, st, status, reason); err != nil {
+	if err := e.applyStatus(ctx, st, status, reason, sources...); err != nil {
 		return nil, err
 	}
 
@@ -1532,8 +1559,13 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 	// 命中后把坐席状态置为通话中（TTL 续期），并从所有队列可用集合移除，
 	// 避免忙碌坐席继续留在 ZSET 中被其它队列重复选中。
 	if st, err := e.GetAgentState(ctx, agentNo); err == nil && st != nil && st.AgentNo == agentNo {
+		wasBusy := st.Status == StatusBusy
 		st.QueueNo = queueNo
-		_ = e.applyStatus(ctx, st, StatusBusy, "")
+		_ = e.applyStatus(ctx, st, StatusBusy, "", "match")
+		if wasBusy {
+			// Lua 撮合时已把 status 置为 2，applyStatus 无迁移可记，这里补记 1→2
+			_ = e.recordHistory(ctx, agentNo, StatusIdle, StatusBusy, "", "match", queueNo)
+		}
 	}
 	// 记录呼叫-坐席绑定，挂断事件（CHANNEL_HANGUP_COMPLETE）据此释放坐席。
 	_ = e.BindCallAgent(ctx, callUuid, queueNo, agentNo)
