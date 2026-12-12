@@ -10,14 +10,14 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.25.0（2026-12-13）
+### 当前版本：v1.26.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 31 | 2 |
+| 新增 | 32 | 2 |
 | 修改 | 18 | 0 |
 | 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
@@ -25,21 +25,41 @@
 | 配置 | 6 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **74** | **2** |
+| **合计** | **75** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 77 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 78 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.26.0 | P2-3 IVR 语音菜单：菜单/按键 + dialplan XML 预览 | 新增 | 已完成 |
 | 2026-12-13 | v1.25.0 | P2-2 录音管理：目录扫描 + 在线播放 + Range 下载 | 新增 | 已完成 |
 | 2026-12-13 | v1.24.0 | P2-1 话机自动配置：模板匹配 + 变量渲染 + 签名下发 | 新增 | 已完成 |
 | 2026-12-13 | v1.23.0 | 话单查询/统计增强 + 服务端流式 CSV 导出与导出权限 | 新增 | 已完成 |
 | 2026-12-13 | v1.22.0 | 用户/角色/审计日志：DB 化账号 + 接口级 RBAC + 审计落库 | 新增 | 已完成 |
-| 2026-12-13 | v1.21.0 | 实时通话监控与监听/强插/强拆（含角色鉴权） | 新增 | 待验证 |
+
+---
+
+## v1.26.0（2026-12-13）
+
+### 新增 IVR 语音菜单（菜单 / 按键动作 / dialplan XML 预览）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/pbx/{model/ivr.go,repo/ivr_repo.go,service/{ivr_service,ivr_service_test,permission}.go}、api/v1/fspbx/internal/{types/ivr.go,logic/ivr,handler/ivr,handler/routes.go,svc/servicecontext.go}、docs/sql/{11_pbx_ivr.sql,README.md}、docs/P2_IVR_Menu_2026-12-13.md
+- 变更内容：
+  - 新增 `pbx_ivr_menu`（菜单号/名称/欢迎提示音/无效提示音/超时/重试/启停/备注）与 `pbx_ivr_menu_item`（按键 0-9/\*/#、动作类型、目标、排序），主表菜单号唯一、子表 `(menu_no, digit)` 唯一。
+  - 新增 `IvrService`：菜单与按键在同一事务内新增/整体替换/删除；按键唯一与动作白名单校验；子菜单目标存在性、队列目标存在性校验；子菜单循环检测（自引用与多级回环）；提示音/目标长度与禁止控制字符。
+  - 生成 FreeSWITCH dialplan XML 片段：`answer + sleep + play_and_get_digits`（超时/重试/terminator=#/无效提示音空值时用 `silence_stream://250` 兜底），再 `transfer` 到 `ivr_<菜单号>-${ivr_digit}`；按键条件覆盖 transfer / queue / voicemail / submenu / playback（播完回本菜单）/ hangup，所有用户值做 XML 转义，注释中的 `--` 自动清理。
+  - 接口：`GET/POST /api/v1/ivr/menus`、`GET/PUT/DELETE /api/v1/ivr/menus/:menuNo`、`POST /api/v1/ivr/menus/:menuNo/enabled`、`GET /api/v1/ivr/menus/:menuNo/preview`。
+  - RBAC 与权限点：读接口 viewer+、写接口 operator+；operator 新增 `ivr.view/add/edit/delete`，viewer 新增 `ivr.view`。
+- 原因/背景：P2-3 要求可视化维护 IVR 语音菜单与按键路由，并能核对将下发给 FreeSWITCH 的 dialplan。
+- 结果/影响：`gofmt` 无输出；`go build ./...` 与 `go vet ./internal/pbx/... ./api/v1/fspbx/...` 通过；新增 `./internal/pbx/service` 纯函数单测（菜单校验、按键校验、循环检测、XML 生成与转义）全部通过。运行时冒烟（本地 MariaDB 执行 `docs/sql/11_pbx_ivr.sql` 建表）：创建/详情/列表/预览/停用/删除均 200；队列不存在、重复菜单号、重复按键、非法按键、子菜单回环均 10002；viewer 列表与预览 200、写操作 403。浏览器（admin 会话）：`/ivr/list` 展示 main（4 个按键）/sub2（1 个按键），XML 预览含 `<extension name="ivr_main">` 与复制按钮，控制台无 error。
+- 状态：已完成
+- 关联：前端 v0.14.0「IVR 语音菜单」页；docs/P2_IVR_Menu_2026-12-13.md
+- 备注/风险：未在真实 FreeSWITCH 上验证 `play_and_get_digits` 按键采集、提示音路径解析与 transfer 目标（含 ACD 队列入口）的实际生效；生成内容为 extension 片段，需放入目标 context 后 reloadxml；queue 动作按「transfer 到同名队列入口」生成，若现网队列入口命名不同需调整拨号计划。
 
 ---
 

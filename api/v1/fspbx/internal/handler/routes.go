@@ -15,6 +15,7 @@ import (
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
 	fs "fspbx/api/v1/fspbx/internal/handler/fs"
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
+	ivr "fspbx/api/v1/fspbx/internal/handler/ivr"
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
 	provision "fspbx/api/v1/fspbx/internal/handler/provision"
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
@@ -354,6 +355,19 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 		[]rest.Route{
 			{Method: http.MethodGet, Path: "/api/v1/recordings", Handler: recording.ListRecordingsHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/recordings/download", Handler: recording.DownloadRecordingHandler(serverCtx)},
+		},
+	)
+
+	// P2-3：IVR 语音菜单（菜单 + 按键动作 + dialplan XML 预览）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/ivr/menus", Handler: ivr.ListIvrMenusHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/ivr/menus", Handler: ivr.CreateIvrMenuHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/ivr/menus/:menuNo/preview", Handler: ivr.PreviewIvrMenuHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/ivr/menus/:menuNo/enabled", Handler: ivr.SetIvrMenuEnabledHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/ivr/menus/:menuNo", Handler: ivr.GetIvrMenuHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/ivr/menus/:menuNo", Handler: ivr.UpdateIvrMenuHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/ivr/menus/:menuNo", Handler: ivr.DeleteIvrMenuHandler(serverCtx)},
 		},
 	)
 

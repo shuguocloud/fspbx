@@ -17,6 +17,7 @@
 | `08_cdr_partition_roll.sql` | `cdr`（运维脚本） | `mod_cdr_mysql` | 每日提前创建未来 2 天分区（存储过程 + 事件/任务计划 + 巡检） |
 | `09_pbx_user.sql` | `pbx_user` / `pbx_audit_log` | Go 控制面（P1-3） | 平台用户（PBKDF2 摘要）、写操作与登录审计 |
 | `10_pbx_device_template.sql` | `pbx_device_template` | Go 控制面（P2-1） | 话机自动配置模板（厂商/型号匹配 + `{{变量}}` 渲染下发） |
+| `11_pbx_ivr.sql` | `pbx_ivr_menu` / `pbx_ivr_menu_item` | Go 控制面（P2-3） | IVR 语音菜单与按键动作（生成 dialplan XML 预览） |
 
 ## 代码与表的对应关系
 
@@ -31,6 +32,7 @@
 - `internal/pbx/repo/skill_repo.go` → `pbx_skill` / `pbx_agent_skill` / `pbx_queue_skill` / `pbx_skill_group` / `pbx_skill_group_item` / `pbx_agent_skill_group` / `pbx_queue_skill_route`
 - `internal/pbx/repo/user_repo.go` → `pbx_user`
 - `internal/pbx/repo/audit_repo.go` → `pbx_audit_log`
+- `internal/pbx/repo/ivr_repo.go` → `pbx_ivr_menu` / `pbx_ivr_menu_item`
 - `internal/xmlcurl/directory.go` → `fs_xml_config`（directory 优先模板 + 其它 section 直接命中）+ `tb_sip_account`（directory 回落）
 
 ## 运行态存储（不入库）

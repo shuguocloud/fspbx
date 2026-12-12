@@ -1,0 +1,619 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"fspbx/internal/pbx/model"
+	"fspbx/internal/pbx/repo"
+	"fspbx/pkg/xerr"
+)
+
+const (
+	// IvrActionPlayback 播放提示音后返回本菜单
+	IvrActionPlayback = "playback"
+	// IvrActionTransfer 转接号码/分机
+	IvrActionTransfer = "transfer"
+	// IvrActionQueue 转入 ACD 队列（dialplan 中的队列入口）
+	IvrActionQueue = "queue"
+	// IvrActionVoicemail 进入语音信箱
+	IvrActionVoicemail = "voicemail"
+	// IvrActionSubmenu 跳转子菜单
+	IvrActionSubmenu = "submenu"
+	// IvrActionHangup 挂断
+	IvrActionHangup = "hangup"
+
+	ivrDefaultTimeoutMs = 5000
+	ivrMinTimeoutMs     = 1000
+	ivrMaxTimeoutMs     = 60000
+	ivrMaxRetries       = 9
+	ivrMaxTextLen       = 255
+)
+
+var (
+	// ivrMenuNoPattern 菜单号会进入 dialplan 的 extension 名与 destination 正则，限制字符集。
+	ivrMenuNoPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	// ivrDigitPattern 按键仅支持 0-9、*、#。
+	ivrDigitPattern = regexp.MustCompile(`^[0-9*#]$`)
+	// ivrActionTypes 支持的动作类型。
+	ivrActionTypes = map[string]bool{
+		IvrActionPlayback:  true,
+		IvrActionTransfer:  true,
+		IvrActionQueue:     true,
+		IvrActionVoicemail: true,
+		IvrActionSubmenu:   true,
+		IvrActionHangup:    true,
+	}
+)
+
+// IvrMenuSummary 列表项：菜单 + 按键数量。
+type IvrMenuSummary struct {
+	model.PbxIvrMenu
+	ItemCount int64 `json:"itemCount"`
+}
+
+// IvrMenuDetail 菜单详情：菜单 + 按键动作。
+type IvrMenuDetail struct {
+	Menu  *model.PbxIvrMenu      `json:"menu"`
+	Items []model.PbxIvrMenuItem `json:"items"`
+}
+
+// IvrPreview 生成的 dialplan XML 预览。
+type IvrPreview struct {
+	MenuNo   string   `json:"menuNo"`
+	MenuName string   `json:"menuName"`
+	Enabled  int64    `json:"enabled"`
+	Xml      string   `json:"xml"`
+	Warnings []string `json:"warnings"`
+}
+
+// IvrService IVR 语音菜单：菜单/按键 CRUD、目标校验、循环检测与 dialplan XML 生成。
+type IvrService struct {
+	repo   *repo.IvrRepo
+	queues *repo.QueueRepo
+}
+
+func NewIvrService(r *repo.IvrRepo, queues *repo.QueueRepo) *IvrService {
+	return &IvrService{repo: r, queues: queues}
+}
+
+// List 分页查询菜单并附带按键数量。
+func (s *IvrService) List(ctx context.Context, q repo.IvrMenuQuery) ([]IvrMenuSummary, int64, error) {
+	rows, total, err := s.repo.List(ctx, q)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	menuNos := make([]string, 0, len(rows))
+	for _, row := range rows {
+		menuNos = append(menuNos, row.MenuNo)
+	}
+	counts, err := s.repo.CountItemsByMenuNos(ctx, menuNos)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	out := make([]IvrMenuSummary, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, IvrMenuSummary{PbxIvrMenu: row, ItemCount: counts[row.MenuNo]})
+	}
+
+	return out, total, nil
+}
+
+// Get 查询菜单详情。
+func (s *IvrService) Get(ctx context.Context, menuNo string) (*IvrMenuDetail, error) {
+	menuNo = Trimmed(menuNo)
+	if menuNo == "" {
+		return nil, ErrParam("IvrService.Get", "菜单号不能为空")
+	}
+
+	menu, err := s.repo.FindByMenuNo(ctx, menuNo)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("IvrService.Get", "menuNo="+menuNo)
+		}
+		return nil, err
+	}
+
+	items, err := s.repo.ListItems(ctx, menuNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &IvrMenuDetail{Menu: menu, Items: items}, nil
+}
+
+// Create 新增菜单与按键动作。
+func (s *IvrService) Create(ctx context.Context, m *model.PbxIvrMenu,
+	items []model.PbxIvrMenuItem) (*IvrMenuDetail, error) {
+
+	if err := normalizeIvrMenu(m); err != nil {
+		return nil, err
+	}
+	normItems, err := normalizeIvrItems(m.MenuNo, items)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := s.repo.FindByMenuNo(ctx, m.MenuNo); err == nil {
+		return nil, ErrConflict("IvrService.Create", "菜单号已存在")
+	} else if !repo.IsNotFound(err) {
+		return nil, err
+	}
+
+	if err := s.validateTargets(ctx, m.MenuNo, normItems); err != nil {
+		return nil, err
+	}
+	if err := s.validateNoCycle(ctx, m.MenuNo, normItems); err != nil {
+		return nil, err
+	}
+
+	if _, err := s.repo.Insert(ctx, m, normItems); err != nil {
+		if xerr.IsDuplicateKey(err) {
+			return nil, ErrConflict("IvrService.Create", "菜单号或按键重复")
+		}
+		return nil, err
+	}
+
+	return s.Get(ctx, m.MenuNo)
+}
+
+// Update 更新菜单并整体替换按键动作。
+func (s *IvrService) Update(ctx context.Context, m *model.PbxIvrMenu,
+	items []model.PbxIvrMenuItem) (*IvrMenuDetail, error) {
+
+	if err := normalizeIvrMenu(m); err != nil {
+		return nil, err
+	}
+	normItems, err := normalizeIvrItems(m.MenuNo, items)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := s.repo.FindByMenuNo(ctx, m.MenuNo); err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("IvrService.Update", "menuNo="+m.MenuNo)
+		}
+		return nil, err
+	}
+
+	if err := s.validateTargets(ctx, m.MenuNo, normItems); err != nil {
+		return nil, err
+	}
+	if err := s.validateNoCycle(ctx, m.MenuNo, normItems); err != nil {
+		return nil, err
+	}
+
+	if _, err := s.repo.Update(ctx, m, normItems); err != nil {
+		if xerr.IsDuplicateKey(err) {
+			return nil, ErrConflict("IvrService.Update", "按键重复")
+		}
+		return nil, err
+	}
+
+	return s.Get(ctx, m.MenuNo)
+}
+
+// Delete 删除菜单及其按键动作。
+func (s *IvrService) Delete(ctx context.Context, menuNo string) error {
+	menuNo = Trimmed(menuNo)
+	if menuNo == "" {
+		return ErrParam("IvrService.Delete", "菜单号不能为空")
+	}
+
+	affected, err := s.repo.Delete(ctx, menuNo)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound("IvrService.Delete", "menuNo="+menuNo)
+	}
+
+	return nil
+}
+
+// SetEnabled 切换菜单启停。
+func (s *IvrService) SetEnabled(ctx context.Context, menuNo string, enabled int64) (*model.PbxIvrMenu, error) {
+	menuNo = Trimmed(menuNo)
+	if menuNo == "" {
+		return nil, ErrParam("IvrService.SetEnabled", "菜单号不能为空")
+	}
+	if enabled != 0 && enabled != 1 {
+		return nil, ErrParam("IvrService.SetEnabled", "enabled 只能为 0 或 1")
+	}
+
+	affected, err := s.repo.SetEnabled(ctx, menuNo, enabled)
+	if err != nil {
+		return nil, err
+	}
+	if affected == 0 {
+		// 值未变化时 MySQL 返回 0 行，需要区分「不存在」与「无变化」
+		if _, err := s.repo.FindByMenuNo(ctx, menuNo); err != nil {
+			if repo.IsNotFound(err) {
+				return nil, ErrNotFound("IvrService.SetEnabled", "menuNo="+menuNo)
+			}
+			return nil, err
+		}
+	}
+
+	menu, err := s.repo.FindByMenuNo(ctx, menuNo)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("IvrService.SetEnabled", "menuNo="+menuNo)
+		}
+		return nil, err
+	}
+
+	return menu, nil
+}
+
+// Preview 生成菜单对应的 FreeSWITCH dialplan XML 片段（不写库）。
+func (s *IvrService) Preview(ctx context.Context, menuNo string) (*IvrPreview, error) {
+	menuNo = Trimmed(menuNo)
+	if menuNo == "" {
+		return nil, ErrParam("IvrService.Preview", "菜单号不能为空")
+	}
+
+	menu, err := s.repo.FindByMenuNo(ctx, menuNo)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("IvrService.Preview", "menuNo="+menuNo)
+		}
+		return nil, err
+	}
+
+	items, err := s.repo.ListItems(ctx, menuNo)
+	if err != nil {
+		return nil, err
+	}
+
+	warnings := make([]string, 0, 2)
+	if menu.Enabled != 1 {
+		warnings = append(warnings, "菜单已停用：生成的 XML 仅用于核对，不会生效")
+	}
+	if len(items) == 0 {
+		warnings = append(warnings, "菜单尚未配置按键动作")
+	}
+
+	return &IvrPreview{
+		MenuNo:   menu.MenuNo,
+		MenuName: menu.Name,
+		Enabled:  menu.Enabled,
+		Xml:      buildIvrXML(menu, items),
+		Warnings: warnings,
+	}, nil
+}
+
+// validateTargets 校验按键目标：子菜单必须存在、队列必须存在；其余目标由 FS 侧解析。
+func (s *IvrService) validateTargets(ctx context.Context, menuNo string, items []model.PbxIvrMenuItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+
+	menuNos, err := s.repo.ListMenuNos(ctx)
+	if err != nil {
+		return err
+	}
+	menuSet := make(map[string]bool, len(menuNos)+1)
+	for _, no := range menuNos {
+		menuSet[no] = true
+	}
+	// 新增时自身尚未落库，先加入集合；自引用随后由循环检测拦截
+	menuSet[menuNo] = true
+
+	for _, item := range items {
+		switch item.ActionType {
+		case IvrActionSubmenu:
+			if !menuSet[item.Target] {
+				return ErrParam("IvrService.Validate", "按键 "+item.Digit+" 的子菜单 "+item.Target+" 不存在")
+			}
+		case IvrActionQueue:
+			if s.queues == nil {
+				continue
+			}
+			if _, err := s.queues.FindByQueueNo(ctx, item.Target); err != nil {
+				if repo.IsNotFound(err) {
+					return ErrParam("IvrService.Validate", "按键 "+item.Digit+" 的队列 "+item.Target+" 不存在")
+				}
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// validateNoCycle 检测子菜单循环引用（含自引用与多级回环）。
+func (s *IvrService) validateNoCycle(ctx context.Context, menuNo string, items []model.PbxIvrMenuItem) error {
+	edges, err := s.repo.ListSubmenuEdges(ctx)
+	if err != nil {
+		return err
+	}
+
+	graph := make(map[string][]string, len(edges)+1)
+	for _, edge := range edges {
+		graph[edge.MenuNo] = append(graph[edge.MenuNo], edge.Target)
+	}
+	// 当前菜单的边以最新提交为准
+	graph[menuNo] = submenuTargets(items)
+
+	if cycle := findIvrCycle(menuNo, graph); cycle != "" {
+		return ErrParam("IvrService.Validate", "子菜单存在循环引用："+cycle)
+	}
+
+	return nil
+}
+
+// submenuTargets 提取子菜单目标。
+func submenuTargets(items []model.PbxIvrMenuItem) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.ActionType == IvrActionSubmenu {
+			out = append(out, item.Target)
+		}
+	}
+
+	return out
+}
+
+// findIvrCycle 从 menuNo 出发做 DFS，返回命中的循环路径；无循环返回空串。
+func findIvrCycle(menuNo string, graph map[string][]string) string {
+	visited := make(map[string]bool, len(graph))
+
+	var walk func(cur string, path []string) string
+	walk = func(cur string, path []string) string {
+		if cur == menuNo {
+			return strings.Join(append(path, menuNo), " → ")
+		}
+		if visited[cur] {
+			return ""
+		}
+		visited[cur] = true
+
+		for _, next := range graph[cur] {
+			if cycle := walk(next, append(path, cur)); cycle != "" {
+				return cycle
+			}
+		}
+
+		return ""
+	}
+
+	for _, next := range graph[menuNo] {
+		if cycle := walk(next, []string{menuNo}); cycle != "" {
+			return cycle
+		}
+	}
+
+	return ""
+}
+
+// normalizeIvrMenu 校验并归一化菜单字段。
+func normalizeIvrMenu(m *model.PbxIvrMenu) error {
+	m.MenuNo = Trimmed(m.MenuNo)
+	m.Name = Trimmed(m.Name)
+	m.WelcomePrompt = Trimmed(m.WelcomePrompt)
+	m.InvalidPrompt = Trimmed(m.InvalidPrompt)
+	m.Remark = Trimmed(m.Remark)
+
+	if !ivrMenuNoPattern.MatchString(m.MenuNo) {
+		return ErrParam("IvrService.Validate", "菜单号仅允许字母、数字、下划线和中划线，长度 1~64")
+	}
+	if m.Name == "" || utf8.RuneCountInString(m.Name) > 128 {
+		return ErrParam("IvrService.Validate", "菜单名称不能为空且长度不超过 128")
+	}
+	if err := validateIvrText("欢迎提示音", m.WelcomePrompt, true); err != nil {
+		return err
+	}
+	if err := validateIvrText("无效按键提示音", m.InvalidPrompt, false); err != nil {
+		return err
+	}
+	if m.TimeoutMs == 0 {
+		m.TimeoutMs = ivrDefaultTimeoutMs
+	}
+	if m.TimeoutMs < ivrMinTimeoutMs || m.TimeoutMs > ivrMaxTimeoutMs {
+		return ErrParam("IvrService.Validate", "timeoutMs 需在 1000~60000 之间")
+	}
+	if m.MaxRetries < 0 || m.MaxRetries > ivrMaxRetries {
+		return ErrParam("IvrService.Validate", "maxRetries 需在 0~9 之间")
+	}
+	if m.Enabled != 0 && m.Enabled != 1 {
+		return ErrParam("IvrService.Validate", "enabled 只能为 0 或 1")
+	}
+	if utf8.RuneCountInString(m.Remark) > ivrMaxTextLen {
+		return ErrParam("IvrService.Validate", "备注长度不能超过 255")
+	}
+
+	return nil
+}
+
+// normalizeIvrItems 校验并归一化按键动作：按键唯一、动作白名单、目标必填。
+func normalizeIvrItems(menuNo string, items []model.PbxIvrMenuItem) ([]model.PbxIvrMenuItem, error) {
+	out := make([]model.PbxIvrMenuItem, 0, len(items))
+	seen := make(map[string]bool, len(items))
+
+	for i := range items {
+		item := items[i]
+		item.MenuNo = menuNo
+		item.Digit = Trimmed(item.Digit)
+		item.ActionType = strings.ToLower(Trimmed(item.ActionType))
+		item.Target = Trimmed(item.Target)
+
+		if !ivrDigitPattern.MatchString(item.Digit) {
+			return nil, ErrParam("IvrService.Validate", "按键仅支持 0-9、*、#")
+		}
+		if seen[item.Digit] {
+			return nil, ErrParam("IvrService.Validate", "按键 "+item.Digit+" 重复")
+		}
+		seen[item.Digit] = true
+
+		if !ivrActionTypes[item.ActionType] {
+			return nil, ErrParam("IvrService.Validate", "按键 "+item.Digit+" 的动作类型不支持："+item.ActionType)
+		}
+		if item.ActionType == IvrActionHangup {
+			item.Target = ""
+		} else if item.Target == "" {
+			return nil, ErrParam("IvrService.Validate", "按键 "+item.Digit+" 未配置动作目标")
+		}
+		if err := validateIvrText("按键 "+item.Digit+" 的目标", item.Target, false); err != nil {
+			return nil, err
+		}
+		if item.Sort < 0 {
+			item.Sort = 0
+		}
+
+		out = append(out, item)
+	}
+
+	return out, nil
+}
+
+// validateIvrText 校验提示音/目标文本：长度上限且不允许控制字符（避免生成非法 XML）。
+func validateIvrText(label, value string, required bool) error {
+	if value == "" {
+		if required {
+			return ErrParam("IvrService.Validate", label+"不能为空")
+		}
+		return nil
+	}
+	if utf8.RuneCountInString(value) > ivrMaxTextLen {
+		return ErrParam("IvrService.Validate", label+"长度不能超过 255")
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return ErrParam("IvrService.Validate", label+"不能包含换行或控制字符")
+		}
+	}
+
+	return nil
+}
+
+// buildIvrXML 生成可直接放入 dialplan context 的 extension 片段。
+func buildIvrXML(m *model.PbxIvrMenu, items []model.PbxIvrMenuItem) string {
+	timeout := m.TimeoutMs
+	if timeout < ivrMinTimeoutMs {
+		timeout = ivrDefaultTimeoutMs
+	}
+	tries := m.MaxRetries
+	if tries < 1 {
+		tries = 1
+	}
+
+	digitExpr := `^[0-9*#]$`
+	welcome := xmlEscape(m.WelcomePrompt)
+	invalid := xmlEscape(m.InvalidPrompt)
+	if invalid == "" {
+		invalid = "silence_stream://250"
+	}
+	menuRegex := regexp.QuoteMeta(m.MenuNo)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "<!-- IVR 语音菜单 %s：%s；超时 %dms，重试 %d 次 -->\n",
+		xmlComment(m.MenuNo), xmlComment(m.Name), timeout, m.MaxRetries)
+	fmt.Fprintf(&b, "<extension name=\"ivr_%s\">\n", xmlEscape(m.MenuNo))
+	fmt.Fprintf(&b, "  <condition field=\"destination_number\" expression=\"^%s$\">\n", menuRegex)
+	b.WriteString("    <action application=\"answer\"/>\n")
+	b.WriteString("    <action application=\"sleep\" data=\"500\"/>\n")
+	fmt.Fprintf(&b,
+		"    <action application=\"play_and_get_digits\" data=\"1 1 %d %d # %s %s ivr_digit %s %d\"/>\n",
+		tries, timeout, welcome, invalid, digitExpr, timeout)
+	fmt.Fprintf(&b, "    <action application=\"transfer\" data=\"ivr_%s-${ivr_digit} XML default\"/>\n",
+		xmlEscape(m.MenuNo))
+	b.WriteString("  </condition>\n\n")
+
+	b.WriteString("  <!-- 超时或重试耗尽（未采集到按键） -->\n")
+	fmt.Fprintf(&b, "  <condition field=\"destination_number\" expression=\"^%s-$\">\n", menuRegex)
+	if m.InvalidPrompt != "" {
+		fmt.Fprintf(&b, "    <action application=\"playback\" data=\"%s\"/>\n", invalid)
+	}
+	b.WriteString("    <action application=\"hangup\" data=\"NORMAL_CLEARING\"/>\n")
+	b.WriteString("  </condition>\n")
+
+	if len(items) == 0 {
+		b.WriteString("\n  <!-- 未配置按键动作 -->\n")
+	}
+
+	for _, item := range items {
+		b.WriteString("\n")
+		fmt.Fprintf(&b, "  <!-- 按键 %s → %s -->\n", xmlComment(item.Digit), ivrActionLabel(item))
+		fmt.Fprintf(&b, "  <condition field=\"destination_number\" expression=\"^%s-%s$\">\n",
+			menuRegex, regexp.QuoteMeta(item.Digit))
+		b.WriteString(buildIvrActions(m.MenuNo, item))
+		b.WriteString("  </condition>\n")
+	}
+
+	b.WriteString("</extension>")
+
+	return b.String()
+}
+
+// buildIvrActions 生成单个按键动作的 action 行（含缩进）。
+func buildIvrActions(menuNo string, item model.PbxIvrMenuItem) string {
+	target := xmlEscape(item.Target)
+
+	switch item.ActionType {
+	case IvrActionPlayback:
+		return fmt.Sprintf("    <action application=\"playback\" data=\"%s\"/>\n"+
+			"    <action application=\"transfer\" data=\"%s XML default\"/>\n", target, xmlEscape(menuNo))
+	case IvrActionTransfer, IvrActionQueue, IvrActionSubmenu:
+		return fmt.Sprintf("    <action application=\"transfer\" data=\"%s\"/>\n", ivrTransferData(item.Target))
+	case IvrActionVoicemail:
+		return fmt.Sprintf("    <action application=\"voicemail\" data=\"default ${domain_name} %s\"/>\n", target)
+	default:
+		return "    <action application=\"hangup\" data=\"NORMAL_CLEARING\"/>\n"
+	}
+}
+
+// ivrTransferData 生成 transfer 参数：目标已含完整拨号串（有空格）时原样使用。
+func ivrTransferData(target string) string {
+	if strings.Contains(target, " ") {
+		return xmlEscape(target)
+	}
+
+	return xmlEscape(target + " XML default")
+}
+
+// ivrActionLabel 生成 XML 注释中的动作说明。
+func ivrActionLabel(item model.PbxIvrMenuItem) string {
+	var label string
+	switch item.ActionType {
+	case IvrActionPlayback:
+		label = "播放提示音"
+	case IvrActionTransfer:
+		label = "转接"
+	case IvrActionQueue:
+		label = "转入 ACD 队列"
+	case IvrActionVoicemail:
+		label = "语音信箱"
+	case IvrActionSubmenu:
+		label = "跳转子菜单"
+	default:
+		label = "挂断"
+	}
+
+	if item.Target == "" {
+		return label
+	}
+
+	return label + " " + item.Target
+}
+
+// xmlEscape 转义 XML 属性值。
+func xmlEscape(s string) string {
+	return strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
+		`"`, "&quot;",
+		"'", "&apos;",
+	).Replace(s)
+}
+
+// xmlComment 清理 XML 注释文本（注释内不能出现 "--"）。
+func xmlComment(s string) string {
+	return strings.TrimRight(strings.ReplaceAll(s, "--", "- -"), "-")
+}

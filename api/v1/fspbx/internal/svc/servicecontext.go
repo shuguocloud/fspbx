@@ -46,6 +46,8 @@ type ServiceContext struct {
 	AgentRepo          *repo.AgentRepo
 	QueueRepo          *repo.QueueRepo
 	SkillRepo          *repo.SkillRepo
+	// P2-3：IVR 语音菜单
+	IvrRepo *repo.IvrRepo
 	// P1-3：平台用户与审计日志
 	UserRepo  *repo.UserRepo
 	AuditRepo *repo.AuditRepo
@@ -63,10 +65,12 @@ type ServiceContext struct {
 	DeviceTemplateService *service.DeviceTemplateService
 	// P2-2：录音管理（只读扫描录音目录）
 	RecordingService *service.RecordingService
-	AgentService          *service.AgentService
-	QueueService          *service.QueueService
-	SkillService          *service.SkillService
-	DirectoryService      *xmlcurl.DirectoryService
+	// P2-3：IVR 语音菜单（菜单/按键 CRUD + dialplan XML 预览）
+	IvrService       *service.IvrService
+	AgentService     *service.AgentService
+	QueueService     *service.QueueService
+	SkillService     *service.SkillService
+	DirectoryService *xmlcurl.DirectoryService
 
 	// Acd ACD 撮合引擎（运行态 Redis），AgentHub 坐席 WS 网关，Dispatcher ESL 事件桥接
 	Acd        *acd.Engine
@@ -89,6 +93,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	agentRepo := repo.NewAgentRepo(store)
 	queueRepo := repo.NewQueueRepo(store)
 	skillRepo := repo.NewSkillRepo(store)
+	ivrRepo := repo.NewIvrRepo(store)
 	userRepo := repo.NewUserRepo(store)
 	auditRepo := repo.NewAuditRepo(store)
 
@@ -175,6 +180,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		AgentRepo:          agentRepo,
 		QueueRepo:          queueRepo,
 		SkillRepo:          skillRepo,
+		IvrRepo:            ivrRepo,
 		UserRepo:           userRepo,
 		AuditRepo:          auditRepo,
 
@@ -195,14 +201,15 @@ func NewServiceContext(c config.Config) *ServiceContext {
 				SipServer: c.Provisioning.SipServer,
 				SipPort:   c.Provisioning.SipPort,
 			}),
-		AgentService:     agentService,
-		QueueService:     service.NewQueueService(queueRepo, agentRepo),
-		SkillService:     skillService,
+		AgentService: agentService,
+		QueueService: service.NewQueueService(queueRepo, agentRepo),
+		SkillService: skillService,
 		RecordingService: service.NewRecordingService(service.RecordingConfig{
 			Enabled: c.Recording.Enabled,
 			Dir:     c.Recording.Dir,
 			MaxList: c.Recording.MaxList,
 		}),
+		IvrService:       service.NewIvrService(ivrRepo, queueRepo),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 
 		Acd:        acdEngine,
