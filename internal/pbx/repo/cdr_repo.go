@@ -27,14 +27,36 @@ type CdrStatItem struct {
 	Count       int64  `db:"cnt" json:"count"`
 }
 
+// CdrDailyItem 按天聚合的统计项，供报表趋势使用。
+type CdrDailyItem struct {
+	Day      string `db:"day" json:"day"`
+	Total    int64  `db:"total" json:"total"`
+	Answered int64  `db:"answered" json:"answered"`
+}
+
+// CdrContextItem 按 context 聚合的统计项（队列/拨号计划维度）。
+type CdrContextItem struct {
+	Context string `db:"context" json:"context"`
+	Count   int64  `db:"cnt" json:"count"`
+}
+
+// CdrDestItem 按被叫号码聚合的统计项（分机/队列号维度）。
+type CdrDestItem struct {
+	Destination string `db:"destination_number" json:"destination"`
+	Count       int64  `db:"cnt" json:"count"`
+}
+
 // CdrStats 话单汇总统计。
 type CdrStats struct {
-	Total       int64         `json:"total"`
-	Answered    int64         `json:"answered"`
-	NotAnswered int64         `json:"notAnswered"`
-	DurationSum int64         `json:"durationSum"`
-	BillsecSum  int64         `json:"billsecSum"`
-	ByCause     []CdrStatItem `json:"byCause"`
+	Total       int64            `json:"total"`
+	Answered    int64            `json:"answered"`
+	NotAnswered int64            `json:"notAnswered"`
+	DurationSum int64            `json:"durationSum"`
+	BillsecSum  int64            `json:"billsecSum"`
+	ByCause     []CdrStatItem    `json:"byCause"`
+	ByDay       []CdrDailyItem   `json:"byDay"`
+	ByContext   []CdrContextItem `json:"byContext"`
+	TopDest     []CdrDestItem    `json:"topDest"`
 }
 
 // CdrRepo 基于 mod_cdr_mysql 的 cdr 表。
@@ -128,6 +150,35 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 		return nil, err
 	}
 
+	// 按天趋势：取最近 90 天，再反转为升序，保证图表 X 轴从左到右。
+	var byDay []CdrDailyItem
+	daySQL := "SELECT DATE_FORMAT(start_stamp, '%Y-%m-%d') AS day," +
+		" COUNT(*) AS total," +
+		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM cdr" + cond +
+		" GROUP BY day ORDER BY day DESC LIMIT 90"
+	if err := r.conn.QueryRowsCtx(ctx, &byDay, daySQL, args...); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(byDay)-1; i < j; i, j = i+1, j-1 {
+		byDay[i], byDay[j] = byDay[j], byDay[i]
+	}
+
+	// context 分布（队列/拨号计划维度）
+	var byContext []CdrContextItem
+	contextSQL := "SELECT context, COUNT(*) AS cnt FROM cdr" + cond +
+		" GROUP BY context ORDER BY cnt DESC LIMIT 20"
+	if err := r.conn.QueryRowsCtx(ctx, &byContext, contextSQL, args...); err != nil {
+		return nil, err
+	}
+
+	// 被叫 TOP10（分机/队列号维度）
+	var topDest []CdrDestItem
+	destSQL := "SELECT destination_number, COUNT(*) AS cnt FROM cdr" + cond +
+		" GROUP BY destination_number ORDER BY cnt DESC LIMIT 10"
+	if err := r.conn.QueryRowsCtx(ctx, &topDest, destSQL, args...); err != nil {
+		return nil, err
+	}
+
 	return &CdrStats{
 		Total:       summary.Total,
 		Answered:    summary.Answered,
@@ -135,5 +186,8 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 		DurationSum: summary.DurationSum,
 		BillsecSum:  summary.BillsecSum,
 		ByCause:     byCause,
+		ByDay:       byDay,
+		ByContext:   byContext,
+		TopDest:     topDest,
 	}, nil
 }
