@@ -35,6 +35,8 @@ type Config struct {
 		AgentTTLSeconds int64 `json:",default=300"`
 		// MaxQueueSize 单队列等待上限，0 表示不限制
 		MaxQueueSize int64 `json:",default=200"`
+		// CallTTLSeconds 呼叫跟踪记录过期时间（秒），挂断事件据此释放坐席，默认 21600
+		CallTTLSeconds int64 `json:",default=21600"`
 	}
 
 	// ESL FreeSWITCH Event Socket 连接配置，用于注册态查询与运维命令。

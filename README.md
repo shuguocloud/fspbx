@@ -206,6 +206,33 @@ curl -X POST "http://127.0.0.1:48890/api/v1/dialplans" \
   -d '{"context":"default","xmlData":"<context name=\"default\"><extension name=\"1001\"><condition field=\"destination_number\" expression=\"^1001$\"><action application=\"transfer\" data=\"1001 XML default\"/></condition></extension></context>"}'
 ```
 
+### ACD 与 ESL 事件（自动入队 / 挂断恢复）
+
+控制面订阅 ESL（`event plain ALL`），由 `internal/acdbridge` 分发：
+
+| 事件 | 触发条件 | 动作 |
+|---|---|---|
+| `CHANNEL_PARK` | 通道变量 `pbx_queue_no` 非空 | 呼叫自动入队，广播 `queue_enter` / `queue_stat` |
+| `CUSTOM`（`pbx::queue_enter`） | dialplan 显式 `sendevent` | 同上，队列号取 `pbx-Queue-No` |
+| `CHANNEL_HANGUP_COMPLETE` | 命中呼叫跟踪记录 `acd:call:{uuid}` | 坐席回空闲、重新加入绑定队列，广播 `agent_state` / `call_end` |
+
+dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
+
+```xml
+<extension name="acd_600">
+  <condition field="destination_number" expression="^600$">
+    <action application="set" data="pbx_queue_no=600"/>
+    <action application="answer"/>
+    <action application="playback" data="local_stream://moh"/>
+    <action application="park"/>
+  </condition>
+</extension>
+```
+
+也可用显式自定义事件：先 `set pbx-queue-no=600`，再 `sendevent pbx::queue_enter`。
+
+配置：`ESL.Enabled=true` 并填写 `ESL.Addr` / `ESL.Password`；`Acd.Enabled=false` 或 Redis 不可用时事件分发器自动跳过（启动日志有提示）。呼叫跟踪 TTL 由 `Acd.CallTTLSeconds` 控制（默认 21600 秒）。
+
 ## 前端联调（fspbx-app）
 
 - 前端仓库：`D:\work\go\src\github.com\shuguocloud\fs\fspbx-app`（Vue3 + Vite + TypeScript + Element Plus），开发端口 5173。

@@ -12,18 +12,19 @@
 ---
 
 ## 📊 总览统计（AI每次扫描/更新后自动刷新）
-- 最近扫描日期：2026-12-11
-- 待修复总数：5
+- 最近扫描日期：2026-12-13
+- 待修复总数：7
 - 修复中总数：0
-- 已修复总数：1
+- 已修复总数：4
 - 暂缓总数：0
 - 缺陷分类统计：
-  - Bug：2
+  - Bug：5
   - 性能隐患：2
   - 编码规范问题：0
   - 安全风险：1
-  - 架构隐患：1
-- 优先级分布：P0=1 / P1=4 / P2=1 / P3=0
+  - 架构隐患：2
+  - 并发风险/功能未完成：1
+- 优先级分布：P0=2 / P1=6 / P2=3 / P3=0
 
 ---
 
@@ -227,6 +228,44 @@
 ---
 
 > 新增条目继续往下追加
+
+---
+
+### 序号：010
+- scan_date：2026-12-13
+- module：internal/acdbridge/、internal/acd/engine.go、internal/ws/hub.go
+- priority：P1
+- introduced_version：v1.6.0
+- original_problem：ACD 引擎与 FreeSWITCH 完全割裂——真实呼叫进入队列时不会自动入队（只能手工调 `POST /acd/queues/:queueNo/enqueue`），通话结束后坐席也不会自动从 busy 回到 idle 并重新加入可用集合，队列/坐席状态长期停留在静态配置值
+- problem_type：架构隐患 / 功能未完成
+- root_cause：v1.6.0 只实现了 Redis 撮合引擎与 REST 运行态接口，未订阅 ESL 事件流；且挂断事件仅携带 FreeSWITCH 侧 channel 唯一 ID，缺少「呼叫 ↔ 队列 ↔ 坐席」关联数据，无法反查被占用的坐席
+- fix_solution：①新增 `internal/acdbridge.Dispatcher` 订阅 `esl.Events()`；②`CHANNEL_PARK`（含 `variable_pbx_queue_no`）与 `CUSTOM pbx::queue_enter` 触发自动入队，入队前用 `GetCall` 幂等判断，成功后广播 `queue_enter`/`queue_stat`；③`CHANNEL_HANGUP_COMPLETE` 触发 `ReleaseCall` 反查关联，`ReleaseAgent` 仅把 busy 坐席置回 idle 并按 `ListQueueNos` 重新加入队列，广播 `agent_state`/`call_end`/`queue_stat`；④引擎新增 `acd:call:{uuid}` 跟踪 HASH（TTL=`Acd.CallTTLSeconds`）与 `TrackCall/BindCallAgent/GetCall/ReleaseCall/RemoveWaiting/ReleaseAgent/Enabled`；⑤Dispatcher 仅在 `ESL.Enabled=true` 且引擎可用时启动
+- related_files：internal/acdbridge/dispatcher.go、internal/acdbridge/dispatcher_test.go、internal/acd/engine.go、internal/ws/hub.go、api/v1/fspbx/internal/svc/servicecontext.go、api/v1/fspbx/fspbx.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml
+- change_date：2026-12-13
+- verify_method：`go build ./...`、`go test ./internal/esl ./internal/acdbridge ./internal/acd ./internal/ws -count=1`、`go vet ./internal/... ./api/...`、`gofmt -l internal api pkg`；单元测试覆盖事件头解析（CHANNEL_PARK / CUSTOM）与 nil 引擎安全；ESL 未启用时启动冒烟
+- verify_result：通过；编译与测试全绿，无 gofmt/vet 输出；`ESL.Enabled=false` 时不创建 Dispatcher，进程启动日志无 ESL 桥接启动行且无 panic。**真实入队/挂断恢复需在可用 FreeSWITCH + Redis 环境按 README dialplan 契约复验**
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.7.0「新增 ESL 事件桥接：呼叫自动入队 / 挂断自动恢复」
+
+---
+
+### 序号：011
+- scan_date：2026-12-13
+- module：internal/acdbridge/dispatcher.go、internal/acd/engine.go
+- priority：P1
+- introduced_version：v1.7.0
+- original_problem：①自动入队依赖 dialplan 约定（先 `set pbx_queue_no` 再 `park`），若 FS 侧脚本漏设变量则 `CHANNEL_PARK` 不会入队且无告警；②ESL 断线期间产生的事件无补偿机制，重连后仅能收到后续事件，断线窗口内的入队/挂断会丢失，可能造成呼叫滞留等待队列或坐席长期 busy；③桥接（bridge）场景下挂断释放依赖 A 腿 `unique-id` 与 `acd:call:{uuid}` 匹配，若呼叫在桥接后被转接/多腿挂断，事件 uuid 与入队 uuid 可能不一致
+- problem_type：架构隐患
+- root_cause：事件驱动链路无对账与兜底扫描；`CHANNEL_PARK` 语义复用 park 功能的通用事件而非专用 ACD 事件；跟踪记录以单一 uuid 为主键，不覆盖转接场景
+- fix_solution：①增加定时对账任务：扫描 `acd:call:*` 中超期未挂断的记录与坐席 busy 超时，按 `CallTTLSeconds` 兜底释放；②dialplan 缺失变量时在 Dispatcher 记录 warn 并在 `queue_stat` 中透出异常计数，或改用专用 `CUSTOM pbx::queue_enter` 作为唯一入口；③跟踪记录补充 `otherLegUuid`（`variable_bridge_uuid`/`variable_signal_bond`），挂断时按腿集合匹配
+- related_files：internal/acdbridge/dispatcher.go、internal/acd/engine.go、README.md「ACD 与 ESL 事件」
+- change_date：
+- verify_method：模拟 ESL 断线 30s 后恢复，观察等待队列与坐席状态是否自动收敛；构造转接/多腿挂断场景验证坐席不被漏释放；dialplan 不设置 `pbx_queue_no` 的 park 场景观察告警
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：CHANGELOG.md v1.7.0 备注/风险
 
 ---
 

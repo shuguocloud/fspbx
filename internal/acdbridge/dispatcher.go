@@ -1,0 +1,267 @@
+// Package acdbridge 把 FreeSWITCH ESL 事件桥接到 ACD 引擎。
+//
+// 职责（选型差距表 P0 补齐项）：
+//  1. 呼叫进入队列 → 自动入队（订阅 CHANNEL_PARK 或自定义事件 pbx::queue_enter）
+//  2. 呼叫挂断 → 自动释放坐席（订阅 CHANNEL_HANGUP_COMPLETE，按呼叫跟踪记录定位坐席）
+//
+// 事件来源：internal/esl 的 Events() 通道（event plain ALL）。
+// 队列号来源优先级：CHANNEL_PARK 的 variable_pbx_queue_no > 自定义事件头 pbx-queue-no。
+package acdbridge
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"fspbx/internal/acd"
+	"fspbx/internal/esl"
+	"fspbx/internal/ws"
+
+	"github.com/shuguocloud/go-zero/core/logx"
+)
+
+// AgentBinding 查询坐席已绑定队列的能力（由 pbx/service.AgentService 实现）。
+type AgentBinding interface {
+	ListQueueNos(ctx context.Context, agentNo string) ([]string, error)
+}
+
+// Dispatcher ESL 事件 → ACD 分发器。
+type Dispatcher struct {
+	engine *acd.Engine
+	hub    *ws.Hub
+	agents AgentBinding
+	events <-chan esl.Event
+	stopCh chan struct{}
+}
+
+// NewDispatcher 创建分发器。events 可为 nil（ESL 未启用时）。
+func NewDispatcher(engine *acd.Engine, hub *ws.Hub, agents AgentBinding, events <-chan esl.Event) *Dispatcher {
+	return &Dispatcher{
+		engine: engine,
+		hub:    hub,
+		agents: agents,
+		events: events,
+		stopCh: make(chan struct{}),
+	}
+}
+
+// Start 启动事件消费循环（非阻塞）。
+func (d *Dispatcher) Start(_ context.Context) {
+	if d == nil || d.engine == nil || !d.engine.Enabled() {
+		logx.Info("acd dispatcher disabled (engine or redis unavailable)")
+		return
+	}
+	if d.events == nil {
+		logx.Info("acd dispatcher disabled (esl events unavailable)")
+		return
+	}
+
+	go d.loop()
+	logx.Info("acd dispatcher started")
+}
+
+// Stop 停止事件消费。
+func (d *Dispatcher) Stop() {
+	if d == nil {
+		return
+	}
+
+	defer func() {
+		// 重复 Stop 时忽略 panic
+		_ = recover()
+	}()
+	close(d.stopCh)
+}
+
+// loop 消费 ESL 事件直到 Stop。
+func (d *Dispatcher) loop() {
+	for {
+		select {
+		case <-d.stopCh:
+			return
+		case ev, ok := <-d.events:
+			if !ok {
+				return
+			}
+			d.HandleEvent(context.Background(), ev)
+		}
+	}
+}
+
+// HandleEvent 处理单条 ESL 事件（导出以便单测与事件回放）。
+func (d *Dispatcher) HandleEvent(ctx context.Context, ev esl.Event) {
+	if d == nil || d.engine == nil {
+		return
+	}
+
+	switch ev.Name {
+	case "CHANNEL_HANGUP_COMPLETE":
+		d.onHangup(ctx, ev)
+	case "CHANNEL_PARK":
+		// 约定：dialplan 先 set pbx_queue_no=600，再 playback + park
+		if queueNo := headerVar(ev, "pbx_queue_no"); queueNo != "" {
+			d.onQueueEnter(ctx, queueNo, callerOf(ev), uniqueID(ev))
+		}
+	case "CUSTOM":
+		if strings.EqualFold(ev.Headers["event-subclass"], "pbx::queue_enter") {
+			queueNo := firstNonEmpty(ev.Headers["pbx-queue-no"], headerVar(ev, "pbx_queue_no"))
+			caller := firstNonEmpty(ev.Headers["pbx-caller"], callerOf(ev))
+			d.onQueueEnter(ctx, queueNo, caller, uniqueID(ev))
+		}
+	}
+}
+
+// onQueueEnter 呼叫自动入队（幂等：已跟踪的呼叫不会重复入队）。
+func (d *Dispatcher) onQueueEnter(ctx context.Context, queueNo, caller, callUuid string) {
+	queueNo = strings.TrimSpace(queueNo)
+	callUuid = strings.TrimSpace(callUuid)
+	if queueNo == "" || callUuid == "" {
+		return
+	}
+
+	if info, err := d.engine.GetCall(ctx, callUuid); err == nil && info != nil {
+		return
+	}
+
+	position, err := d.engine.Enqueue(ctx, queueNo, callUuid, caller)
+	if err != nil {
+		logx.Errorf("acd auto enqueue failed queue=%s call=%s err=%v", queueNo, callUuid, err)
+		return
+	}
+	logx.Infof("acd auto enqueue queue=%s call=%s caller=%s position=%d", queueNo, callUuid, caller, position)
+
+	d.broadcast(map[string]interface{}{
+		"type":     "queue_enter",
+		"queueNo":  queueNo,
+		"callUuid": callUuid,
+		"caller":   caller,
+		"position": position,
+		"ts":       time.Now().UnixMilli(),
+	})
+	d.notifyStat(ctx, queueNo)
+}
+
+// onHangup 挂断自动恢复：释放坐席回空闲并重新加入队列。
+func (d *Dispatcher) onHangup(ctx context.Context, ev esl.Event) {
+	callUuid := uniqueID(ev)
+	if callUuid == "" {
+		return
+	}
+
+	info, found, err := d.engine.ReleaseCall(ctx, callUuid)
+	if err != nil {
+		logx.Errorf("acd release call failed call=%s err=%v", callUuid, err)
+		return
+	}
+
+	if !found {
+		// 未跟踪的呼叫也要兜底清理等待队列（可能来自 REST 手动入队之外的路径）
+		if err := d.engine.RemoveWaiting(ctx, callUuid); err != nil {
+			logx.Errorf("acd remove waiting failed call=%s err=%v", callUuid, err)
+		}
+		return
+	}
+
+	if info.AgentNo == "" {
+		// 排队中被挂断：只需刷新队列统计
+		logx.Infof("acd call abandoned queue=%s call=%s", info.QueueNo, callUuid)
+		d.notifyStat(ctx, info.QueueNo)
+		return
+	}
+
+	state, err := d.engine.ReleaseAgent(ctx, info.AgentNo)
+	if err != nil {
+		logx.Errorf("acd release agent failed agent=%s call=%s err=%v", info.AgentNo, callUuid, err)
+		return
+	}
+	if state == nil {
+		return
+	}
+
+	// 坐席回到空闲后重新加入其绑定的队列可用集合
+	if d.agents != nil {
+		queues, err := d.agents.ListQueueNos(ctx, info.AgentNo)
+		if err != nil {
+			logx.Errorf("acd list agent queues failed agent=%s err=%v", info.AgentNo, err)
+		} else {
+			for _, queueNo := range queues {
+				if err := d.engine.AddAgentToQueue(ctx, queueNo, info.AgentNo); err != nil {
+					logx.Errorf("acd re-add agent failed agent=%s queue=%s err=%v", info.AgentNo, queueNo, err)
+				}
+			}
+		}
+	}
+
+	logx.Infof("acd agent released agent=%s queue=%s call=%s", info.AgentNo, info.QueueNo, callUuid)
+	if d.hub != nil {
+		d.hub.NotifyAgentState(*state)
+	}
+	d.broadcast(map[string]interface{}{
+		"type":     "call_end",
+		"queueNo":  info.QueueNo,
+		"agentNo":  info.AgentNo,
+		"callUuid": callUuid,
+		"ts":       time.Now().UnixMilli(),
+	})
+	d.notifyStat(ctx, info.QueueNo)
+}
+
+// notifyStat 刷新并广播队列统计。
+func (d *Dispatcher) notifyStat(ctx context.Context, queueNo string) {
+	if queueNo == "" || d.hub == nil {
+		return
+	}
+	stat, err := d.engine.QueueStat(ctx, queueNo)
+	if err != nil {
+		return
+	}
+	d.hub.NotifyQueueStat(*stat)
+}
+
+// broadcast 向全部 WS 连接广播自定义事件。
+func (d *Dispatcher) broadcast(v interface{}) {
+	if d.hub == nil {
+		return
+	}
+	d.hub.Broadcast(v)
+}
+
+// ---------- ESL 事件头解析 ----------
+
+// uniqueID 取通道唯一 ID。
+func uniqueID(ev esl.Event) string {
+	if id := ev.Headers["unique-id"]; id != "" {
+		return id
+	}
+
+	return ev.Headers["channel-call-uuid"]
+}
+
+// callerOf 取主叫号码。
+func callerOf(ev esl.Event) string {
+	if num := ev.Headers["caller-caller-id-number"]; num != "" {
+		return num
+	}
+
+	return ev.Headers["variable_caller_id_number"]
+}
+
+// headerVar 读取 FreeSWITCH 通道变量（plain 事件头统一小写，变量带 variable_ 前缀）。
+func headerVar(ev esl.Event, name string) string {
+	if v := ev.Headers["variable_"+strings.ToLower(name)]; v != "" {
+		return strings.TrimSpace(v)
+	}
+
+	return strings.TrimSpace(ev.Headers[strings.ToLower(name)])
+}
+
+// firstNonEmpty 返回第一个非空字符串。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+
+	return ""
+}

@@ -7,6 +7,7 @@ import (
 
 	"fspbx/api/v1/fspbx/internal/config"
 	"fspbx/internal/acd"
+	"fspbx/internal/acdbridge"
 	"fspbx/internal/esl"
 	"fspbx/internal/pbx/repo"
 	"fspbx/internal/pbx/service"
@@ -50,9 +51,10 @@ type ServiceContext struct {
 	QueueService     *service.QueueService
 	DirectoryService *xmlcurl.DirectoryService
 
-	// Acd ACD 撮合引擎（运行态 Redis），AgentHub 坐席 WS 网关
-	Acd      *acd.Engine
-	AgentHub *ws.Hub
+	// Acd ACD 撮合引擎（运行态 Redis），AgentHub 坐席 WS 网关，Dispatcher ESL 事件桥接
+	Acd        *acd.Engine
+	AgentHub   *ws.Hub
+	Dispatcher *acdbridge.Dispatcher
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
@@ -90,7 +92,15 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Prefix:          c.Acd.KeyPrefix,
 		AgentTTLSeconds: c.Acd.AgentTTLSeconds,
 		MaxQueueSize:    c.Acd.MaxQueueSize,
+		CallTTLSeconds:  c.Acd.CallTTLSeconds,
 	})
+	agentHub := ws.NewHub(acdEngine, agentService)
+
+	// ESL 事件桥接仅在 ESL 启用时创建，避免无事件源时启动空循环
+	var dispatcher *acdbridge.Dispatcher
+	if c.ESL.Enabled {
+		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslClient.Events())
+	}
 
 	return &ServiceContext{
 		Config:    c,
@@ -118,8 +128,9 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		QueueService:     service.NewQueueService(queueRepo, agentRepo),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 
-		Acd:      acdEngine,
-		AgentHub: ws.NewHub(acdEngine, agentService),
+		Acd:        acdEngine,
+		AgentHub:   agentHub,
+		Dispatcher: dispatcher,
 	}
 }
 

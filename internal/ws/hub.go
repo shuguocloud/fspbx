@@ -129,6 +129,11 @@ func (h *Hub) NotifyAgentState(st acd.AgentState) {
 	h.Broadcast(outbound{Type: "agent_state", Event: "broadcast", State: &st, Ts: time.Now().UnixMilli()})
 }
 
+// NotifyQueueStat 广播队列运行态变化（ESL 事件驱动入队/撮合后调用）。
+func (h *Hub) NotifyQueueStat(stat acd.QueueStat) {
+	h.Broadcast(outbound{Type: "queue_stat", Event: "broadcast", Stat: &stat, Ts: time.Now().UnixMilli()})
+}
+
 // Serve 接管一条已升级的连接，阻塞至断开。
 func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 	c := &Client{

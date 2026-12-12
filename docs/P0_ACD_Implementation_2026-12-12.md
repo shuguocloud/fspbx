@@ -209,8 +209,8 @@ npm run build (fspbx-app)        → 退出码 0，vue-tsc 无错误
 1. `round-robin` / `fewest-calls` 暂复用最长空闲算法，差异化调度待实现（审计 009）；
 2. 绑定采用「先查后插」，并发绑定可能触发唯一键 1062，建议改 upsert；
 3. 撮合后坐席置 busy 在 Go 侧完成，与 Lua 非同一原子操作，存在极小并发窗口；
-4. 尚未接入 FreeSWITCH ESL 事件：呼叫进入队列需由 dialplan（`mod_callcenter` 或自定义 Lua/ESL 脚本）调用 `/api/v1/acd/queues/:queueNo/enqueue` 与 `/match`，下一步补 ESL 事件驱动；
-5. 坐席通话结束回到空闲需由 ESL `CHANNEL_HANGUP_COMPLETE` 驱动 `resume`，当前靠坐席手动操作或 WS 心跳续期。
+4. ~~尚未接入 FreeSWITCH ESL 事件~~：**v1.7.0 已接入**（见第九节），呼叫进入队列由 ESL 事件自动触发；
+5. ~~坐席通话结束回到空闲需由 ESL `CHANNEL_HANGUP_COMPLETE` 驱动~~：**v1.7.0 已实现** `CHANNEL_HANGUP_COMPLETE` 自动释放坐席并回填队列。
 
 ---
 
@@ -224,3 +224,91 @@ npm run build (fspbx-app)        → 退出码 0，vue-tsc 无错误
 | 下午 | 修复 etcd 缺失导致启动 panic（stubCommon 降级） |
 | 傍晚 | Overview Redis 不可用降级；补 ws/acd 单测；前端 4 页面 + WS 工具条 + vite ws 代理 |
 | 晚间 | DDL 归档 docs/sql/05_pbx_acd.sql、README 补充 Redis key 约定、CHANGELOG 与审计台账更新 |
+
+---
+
+## 九、ESL 事件驱动（v1.7.0，2026-12-13）
+
+### 9.1 目标
+
+把 ACD 引擎从「手工调接口」升级为「随真实呼叫自动运转」：
+
+- 呼叫进入队列 → 自动入队（`acd:queue:{no}:waiting`）并广播前端；
+- 通话结束 → 自动把这通电话占用的坐席从 busy 释放回 idle，并重新加入所属队列可用集合。
+
+### 9.2 事件契约
+
+| ESL 事件 | 判定条件 | 动作 |
+|---|---|---|
+| `CHANNEL_PARK` | `variable_pbx_queue_no` 非空 | 以 `unique-id` 为 `callUuid`、`caller-caller-id-number` 为主叫，调用 `Enqueue` |
+| `CUSTOM`（`Event-Subclass: pbx::queue_enter`） | 头 `pbx-queue-no` 非空 | 同上，`pbx-caller` 作为主叫；用于脚本显式入队 |
+| `CHANNEL_HANGUP_COMPLETE` | 任意 | 以 `unique-id`（或 `channel-call-uuid`）查 `acd:call:{uuid}`，释放坐席并按需回填 |
+
+dialplan 最小示例（`fs_xml_config` 中 section=dialplan / tag=context）：
+
+```xml
+<context name="pbx_acd">
+  <extension name="queue_600">
+    <condition field="destination_number" expression="^600$">
+      <action application="set" data="pbx_queue_no=600"/>
+      <action application="answer"/>
+      <action application="playback" data="tone_stream://%(500,0,480)"/>
+      <action application="park"/>
+    </condition>
+  </extension>
+</context>
+```
+
+> `pbx_queue_no` 必须在 `park` 之前设置；事件头会以 `variable_pbx_queue_no`（小写）形式抵达。
+
+### 9.3 事件流
+
+```
+FreeSWITCH ──event plain ALL──▶ internal/esl ──Events()──▶ acdbridge.Dispatcher
+                                                              │
+     CHANNEL_PARK / CUSTOM pbx::queue_enter ───────────────────┤
+        GetCall(幂等) → Enqueue → ws.Broadcast(queue_enter) → NotifyQueueStat
+                                                              │
+     CHANNEL_HANGUP_COMPLETE ─────────────────────────────────┤
+        ReleaseCall → ReleaseAgent(idle) → AddAgentToQueue(各队列)
+        → NotifyAgentState → ws.Broadcast(call_end) → NotifyQueueStat
+```
+
+### 9.4 新增运行态 key
+
+| Key | 类型 | 用途 | TTL |
+|---|---|---|---|
+| `acd:call:{callUuid}` | HASH | `callUuid/queueNo/agentNo/caller/enqueueAt`，串起「呼叫 → 队列 → 坐席」 | `Acd.CallTTLSeconds`（默认 21600s） |
+
+写入时机：`Enqueue` 写基础字段；`Match` 命中后补写 `agentNo`；`ReleaseCall` 读取并删除。
+
+### 9.5 前端下行事件（WS）
+
+| type | 触发点 | 关键字段 |
+|---|---|---|
+| `queue_enter` | 自动入队成功 | `queueNo`、`callUuid`、`caller`、`position`、`ts` |
+| `call_end` | 挂断释放 | `queueNo`、`callUuid`、`agentNo`、`ts` |
+| `queue_stat` | 入队 / 挂断 / 撮合后 | 对应 `acd.QueueStat`（等待数、坐席数等） |
+| `agent_state` | 挂断后坐席置 idle | `acd.AgentState` |
+
+### 9.6 配置
+
+```yaml
+Acd:
+  Enabled: true
+  CallTTLSeconds: 21600   # 新增：呼叫跟踪记录 TTL
+ESL:
+  Enabled: true           # 必须为 true 才创建 Dispatcher
+  Addr: 127.0.0.1:8021
+  Password: <esl-password>
+  ReconnectSeconds: 5
+```
+
+启动门控：`Acd.Enabled=false`、Redis 不可用或 `ESL.Enabled=false` 时，`ServiceContext.Dispatcher` 为 nil，`fspbx.go` 不启动桥接，进程行为与 v1.6.0 完全一致（仅在 `ESL.Enabled` 且引擎可用时打「dispatcher started」日志）。
+
+### 9.7 验证与限制
+
+- 自动化：`go build ./...` 退出码 0；`go test ./internal/esl ./internal/acdbridge ./internal/acd ./internal/ws -count=1` 全绿；`go vet` 与 `gofmt -l` 无输出。
+- 单测覆盖：`CHANNEL_PARK` / `CUSTOM` 事件头解析、`uniqueID/callerOf/headerVar/firstNonEmpty` 辅助函数、nil 引擎下 Dispatcher 不 panic。
+- 未覆盖：真实 FreeSWITCH 的自动入队与挂断恢复（本机无可用 FS / Redis 需 AUTH），需按 9.2 的 dialplan 契约在测试环境复验。
+- 已知风险（审计台账 011）：ESL 断线期间事件丢失无补偿；转接/多腿挂断时 `unique-id` 可能与入队时不一致。

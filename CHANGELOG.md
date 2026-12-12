@@ -10,35 +10,63 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.6.0（2026-12-12）
+### 当前版本：v1.7.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 9 | 0 |
-| 修改 | 6 | 0 |
+| 新增 | 10 | 0 |
+| 修改 | 7 | 0 |
 | 修复 | 2 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 0 | 0 |
 | 配置 | 2 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **19** | **0** |
+| **合计** | **21** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 21 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 23 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.7.0 | 新增 ESL 事件桥接：呼叫自动入队 / 挂断自动恢复 | 新增 | 已完成 |
+| 2026-12-13 | v1.7.0 | 扩展 ACD 引擎：呼叫跟踪与坐席自动释放 | 修改 | 已完成 |
 | 2026-12-12 | v1.6.0 | 新增设备/坐席/队列管理与绑定接口 | 新增 | 已完成 |
 | 2026-12-12 | v1.6.0 | 新增 ACD 撮合引擎（Redis + Lua） | 新增 | 已完成 |
 | 2026-12-12 | v1.6.0 | 新增坐席工具条 WS 网关 | 新增 | 已完成 |
 | 2026-12-12 | v1.6.0 | 修复 etcd 不可用导致进程启动 panic | 修复 | 已完成 |
 | 2026-12-12 | v1.6.0 | ACD Overview 在 Redis 不可用时降级 | 修改 | 已完成 |
+
+---
+
+## v1.7.0（2026-12-13）
+
+### 新增 ESL 事件桥接：呼叫自动入队 / 挂断自动恢复
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/acdbridge/dispatcher.go、internal/acdbridge/dispatcher_test.go、internal/esl/esl_test.go、internal/ws/hub.go、api/v1/fspbx/internal/svc/servicecontext.go、api/v1/fspbx/fspbx.go、README.md
+- 变更内容：①新增 `internal/acdbridge.Dispatcher`，订阅 ESL 事件流并驱动 ACD：`CHANNEL_PARK`（且携带 `pbx_queue_no`）→ 自动入队 + 广播 `queue_enter` + 刷新队列统计；`CUSTOM pbx::queue_enter`（头 `pbx-queue-no`/`pbx-caller`）提供显式入队通道；`CHANNEL_HANGUP_COMPLETE` → 释放坐席 + 回填可用队列 + 广播 `call_end`；②Hub 新增 `NotifyQueueStat`，入队/撮合/挂断后统一广播 `queue_stat`；③入队前用 `GetCall` 做幂等判断，重复事件不会重复入队；④Dispatcher 仅在 `ESL.Enabled=true` 且 ACD 引擎可用时启动，`fspbx.go` 负责 Start/Stop 生命周期。
+- 原因/背景：v1.6.0 的 ACD 引擎只能通过手动 `POST /api/v1/acd/queues/:queueNo/enqueue` 验证，真实呼叫进入/结束时不会自动入队与释放坐席，队列与坐席状态长期停留在静态配置值。
+- 结果/影响：go build ./... 退出码 0；go test ./internal/esl ./internal/acdbridge ./internal/acd ./internal/ws 全部通过；go vet ./internal/... ./api/... 与 gofmt -l internal api pkg 无输出。ESL 未启用时不创建 Dispatcher，日志无「启动」误导行，进程行为与 v1.6.0 一致。
+- 状态：已完成
+- 关联：README.md「ACD 与 ESL 事件（自动入队 / 挂断恢复）」；docs/P0_ACD_Implementation_2026-12-12.md 第九节；docs/Project_Audit_And_Fix_Record.md 序号 010
+- 备注/风险：`CHANNEL_PARK` 方案依赖 dialplan 约定（先 `set pbx_queue_no=<队列号>` 再 `park`），未按约定设置变量的 park 不会入队；ESL 断线期间的事件无补偿机制（重连后仅能收到后续事件）；挂断释放依赖 FS 上送的 `unique-id` 与入队时写入的 `acd:call:{uuid}` 匹配。
+
+### 扩展 ACD 引擎：呼叫跟踪与坐席自动释放
+- 日期：2026-12-13
+- 类型：修改
+- 模块/文件：internal/acd/engine.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml
+- 变更内容：①新增呼叫跟踪 Redis HASH `acd:call:{uuid}`（字段 callUuid/queueNo/agentNo/caller/enqueueAt），TTL 由新增配置 `Acd.CallTTLSeconds`（默认 21600s）控制；②`Enqueue` 自动写入跟踪记录，`Match` 命中后回写 `agent_no`，形成「入队 → 分配 → 挂断」完整链路；③新增 `TrackCall/BindCallAgent/GetCall/ReleaseCall/RemoveWaiting/ReleaseAgent/Enabled` 方法，`ReleaseAgent` 仅在坐席处于 busy 时改回 idle 并保留 queue_no 以便重新加入队列；④`RemoveWaiting` 支持按 `callUuid|caller` 前缀在全部队列等待列表中兜底移除。
+- 原因/背景：挂断事件只带 FreeSWITCH 侧的 channel 唯一 ID，无法直接得知该呼叫占用了哪个坐席；必须在入队/分配时把关联关系落到 Redis，挂断时反查。
+- 结果/影响：`Acd.Enabled=false` 或 Redis 不可用时 `Enabled()` 返回 false，Dispatcher 自动跳过，静态配置接口不受影响；跟踪记录 TTL 到期自动清理，异常挂断不会永久占用坐席。
+- 状态：已完成
+- 关联：docs/sql/README.md「运行态存储」；CHANGELOG v1.7.0
+- 备注/风险：跟踪记录写入失败被忽略（`_ =`），若 Redis 抖动可能导致个别呼叫挂断后坐席未自动恢复，需依赖后续人工置空闲；`ReleaseAgent` 不清空 `queue_no` 语义需与前端队列统计口径保持一致。
 
 ---
 

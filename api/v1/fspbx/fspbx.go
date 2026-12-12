@@ -38,6 +38,12 @@ func main() {
 	}
 	defer ctx.Esl.Stop()
 
+	// ACD 事件桥接：ESL 事件 → 自动入队 / 挂断释放坐席（ESL 或 Redis 未启用时自动跳过）
+	if ctx.Dispatcher != nil {
+		ctx.Dispatcher.Start(context.Background())
+		defer ctx.Dispatcher.Stop()
+	}
+
 	// 全局中间件：请求日志 + 客户端信息透传
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {

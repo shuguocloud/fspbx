@@ -43,6 +43,8 @@ type Config struct {
 	AgentTTLSeconds int64
 	// MaxQueueSize 单队列等待上限，0 表示不限制
 	MaxQueueSize int64
+	// CallTTLSeconds 呼叫跟踪记录过期时间，默认 21600 秒（6 小时）
+	CallTTLSeconds int64
 }
 
 // AgentState 坐席运行态快照（存 Redis HASH）。
@@ -71,6 +73,15 @@ type MatchResult struct {
 	CallUuid string `json:"callUuid"`
 	AgentNo  string `json:"agentNo"`
 	QueueNo  string `json:"queueNo"`
+}
+
+// CallInfo 呼叫跟踪记录。入队时写入、撮合时补记坐席，挂断事件据此释放坐席。
+type CallInfo struct {
+	CallUuid  string `json:"callUuid"`
+	QueueNo   string `json:"queueNo"`
+	AgentNo   string `json:"agentNo"`
+	Caller    string `json:"caller"`
+	EnqueueAt int64  `json:"enqueueAt"`
 }
 
 // QueueStat 单个队列的运行态统计。
@@ -122,6 +133,9 @@ func NewEngine(rds *redis.Redis, cfg Config) *Engine {
 	if cfg.AgentTTLSeconds <= 0 {
 		cfg.AgentTTLSeconds = 300
 	}
+	if cfg.CallTTLSeconds <= 0 {
+		cfg.CallTTLSeconds = 21600
+	}
 
 	return &Engine{rds: rds, cfg: cfg}
 }
@@ -138,6 +152,11 @@ func (e *Engine) Health() bool {
 	}
 
 	return e.rds.Ping()
+}
+
+// Enabled 引擎是否已配置 Redis（不做连通性探测，供启动期判断用）。
+func (e *Engine) Enabled() bool {
+	return e != nil && e.rds != nil
 }
 
 func (e *Engine) available() error {
@@ -166,6 +185,10 @@ func (e *Engine) queueWaitingKey(queueNo string) string {
 
 func (e *Engine) queueAgentsKey(queueNo string) string {
 	return e.cfg.Prefix + ":queue:" + queueNo + ":agents"
+}
+
+func (e *Engine) callKey(callUuid string) string {
+	return e.cfg.Prefix + ":call:" + callUuid
 }
 
 // ---------- 坐席状态 ----------
@@ -367,7 +390,156 @@ func (e *Engine) Enqueue(ctx context.Context, queueNo, callUuid, caller string) 
 		return 0, err
 	}
 
+	// 记录呼叫跟踪信息（挂断事件据此找到待释放的坐席）
+	_ = e.TrackCall(ctx, CallInfo{
+		CallUuid:  callUuid,
+		QueueNo:   queueNo,
+		Caller:    caller,
+		EnqueueAt: nowMs(),
+	})
+
 	return waiting, nil
+}
+
+// ---------- 呼叫跟踪 ----------
+
+// TrackCall 写入/刷新呼叫跟踪记录（HASH + TTL）。
+func (e *Engine) TrackCall(ctx context.Context, info CallInfo) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if info.CallUuid == "" {
+		return errors.New("callUuid is empty")
+	}
+	if info.EnqueueAt == 0 {
+		info.EnqueueAt = nowMs()
+	}
+
+	key := e.callKey(info.CallUuid)
+	fields := map[string]string{
+		"call_uuid":  info.CallUuid,
+		"queue_no":   info.QueueNo,
+		"agent_no":   info.AgentNo,
+		"caller":     info.Caller,
+		"enqueue_at": strconv.FormatInt(info.EnqueueAt, 10),
+	}
+	for k, v := range fields {
+		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
+			return err
+		}
+	}
+
+	return e.rds.ExpireCtx(ctx, key, int(e.cfg.CallTTLSeconds))
+}
+
+// BindCallAgent 撮合成功后把坐席写入呼叫跟踪，供挂断事件释放。
+func (e *Engine) BindCallAgent(ctx context.Context, callUuid, queueNo, agentNo string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	key := e.callKey(callUuid)
+	if err := e.rds.HsetCtx(ctx, key, "queue_no", queueNo); err != nil {
+		return err
+	}
+	if err := e.rds.HsetCtx(ctx, key, "agent_no", agentNo); err != nil {
+		return err
+	}
+
+	return e.rds.ExpireCtx(ctx, key, int(e.cfg.CallTTLSeconds))
+}
+
+// GetCall 读取呼叫跟踪，不存在返回 (nil, nil)。
+func (e *Engine) GetCall(ctx context.Context, callUuid string) (*CallInfo, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	m, err := e.rds.HgetallCtx(ctx, e.callKey(callUuid))
+	if err != nil {
+		return nil, err
+	}
+	if len(m) == 0 {
+		return nil, nil
+	}
+
+	enqueueAt, _ := strconv.ParseInt(m["enqueue_at"], 10, 64)
+
+	return &CallInfo{
+		CallUuid:  callUuid,
+		QueueNo:   m["queue_no"],
+		AgentNo:   m["agent_no"],
+		Caller:    m["caller"],
+		EnqueueAt: enqueueAt,
+	}, nil
+}
+
+// ReleaseCall 删除呼叫跟踪并返回原记录，found=false 表示本引擎未跟踪该呼叫。
+func (e *Engine) ReleaseCall(ctx context.Context, callUuid string) (*CallInfo, bool, error) {
+	info, err := e.GetCall(ctx, callUuid)
+	if err != nil {
+		return nil, false, err
+	}
+	if info == nil {
+		return nil, false, nil
+	}
+	if _, err := e.rds.DelCtx(ctx, e.callKey(callUuid)); err != nil {
+		return nil, false, err
+	}
+
+	return info, true, nil
+}
+
+// RemoveWaiting 把呼叫从所有队列等待集合中移除（挂断时兜底清理）。
+func (e *Engine) RemoveWaiting(ctx context.Context, callUuid string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	queues, err := e.ListQueues(ctx)
+	if err != nil {
+		return err
+	}
+	for _, queueNo := range queues {
+		key := e.queueWaitingKey(queueNo)
+		members, err := e.rds.ZrangeCtx(ctx, key, 0, -1)
+		if err != nil {
+			continue
+		}
+		for _, member := range members {
+			if member == callUuid || strings.HasPrefix(member, callUuid+"|") {
+				if _, err := e.rds.ZremCtx(ctx, key, member); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// ReleaseAgent 通话结束把坐席置为空闲（保留 extension 与 queue_no），
+// 队列可用集合的重新加入由调用方按绑定关系完成。
+func (e *Engine) ReleaseAgent(ctx context.Context, agentNo string) (*AgentState, error) {
+	st, err := e.GetAgentState(ctx, agentNo)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, nil
+	}
+	if st.Status != StatusBusy {
+		return st, nil
+	}
+
+	st.Status = StatusIdle
+	st.Reason = ""
+	st.UpdatedAt = nowMs()
+	if err := e.SetAgentState(ctx, *st); err != nil {
+		return nil, err
+	}
+
+	return st, nil
 }
 
 // Dequeue 把指定呼叫移出等待队列。
@@ -458,6 +630,8 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 		st.UpdatedAt = nowMs()
 		_ = e.SetAgentState(ctx, *st)
 	}
+	// 记录呼叫-坐席绑定，挂断事件（CHANNEL_HANGUP_COMPLETE）据此释放坐席。
+	_ = e.BindCallAgent(ctx, callUuid, queueNo, agentNo)
 
 	return &MatchResult{Matched: true, CallUuid: callUuid, AgentNo: agentNo, QueueNo: queueNo}, nil
 }

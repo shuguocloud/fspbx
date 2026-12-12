@@ -1,0 +1,94 @@
+package acdbridge
+
+import (
+	"context"
+	"testing"
+
+	"fspbx/internal/esl"
+)
+
+// TestHandleEventNilEngineSafe 引擎缺失（Redis 未配置）时事件处理必须安全跳过。
+func TestHandleEventNilEngineSafe(t *testing.T) {
+	d := NewDispatcher(nil, nil, nil, nil)
+	if err := func() (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("HandleEvent panicked: %v", r)
+			}
+		}()
+		d.HandleEvent(context.Background(), esl.Event{
+			Name:    "CHANNEL_PARK",
+			Headers: map[string]string{"unique-id": "uuid-1", "variable_pbx_queue_no": "600"},
+		})
+		d.HandleEvent(context.Background(), esl.Event{
+			Name:    "CHANNEL_HANGUP_COMPLETE",
+			Headers: map[string]string{"unique-id": "uuid-1"},
+		})
+		return nil
+	}(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// TestEventHeaderParsing 校验 ESL plain 事件头解析约定。
+func TestEventHeaderParsing(t *testing.T) {
+	ev := esl.Event{
+		Name: "CHANNEL_PARK",
+		Headers: map[string]string{
+			"unique-id":               "abc-123",
+			"caller-caller-id-number": "13800000000",
+			"variable_pbx_queue_no":   "600",
+		},
+	}
+
+	if got := uniqueID(ev); got != "abc-123" {
+		t.Errorf("uniqueID = %q", got)
+	}
+	if got := callerOf(ev); got != "13800000000" {
+		t.Errorf("callerOf = %q", got)
+	}
+	if got := headerVar(ev, "pbx_queue_no"); got != "600" {
+		t.Errorf("headerVar = %q", got)
+	}
+	// 大写变量名也应命中（统一转小写）
+	if got := headerVar(ev, "PBX_QUEUE_NO"); got != "600" {
+		t.Errorf("headerVar upper = %q", got)
+	}
+	if got := headerVar(ev, "not_exists"); got != "" {
+		t.Errorf("headerVar missing = %q", got)
+	}
+}
+
+// TestCustomEventHeaders 自定义事件 pbx::queue_enter 的队列号/主叫解析。
+func TestCustomEventHeaders(t *testing.T) {
+	ev := esl.Event{
+		Name: "CUSTOM",
+		Headers: map[string]string{
+			"event-subclass":          "pbx::queue_enter",
+			"unique-id":               "uuid-9",
+			"pbx-queue-no":            "700",
+			"pbx-caller":              "13900000000",
+			"caller-caller-id-number": "ignored",
+		},
+	}
+
+	// 与 HandleEvent 中的取值顺序保持一致
+	queueNo := firstNonEmpty(ev.Headers["pbx-queue-no"], headerVar(ev, "pbx_queue_no"))
+	caller := firstNonEmpty(ev.Headers["pbx-caller"], callerOf(ev))
+	if queueNo != "700" {
+		t.Errorf("queueNo = %q", queueNo)
+	}
+	if caller != "13900000000" {
+		t.Errorf("caller = %q", caller)
+	}
+}
+
+// TestFirstNonEmpty 忽略空白。
+func TestFirstNonEmpty(t *testing.T) {
+	if got := firstNonEmpty("", "  ", "x", "y"); got != "x" {
+		t.Errorf("firstNonEmpty = %q", got)
+	}
+	if got := firstNonEmpty("", " "); got != "" {
+		t.Errorf("firstNonEmpty all blank = %q", got)
+	}
+}
