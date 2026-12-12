@@ -106,6 +106,9 @@ func (l *AgentLogic) Delete(req types.DeleteAgentReq) (*types.DeleteResp, error)
 		if _, err := l.svcCtx.SkillRepo.DeleteAgentSkillsByAgent(l.ctx, req.AgentNo); err != nil {
 			l.Errorf("clean agent %s skills err=%s", req.AgentNo, err.Error())
 		}
+		if _, err := l.svcCtx.SkillRepo.DeleteAgentGroupsByAgent(l.ctx, req.AgentNo); err != nil {
+			l.Errorf("clean agent %s skill groups err=%s", req.AgentNo, err.Error())
+		}
 	}
 
 	return &types.DeleteResp{Affected: 1}, nil

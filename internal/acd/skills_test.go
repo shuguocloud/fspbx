@@ -2,7 +2,25 @@ package acd
 
 import "testing"
 
-// TestEncodeDecodeSkills 技能编码可往返，且按 key 升序（便于比对）。
+// TestEncodeDecodeGroups 技能组编码去重升序且可解码。
+func TestEncodeDecodeGroups(t *testing.T) {
+	if got := encodeGroups(nil); got != "" {
+		t.Fatalf("expect empty, got %q", got)
+	}
+	if got := decodeGroups(""); got != nil {
+		t.Fatalf("expect nil, got %v", got)
+	}
+
+	raw := encodeGroups([]string{"tech", "vip", "tech", " "})
+	if raw != "tech,vip" {
+		t.Fatalf("unexpected encoding: %s", raw)
+	}
+
+	groups := decodeGroups(raw)
+	if len(groups) != 2 || groups[0] != "tech" || groups[1] != "vip" {
+		t.Fatalf("unexpected decoding: %v", groups)
+	}
+}
 func TestEncodeDecodeSkills(t *testing.T) {
 	if got := encodeSkills(nil); got != "" {
 		t.Fatalf("expect empty, got %q", got)

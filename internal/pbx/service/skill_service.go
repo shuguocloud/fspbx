@@ -347,3 +347,475 @@ func (s *SkillService) checkQueueAndSkill(ctx context.Context, where, queueNo, s
 
 	return nil
 }
+
+// ---------- P3：技能组 ----------
+
+// ListGroups 分页查询技能组。
+func (s *SkillService) ListGroups(ctx context.Context, keyword string, enabled *int64, offset, limit int64) ([]model.PbxSkillGroup, int64, error) {
+	return s.skillRepo.ListGroups(ctx, Trimmed(keyword), enabled, offset, limit)
+}
+
+// AllGroups 全量技能组（监控聚合用）。
+func (s *SkillService) AllGroups(ctx context.Context) ([]model.PbxSkillGroup, error) {
+	return s.skillRepo.ListAllGroups(ctx)
+}
+
+// GetGroup 查询技能组。
+func (s *SkillService) GetGroup(ctx context.Context, groupKey string) (*model.PbxSkillGroup, error) {
+	groupKey = Trimmed(groupKey)
+	if !skillKeyPattern.MatchString(groupKey) {
+		return nil, ErrParam("SkillService.GetGroup", "groupKey 仅允许字母、数字、下划线和中划线，长度 1~64")
+	}
+
+	row, err := s.skillRepo.FindGroupByKey(ctx, groupKey)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("SkillService.GetGroup", "groupKey="+groupKey)
+		}
+		return nil, err
+	}
+
+	return row, nil
+}
+
+// CreateGroup 新增技能组。
+func (s *SkillService) CreateGroup(ctx context.Context, group *model.PbxSkillGroup) (*model.PbxSkillGroup, error) {
+	if err := s.normalizeGroup(group, "SkillService.CreateGroup"); err != nil {
+		return nil, err
+	}
+	if _, err := s.skillRepo.FindGroupByKey(ctx, group.GroupKey); err == nil {
+		return nil, ErrConflict("SkillService.CreateGroup", "groupKey="+group.GroupKey)
+	} else if !repo.IsNotFound(err) {
+		return nil, err
+	}
+
+	id, err := s.skillRepo.InsertGroup(ctx, group)
+	if err != nil {
+		return nil, err
+	}
+	group.Id = uint64(id)
+
+	return group, nil
+}
+
+// UpdateGroup 更新技能组。
+func (s *SkillService) UpdateGroup(ctx context.Context, group *model.PbxSkillGroup) (*model.PbxSkillGroup, error) {
+	if err := s.normalizeGroup(group, "SkillService.UpdateGroup"); err != nil {
+		return nil, err
+	}
+	current, err := s.skillRepo.FindGroupByKey(ctx, group.GroupKey)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("SkillService.UpdateGroup", "groupKey="+group.GroupKey)
+		}
+		return nil, err
+	}
+	if _, err := s.skillRepo.UpdateGroup(ctx, group); err != nil {
+		return nil, err
+	}
+	group.Id = current.Id
+
+	return group, nil
+}
+
+// DeleteGroup 删除技能组（级联清理组成员、坐席归属、队列路由）。
+func (s *SkillService) DeleteGroup(ctx context.Context, groupKey string) (*model.PbxSkillGroup, error) {
+	group, err := s.GetGroup(ctx, groupKey)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := s.skillRepo.DeleteGroup(ctx, group.GroupKey); err != nil {
+		return nil, err
+	}
+
+	return group, nil
+}
+
+// ListGroupItems 技能组成员技能。
+func (s *SkillService) ListGroupItems(ctx context.Context, groupKey string) ([]repo.SkillGroupItemView, error) {
+	return s.skillRepo.ListGroupItems(ctx, Trimmed(groupKey))
+}
+
+// BindGroupItem 新增组成员技能，并向组内坐席批量下发默认等级。
+func (s *SkillService) BindGroupItem(ctx context.Context, item *model.PbxSkillGroupItem, where string) (*model.PbxSkillGroupItem, error) {
+	item.GroupKey = Trimmed(item.GroupKey)
+	item.SkillKey = Trimmed(item.SkillKey)
+
+	if err := s.checkGroupAndSkill(ctx, where, item.GroupKey, item.SkillKey); err != nil {
+		return nil, err
+	}
+	if item.DefaultLevel < MinSkillLevel || item.DefaultLevel > MaxSkillLevel {
+		return nil, ErrParam(where, "defaultLevel 取值范围 1~10")
+	}
+	if _, err := s.skillRepo.FindGroupItem(ctx, item.GroupKey, item.SkillKey); err == nil {
+		return nil, ErrConflict(where, "技能组已包含技能 "+item.SkillKey)
+	} else if !repo.IsNotFound(err) {
+		return nil, err
+	}
+
+	id, err := s.skillRepo.InsertGroupItem(ctx, item)
+	if err != nil {
+		return nil, err
+	}
+	item.Id = uint64(id)
+	s.applyGroupSkillsToMembers(ctx, item.GroupKey)
+
+	return item, nil
+}
+
+// UpdateGroupItem 更新组成员技能默认等级，并向组内坐席下发（只升不降）。
+func (s *SkillService) UpdateGroupItem(ctx context.Context, item *model.PbxSkillGroupItem, where string) (*model.PbxSkillGroupItem, error) {
+	item.GroupKey = Trimmed(item.GroupKey)
+	item.SkillKey = Trimmed(item.SkillKey)
+
+	if item.DefaultLevel < MinSkillLevel || item.DefaultLevel > MaxSkillLevel {
+		return nil, ErrParam(where, "defaultLevel 取值范围 1~10")
+	}
+	if _, err := s.skillRepo.FindGroupItem(ctx, item.GroupKey, item.SkillKey); err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound(where, "组成员技能不存在")
+		}
+		return nil, err
+	}
+	if _, err := s.skillRepo.UpdateGroupItem(ctx, item); err != nil {
+		return nil, err
+	}
+	s.applyGroupSkillsToMembers(ctx, item.GroupKey)
+
+	return item, nil
+}
+
+// UnbindGroupItem 删除组成员技能，并回收组内坐席不再由其它技能组授予的技能。
+func (s *SkillService) UnbindGroupItem(ctx context.Context, groupKey, skillKey, where string) error {
+	groupKey = Trimmed(groupKey)
+	skillKey = Trimmed(skillKey)
+
+	affected, err := s.skillRepo.DeleteGroupItem(ctx, groupKey, skillKey)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound(where, "组成员技能不存在")
+	}
+	s.revokeSkillFromMembers(ctx, groupKey, skillKey)
+
+	return nil
+}
+
+// ListAgentGroups 坐席技能组归属。
+func (s *SkillService) ListAgentGroups(ctx context.Context, agentNo string) ([]repo.AgentSkillGroupView, error) {
+	return s.skillRepo.ListAgentGroups(ctx, Trimmed(agentNo))
+}
+
+// AgentGroupKeys 坐席所属技能组标识（登录时写入运行态）。
+func (s *SkillService) AgentGroupKeys(ctx context.Context, agentNo string) ([]string, error) {
+	return s.skillRepo.AgentGroupKeys(ctx, Trimmed(agentNo))
+}
+
+// BindAgentGroup 坐席加入技能组：写归属并按组成员批量发放技能。
+func (s *SkillService) BindAgentGroup(ctx context.Context, agentNo, groupKey, where string) (*model.PbxAgentSkillGroup, error) {
+	agentNo = Trimmed(agentNo)
+	groupKey = Trimmed(groupKey)
+
+	if err := s.checkAgentAndGroup(ctx, where, agentNo, groupKey); err != nil {
+		return nil, err
+	}
+	if _, err := s.skillRepo.FindAgentGroup(ctx, agentNo, groupKey); err == nil {
+		return nil, ErrConflict(where, "坐席 "+agentNo+" 已在技能组 "+groupKey)
+	} else if !repo.IsNotFound(err) {
+		return nil, err
+	}
+
+	membership := &model.PbxAgentSkillGroup{AgentNo: agentNo, GroupKey: groupKey}
+	id, err := s.skillRepo.InsertAgentGroup(ctx, membership)
+	if err != nil {
+		return nil, err
+	}
+	membership.Id = uint64(id)
+	s.applySkillsToAgent(ctx, agentNo, s.groupSkillMap(ctx, groupKey))
+
+	return membership, nil
+}
+
+// UnbindAgentGroup 坐席退出技能组：删除归属并回收该组授予且无其它组授予的技能。
+func (s *SkillService) UnbindAgentGroup(ctx context.Context, agentNo, groupKey string) error {
+	agentNo = Trimmed(agentNo)
+	groupKey = Trimmed(groupKey)
+
+	if _, err := s.skillRepo.FindAgentGroup(ctx, agentNo, groupKey); err != nil {
+		if repo.IsNotFound(err) {
+			return ErrNotFound("SkillService.UnbindAgentGroup", "坐席不在该技能组")
+		}
+		return err
+	}
+
+	removed := s.groupSkillMap(ctx, groupKey)
+	if _, err := s.skillRepo.DeleteAgentGroup(ctx, agentNo, groupKey); err != nil {
+		return err
+	}
+
+	remaining := s.maxGroupDefaults(ctx, agentNo)
+	current, err := s.skillRepo.AgentSkillMap(ctx, agentNo)
+	if err != nil {
+		return err
+	}
+	for key := range removed {
+		if level, ok := remaining[key]; ok {
+			if current[key] < level {
+				if _, err := s.skillRepo.UpdateAgentSkill(ctx, &model.PbxAgentSkill{
+					AgentNo: agentNo, SkillKey: key, Level: level,
+				}); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if _, err := s.skillRepo.UnbindAgentSkill(ctx, agentNo, key); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// ---------- P3：队列技能路由 ----------
+
+// ListQueueRoutes 队列技能路由配置。
+func (s *SkillService) ListQueueRoutes(ctx context.Context, queueNo string) ([]repo.QueueSkillRouteView, error) {
+	return s.skillRepo.ListQueueRoutes(ctx, Trimmed(queueNo))
+}
+
+// BindQueueRoute 新增队列技能路由。
+func (s *SkillService) BindQueueRoute(ctx context.Context, route *model.PbxQueueSkillRoute, where string) (*model.PbxQueueSkillRoute, error) {
+	route.QueueNo = Trimmed(route.QueueNo)
+	route.GroupKey = Trimmed(route.GroupKey)
+	if route.Priority <= 0 || route.Priority > 99 {
+		return nil, ErrParam(where, "priority 取值范围 1~99（越小越优先）")
+	}
+
+	if _, err := s.queueRepo.FindByQueueNo(ctx, route.QueueNo); err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound(where, "queueNo="+route.QueueNo+" 不存在")
+		}
+		return nil, err
+	}
+	if _, err := s.skillRepo.FindGroupByKey(ctx, route.GroupKey); err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound(where, "groupKey="+route.GroupKey+" 不存在")
+		}
+		return nil, err
+	}
+	if _, err := s.skillRepo.FindQueueRoute(ctx, route.QueueNo, route.GroupKey); err == nil {
+		return nil, ErrConflict(where, "队列已配置该技能组路由")
+	} else if !repo.IsNotFound(err) {
+		return nil, err
+	}
+
+	id, err := s.skillRepo.InsertQueueRoute(ctx, route)
+	if err != nil {
+		return nil, err
+	}
+	route.Id = uint64(id)
+
+	return route, nil
+}
+
+// UpdateQueueRoute 更新队列技能路由。
+func (s *SkillService) UpdateQueueRoute(ctx context.Context, route *model.PbxQueueSkillRoute, where string) (*model.PbxQueueSkillRoute, error) {
+	route.QueueNo = Trimmed(route.QueueNo)
+	route.GroupKey = Trimmed(route.GroupKey)
+	if route.Priority <= 0 || route.Priority > 99 {
+		return nil, ErrParam(where, "priority 取值范围 1~99（越小越优先）")
+	}
+	if _, err := s.skillRepo.FindQueueRoute(ctx, route.QueueNo, route.GroupKey); err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound(where, "队列技能路由不存在")
+		}
+		return nil, err
+	}
+	if _, err := s.skillRepo.UpdateQueueRoute(ctx, route); err != nil {
+		return nil, err
+	}
+
+	return route, nil
+}
+
+// UnbindQueueRoute 删除队列技能路由。
+func (s *SkillService) UnbindQueueRoute(ctx context.Context, queueNo, groupKey string) error {
+	affected, err := s.skillRepo.DeleteQueueRoute(ctx, Trimmed(queueNo), Trimmed(groupKey))
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound("SkillService.UnbindQueueRoute", "队列技能路由不存在")
+	}
+
+	return nil
+}
+
+// QueueRouteMap 队列技能路由映射（技能组 → 优先级），供引擎写入运行态。
+func (s *SkillService) QueueRouteMap(ctx context.Context, queueNo string) (map[string]int64, error) {
+	rows, err := s.skillRepo.ListQueueRoutes(ctx, Trimmed(queueNo))
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		if row.Enabled == 0 {
+			continue
+		}
+		out[row.GroupKey] = row.Priority
+	}
+
+	return out, nil
+}
+
+// GroupAgentNos 技能组内坐席工号（组成员技能变更后刷新运行态用）。
+func (s *SkillService) GroupAgentNos(ctx context.Context, groupKey string) ([]string, error) {
+	return s.skillRepo.ListGroupAgentNos(ctx, Trimmed(groupKey))
+}
+
+// normalizeGroup 归一化并校验技能组。
+func (s *SkillService) normalizeGroup(group *model.PbxSkillGroup, where string) error {
+	group.GroupKey = Trimmed(group.GroupKey)
+	group.Name = Trimmed(group.Name)
+
+	if !skillKeyPattern.MatchString(group.GroupKey) {
+		return ErrParam(where, "groupKey 仅允许字母、数字、下划线和中划线，长度 1~64")
+	}
+	if group.Name == "" || utf8.RuneCountInString(group.Name) > 128 {
+		return ErrParam(where, "name 不能为空且长度不超过 128")
+	}
+	if group.Enabled != 0 && group.Enabled != 1 {
+		return ErrParam(where, "enabled 只能为 0 或 1")
+	}
+
+	return nil
+}
+
+// checkGroupAndSkill 校验技能组与技能都存在。
+func (s *SkillService) checkGroupAndSkill(ctx context.Context, where, groupKey, skillKey string) error {
+	if !skillKeyPattern.MatchString(groupKey) || !skillKeyPattern.MatchString(skillKey) {
+		return ErrParam(where, "groupKey / skillKey 格式非法")
+	}
+	if _, err := s.skillRepo.FindGroupByKey(ctx, groupKey); err != nil {
+		if repo.IsNotFound(err) {
+			return ErrNotFound(where, "groupKey="+groupKey+" 不存在")
+		}
+		return err
+	}
+	if _, err := s.skillRepo.FindByKey(ctx, skillKey); err != nil {
+		if repo.IsNotFound(err) {
+			return ErrNotFound(where, "skillKey="+skillKey+" 不存在")
+		}
+		return err
+	}
+
+	return nil
+}
+
+// checkAgentAndGroup 校验坐席与技能组都存在。
+func (s *SkillService) checkAgentAndGroup(ctx context.Context, where, agentNo, groupKey string) error {
+	if !agentNoPattern.MatchString(agentNo) {
+		return ErrParam(where, "agentNo 格式非法")
+	}
+	if _, err := s.agentRepo.FindByAgentNo(ctx, agentNo); err != nil {
+		if repo.IsNotFound(err) {
+			return ErrNotFound(where, "agentNo="+agentNo+" 不存在")
+		}
+		return err
+	}
+	if _, err := s.skillRepo.FindGroupByKey(ctx, groupKey); err != nil {
+		if repo.IsNotFound(err) {
+			return ErrNotFound(where, "groupKey="+groupKey+" 不存在")
+		}
+		return err
+	}
+
+	return nil
+}
+
+// groupSkillMap 技能组「技能 → 默认等级」。
+func (s *SkillService) groupSkillMap(ctx context.Context, groupKey string) map[string]int64 {
+	items, err := s.skillRepo.ListGroupItems(ctx, groupKey)
+	if err != nil {
+		return nil
+	}
+
+	out := make(map[string]int64, len(items))
+	for _, item := range items {
+		out[item.SkillKey] = item.DefaultLevel
+	}
+
+	return out
+}
+
+// maxGroupDefaults 坐席所属全部技能组，按技能取最高默认等级。
+func (s *SkillService) maxGroupDefaults(ctx context.Context, agentNo string) map[string]int64 {
+	groups, err := s.skillRepo.AgentGroupKeys(ctx, agentNo)
+	if err != nil {
+		return nil
+	}
+
+	out := make(map[string]int64)
+	for _, groupKey := range groups {
+		for key, level := range s.groupSkillMap(ctx, groupKey) {
+			if out[key] < level {
+				out[key] = level
+			}
+		}
+	}
+
+	return out
+}
+
+// applySkillsToAgent 把技能下发到坐席（只升不降，避免覆盖人工调高的等级）。
+func (s *SkillService) applySkillsToAgent(ctx context.Context, agentNo string, skills map[string]int64) {
+	current, err := s.skillRepo.AgentSkillMap(ctx, agentNo)
+	if err != nil {
+		return
+	}
+
+	for key, level := range skills {
+		if cur, ok := current[key]; ok {
+			if cur >= level {
+				continue
+			}
+			_, _ = s.skillRepo.UpdateAgentSkill(ctx, &model.PbxAgentSkill{AgentNo: agentNo, SkillKey: key, Level: level})
+			continue
+		}
+		_, _ = s.skillRepo.BindAgentSkill(ctx, &model.PbxAgentSkill{AgentNo: agentNo, SkillKey: key, Level: level})
+	}
+}
+
+// applyGroupSkillsToMembers 组成员技能变化后，向组内坐席下发默认等级。
+func (s *SkillService) applyGroupSkillsToMembers(ctx context.Context, groupKey string) {
+	members, err := s.skillRepo.ListGroupAgentNos(ctx, groupKey)
+	if err != nil {
+		return
+	}
+
+	skills := s.groupSkillMap(ctx, groupKey)
+	for _, agentNo := range members {
+		s.applySkillsToAgent(ctx, agentNo, skills)
+	}
+}
+
+// revokeSkillFromMembers 组成员技能删除后，回收无其它组授予的坐席技能。
+func (s *SkillService) revokeSkillFromMembers(ctx context.Context, groupKey, skillKey string) {
+	members, err := s.skillRepo.ListGroupAgentNos(ctx, groupKey)
+	if err != nil {
+		return
+	}
+
+	for _, agentNo := range members {
+		remaining := s.maxGroupDefaults(ctx, agentNo)
+		if level, ok := remaining[skillKey]; ok {
+			_, _ = s.skillRepo.UpdateAgentSkill(ctx, &model.PbxAgentSkill{AgentNo: agentNo, SkillKey: skillKey, Level: level})
+			continue
+		}
+		_, _ = s.skillRepo.UnbindAgentSkill(ctx, agentNo, skillKey)
+	}
+}

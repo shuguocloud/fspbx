@@ -270,6 +270,28 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 - 运行态：坐席技能写在 `acd:agent:{agentNo}` 的 `skills` 字段（`k1:2,k2:5`），队列要求写在 `acd:queue:{queueNo}:skills`（HASH）。
 - 生效时机：坐席登录时从 MySQL 加载；技能/队列要求变更实时同步在线坐席与队列。DDL 见 `docs/sql/06_pbx_skill.sql`。
 
+### 技能组管理 / 技能路由配置 / 技能队列监控（P3）
+
+在 P2 之上增加「技能组」中间层：**坐席 → 技能组 → 技能（默认等级）**、**队列 → 技能路由 → 技能组**，避免逐坐席维护技能。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/api/v1/skill-groups` | 技能组分页（keyword/enabled）/ 新增 |
+| GET/PUT/DELETE | `/api/v1/skill-groups/:groupKey` | 详情 / 更新 / 删除（级联 items、坐席归属、队列路由） |
+| GET/POST | `/api/v1/skill-groups/:groupKey/items` | 组成员技能 / 绑定（defaultLevel 1~10） |
+| PUT/DELETE | `/api/v1/skill-groups/:groupKey/items/:skillKey` | 改默认等级 / 移除成员技能 |
+| GET | `/api/v1/skill-groups/:groupKey/agents` | 组内坐席工号列表 |
+| GET/POST | `/api/v1/agents/:agentNo/skill-groups` | 坐席归属技能组 / 加入 |
+| DELETE | `/api/v1/agents/:agentNo/skill-groups/:groupKey` | 退组 |
+| GET/POST | `/api/v1/queues/:queueNo/skill-routes` | 队列技能路由 / 绑定（priority 1~99，越小越优先） |
+| PUT/DELETE | `/api/v1/queues/:queueNo/skill-routes/:groupKey` | 改优先级与启用状态 / 解绑 |
+| GET | `/api/v1/acd/skills/monitor` | 技能队列监控聚合（队列技能+路由、技能组覆盖、技能维度在线/空闲） |
+
+- **技能发放**：入组按组内默认等级写入 `pbx_agent_skill`，只升不降；退组/移除成员技能时按「其它组授予的最高默认等级」回收或降级，不误删人工维护的技能。
+- **撮合**：队列技能要求仍是硬约束；技能路由为软偏好——按 priority 在对应技能组内选最长空闲坐席，组内无人可用则回退全体满足技能者，不会因配了路由导致呼叫饿死。
+- **运行态**：坐席技能组写在 `acd:agent:{agentNo}` 的 `groups` 字段（`g1,g2`），队列路由写在 `acd:queue:{queueNo}:routes`（HASH，field=groupKey，value=priority）。
+- DDL 见 `docs/sql/07_pbx_skill_group.sql`；设计说明见 `docs/P3_Skill_Group_Routing_2026-12-13.md`。
+
 ## 前端联调（fspbx-app）
 
 - 前端仓库：`D:\work\go\src\github.com\shuguocloud\fs\fspbx-app`（Vue3 + Vite + TypeScript + Element Plus），开发端口 5173。

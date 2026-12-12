@@ -137,6 +137,9 @@ func (r *SkillRepo) Delete(ctx context.Context, skillKey string) (int64, error) 
 	if _, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_queue_skill WHERE skill_key = ?", skillKey); err != nil {
 		return 0, err
 	}
+	if _, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_skill_group_item WHERE skill_key = ?", skillKey); err != nil {
+		return 0, err
+	}
 
 	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_skill WHERE skill_key = ?", skillKey)
 	if err != nil {
@@ -331,6 +334,380 @@ func (r *SkillRepo) UnbindQueueSkill(ctx context.Context, queueNo, skillKey stri
 // DeleteQueueSkillsByQueue 删除队列时清理技能要求。
 func (r *SkillRepo) DeleteQueueSkillsByQueue(ctx context.Context, queueNo string) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_queue_skill WHERE queue_no = ?", queueNo)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// ---------- 技能组（P3） ----------
+
+// SkillGroupItemView 技能组成员技能视图。
+type SkillGroupItemView struct {
+	Id           uint64    `db:"id" json:"id"`
+	GroupKey     string    `db:"group_key" json:"groupKey"`
+	SkillKey     string    `db:"skill_key" json:"skillKey"`
+	SkillName    string    `db:"skill_name" json:"skillName"`
+	DefaultLevel int64     `db:"default_level" json:"defaultLevel"`
+	Enabled      int64     `db:"enabled" json:"enabled"`
+	UpdatedAt    time.Time `db:"updated_at" json:"updatedAt"`
+}
+
+// AgentSkillGroupView 坐席技能组归属视图。
+type AgentSkillGroupView struct {
+	Id        uint64    `db:"id" json:"id"`
+	AgentNo   string    `db:"agent_no" json:"agentNo"`
+	GroupKey  string    `db:"group_key" json:"groupKey"`
+	GroupName string    `db:"group_name" json:"groupName"`
+	Enabled   int64     `db:"enabled" json:"enabled"`
+	UpdatedAt time.Time `db:"updated_at" json:"updatedAt"`
+}
+
+// QueueSkillRouteView 队列技能路由视图。
+type QueueSkillRouteView struct {
+	Id        uint64    `db:"id" json:"id"`
+	QueueNo   string    `db:"queue_no" json:"queueNo"`
+	GroupKey  string    `db:"group_key" json:"groupKey"`
+	GroupName string    `db:"group_name" json:"groupName"`
+	Priority  int64     `db:"priority" json:"priority"`
+	Enabled   int64     `db:"enabled" json:"enabled"`
+	UpdatedAt time.Time `db:"updated_at" json:"updatedAt"`
+}
+
+const skillGroupColumns = "id, group_key, name, enabled, remark, updated_at"
+
+// FindGroupByKey 按技能组标识查询。
+func (r *SkillRepo) FindGroupByKey(ctx context.Context, groupKey string) (*model.PbxSkillGroup, error) {
+	var row model.PbxSkillGroup
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+skillGroupColumns+" FROM pbx_skill_group WHERE group_key = ? LIMIT 1", groupKey)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// ListGroups 分页查询技能组。
+func (r *SkillRepo) ListGroups(ctx context.Context, keyword string, enabled *int64, offset, limit int64) ([]model.PbxSkillGroup, int64, error) {
+	var (
+		where []string
+		args  []interface{}
+	)
+	if keyword != "" {
+		where = append(where, "(group_key LIKE ? OR name LIKE ?)")
+		args = append(args, "%"+keyword+"%", "%"+keyword+"%")
+	}
+	if enabled != nil {
+		where = append(where, "enabled = ?")
+		args = append(args, *enabled)
+	}
+	cond := ""
+	if len(where) > 0 {
+		cond = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int64
+	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM pbx_skill_group"+cond, args...); err != nil {
+		return nil, 0, err
+	}
+
+	var rows []model.PbxSkillGroup
+	listSQL := "SELECT " + skillGroupColumns + " FROM pbx_skill_group" + cond + " ORDER BY id ASC LIMIT ? OFFSET ?"
+	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, append(append([]interface{}{}, args...), limit, offset)...); err != nil {
+		return nil, 0, err
+	}
+
+	return rows, total, nil
+}
+
+// ListAllGroups 全量技能组（监控聚合用）。
+func (r *SkillRepo) ListAllGroups(ctx context.Context) ([]model.PbxSkillGroup, error) {
+	var rows []model.PbxSkillGroup
+	if err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT "+skillGroupColumns+" FROM pbx_skill_group ORDER BY id ASC"); err != nil {
+		return nil, err
+	}
+
+	return rows, nil
+}
+
+// InsertGroup 新增技能组。
+func (r *SkillRepo) InsertGroup(ctx context.Context, g *model.PbxSkillGroup) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO pbx_skill_group (group_key, name, enabled, remark) VALUES (?, ?, ?, ?)",
+		g.GroupKey, g.Name, g.Enabled, g.Remark)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// UpdateGroup 更新技能组。
+func (r *SkillRepo) UpdateGroup(ctx context.Context, g *model.PbxSkillGroup) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE pbx_skill_group SET name = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE group_key = ?",
+		g.Name, g.Enabled, g.Remark, g.GroupKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// DeleteGroup 删除技能组并级联清理组成员、坐席归属、队列路由。
+func (r *SkillRepo) DeleteGroup(ctx context.Context, groupKey string) (int64, error) {
+	for _, sql := range []string{
+		"DELETE FROM pbx_skill_group_item WHERE group_key = ?",
+		"DELETE FROM pbx_agent_skill_group WHERE group_key = ?",
+		"DELETE FROM pbx_queue_skill_route WHERE group_key = ?",
+	} {
+		if _, err := r.conn.ExecCtx(ctx, sql, groupKey); err != nil {
+			return 0, err
+		}
+	}
+
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_skill_group WHERE group_key = ?", groupKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// ListGroupItems 查询技能组成员技能。
+func (r *SkillRepo) ListGroupItems(ctx context.Context, groupKey string) ([]SkillGroupItemView, error) {
+	var rows []SkillGroupItemView
+	err := r.conn.QueryRowsCtx(ctx, &rows,
+		`SELECT i.id, i.group_key, i.skill_key, COALESCE(k.name, '') AS skill_name,
+		        i.default_level, COALESCE(k.enabled, 0) AS enabled, i.updated_at
+		   FROM pbx_skill_group_item i
+		   LEFT JOIN pbx_skill k ON k.skill_key = i.skill_key
+		  WHERE i.group_key = ?
+		  ORDER BY i.skill_key ASC`, groupKey)
+	if err != nil {
+		return nil, err
+	}
+
+	return rows, nil
+}
+
+// FindGroupItem 查询组成员技能。
+func (r *SkillRepo) FindGroupItem(ctx context.Context, groupKey, skillKey string) (*model.PbxSkillGroupItem, error) {
+	var row model.PbxSkillGroupItem
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT id, group_key, skill_key, default_level, updated_at FROM pbx_skill_group_item WHERE group_key = ? AND skill_key = ? LIMIT 1",
+		groupKey, skillKey)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// InsertGroupItem 新增组成员技能。
+func (r *SkillRepo) InsertGroupItem(ctx context.Context, item *model.PbxSkillGroupItem) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO pbx_skill_group_item (group_key, skill_key, default_level) VALUES (?, ?, ?)",
+		item.GroupKey, item.SkillKey, item.DefaultLevel)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// UpdateGroupItem 更新组成员技能默认等级。
+func (r *SkillRepo) UpdateGroupItem(ctx context.Context, item *model.PbxSkillGroupItem) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE pbx_skill_group_item SET default_level = ?, updated_at = NOW() WHERE group_key = ? AND skill_key = ?",
+		item.DefaultLevel, item.GroupKey, item.SkillKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// DeleteGroupItem 删除组成员技能。
+func (r *SkillRepo) DeleteGroupItem(ctx context.Context, groupKey, skillKey string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"DELETE FROM pbx_skill_group_item WHERE group_key = ? AND skill_key = ?", groupKey, skillKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// ListAgentGroups 查询坐席技能组归属。
+func (r *SkillRepo) ListAgentGroups(ctx context.Context, agentNo string) ([]AgentSkillGroupView, error) {
+	var rows []AgentSkillGroupView
+	err := r.conn.QueryRowsCtx(ctx, &rows,
+		`SELECT m.id, m.agent_no, m.group_key, COALESCE(g.name, '') AS group_name,
+		        COALESCE(g.enabled, 0) AS enabled, m.updated_at
+		   FROM pbx_agent_skill_group m
+		   LEFT JOIN pbx_skill_group g ON g.group_key = m.group_key
+		  WHERE m.agent_no = ?
+		  ORDER BY m.group_key ASC`, agentNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return rows, nil
+}
+
+// AgentGroupKeys 坐席所属技能组标识（撮合与登录用）。
+func (r *SkillRepo) AgentGroupKeys(ctx context.Context, agentNo string) ([]string, error) {
+	var rows []struct {
+		GroupKey string `db:"group_key"`
+	}
+	if err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT group_key FROM pbx_agent_skill_group WHERE agent_no = ? ORDER BY group_key ASC", agentNo); err != nil {
+		return nil, err
+	}
+
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.GroupKey)
+	}
+
+	return out, nil
+}
+
+// FindAgentGroup 查询坐席-技能组关系。
+func (r *SkillRepo) FindAgentGroup(ctx context.Context, agentNo, groupKey string) (*model.PbxAgentSkillGroup, error) {
+	var row model.PbxAgentSkillGroup
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT id, agent_no, group_key, updated_at FROM pbx_agent_skill_group WHERE agent_no = ? AND group_key = ? LIMIT 1",
+		agentNo, groupKey)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// InsertAgentGroup 坐席加入技能组。
+func (r *SkillRepo) InsertAgentGroup(ctx context.Context, m *model.PbxAgentSkillGroup) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO pbx_agent_skill_group (agent_no, group_key) VALUES (?, ?)", m.AgentNo, m.GroupKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// DeleteAgentGroup 坐席退出技能组。
+func (r *SkillRepo) DeleteAgentGroup(ctx context.Context, agentNo, groupKey string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"DELETE FROM pbx_agent_skill_group WHERE agent_no = ? AND group_key = ?", agentNo, groupKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// DeleteAgentGroupsByAgent 删除坐席时清理归属。
+func (r *SkillRepo) DeleteAgentGroupsByAgent(ctx context.Context, agentNo string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_agent_skill_group WHERE agent_no = ?", agentNo)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// ListGroupAgentNos 技能组内的坐席工号。
+func (r *SkillRepo) ListGroupAgentNos(ctx context.Context, groupKey string) ([]string, error) {
+	var rows []struct {
+		AgentNo string `db:"agent_no"`
+	}
+	if err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT agent_no FROM pbx_agent_skill_group WHERE group_key = ? ORDER BY agent_no ASC", groupKey); err != nil {
+		return nil, err
+	}
+
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.AgentNo)
+	}
+
+	return out, nil
+}
+
+// ListQueueRoutes 查询队列技能路由配置。
+func (r *SkillRepo) ListQueueRoutes(ctx context.Context, queueNo string) ([]QueueSkillRouteView, error) {
+	var rows []QueueSkillRouteView
+	err := r.conn.QueryRowsCtx(ctx, &rows,
+		`SELECT rt.id, rt.queue_no, rt.group_key, COALESCE(g.name, '') AS group_name,
+		        rt.priority, rt.enabled, rt.updated_at
+		   FROM pbx_queue_skill_route rt
+		   LEFT JOIN pbx_skill_group g ON g.group_key = rt.group_key
+		  WHERE rt.queue_no = ?
+		  ORDER BY rt.priority ASC, rt.group_key ASC`, queueNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return rows, nil
+}
+
+// FindQueueRoute 查询队列技能路由。
+func (r *SkillRepo) FindQueueRoute(ctx context.Context, queueNo, groupKey string) (*model.PbxQueueSkillRoute, error) {
+	var row model.PbxQueueSkillRoute
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT id, queue_no, group_key, priority, enabled, updated_at FROM pbx_queue_skill_route WHERE queue_no = ? AND group_key = ? LIMIT 1",
+		queueNo, groupKey)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// InsertQueueRoute 新增队列技能路由。
+func (r *SkillRepo) InsertQueueRoute(ctx context.Context, rt *model.PbxQueueSkillRoute) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO pbx_queue_skill_route (queue_no, group_key, priority, enabled) VALUES (?, ?, ?, ?)",
+		rt.QueueNo, rt.GroupKey, rt.Priority, rt.Enabled)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// UpdateQueueRoute 更新队列技能路由。
+func (r *SkillRepo) UpdateQueueRoute(ctx context.Context, rt *model.PbxQueueSkillRoute) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE pbx_queue_skill_route SET priority = ?, enabled = ?, updated_at = NOW() WHERE queue_no = ? AND group_key = ?",
+		rt.Priority, rt.Enabled, rt.QueueNo, rt.GroupKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// DeleteQueueRoute 删除队列技能路由。
+func (r *SkillRepo) DeleteQueueRoute(ctx context.Context, queueNo, groupKey string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"DELETE FROM pbx_queue_skill_route WHERE queue_no = ? AND group_key = ?", queueNo, groupKey)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// DeleteQueueRoutesByQueue 删除队列时清理路由配置。
+func (r *SkillRepo) DeleteQueueRoutesByQueue(ctx context.Context, queueNo string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_queue_skill_route WHERE queue_no = ?", queueNo)
 	if err != nil {
 		return 0, err
 	}

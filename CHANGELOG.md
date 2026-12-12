@@ -10,37 +10,63 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.9.0（2026-12-13）
+### 当前版本：v1.10.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 12 | 0 |
-| 修改 | 10 | 0 |
+| 新增 | 13 | 0 |
+| 修改 | 11 | 0 |
 | 修复 | 2 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 0 | 0 |
 | 配置 | 2 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **26** | **0** |
+| **合计** | **28** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 29 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 31 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.10.0 | 新增技能组管理 / 队列技能路由 / 技能队列监控 | 新增 | 已完成 |
+| 2026-12-13 | v1.10.0 | ACD 撮合升级为路由感知（组优先 + 回退） | 修改 | 已完成 |
 | 2026-12-13 | v1.9.0 | 新增技能组 / 技能路由 / 技能队列管理与绑定 | 新增 | 已完成 |
 | 2026-12-13 | v1.9.0 | ACD 撮合改为技能感知（技能路由） | 修改 | 已完成 |
 | 2026-12-13 | v1.8.0 | 新增坐席状态机（5 态 + 迁移校验 + 话后处理超时） | 新增 | 已完成 |
 | 2026-12-13 | v1.8.0 | 扩展队列统计：接通/放弃/平均等待/SLA | 修改 | 已完成 |
 | 2026-12-13 | v1.8.0 | WS 网关动作注册表 + 动作白名单 + 会话观测 | 修改 | 已完成 |
-| 2026-12-12 | v1.6.0 | 修复 etcd 不可用导致进程启动 panic | 修复 | 已完成 |
-| 2026-12-12 | v1.6.0 | ACD Overview 在 Redis 不可用时降级 | 修改 | 已完成 |
+
+---
+
+## v1.10.0（2026-12-13）
+
+### 新增技能组管理 / 队列技能路由 / 技能队列监控
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：docs/sql/07_pbx_skill_group.sql、internal/pbx/{model/skill.go,repo/skill_repo.go,service/skill_service.go}、api/v1/fspbx/internal/{types/skill.go,logic/skill/skill.go,handler/skill/skill.go,handler/routes.go}、api/v1/fspbx/internal/logic/{queue/queue.go,agent/agent.go}
+- 变更内容：①新增四张表：`pbx_skill_group`（group_key 唯一）、`pbx_skill_group_item`（组成员技能 + default_level 1~10）、`pbx_agent_skill_group`（坐席归属）、`pbx_queue_skill_route`（队列 → 技能组优先级 1~99 + enabled）；②新增技能组 CRUD 5 条、组成员 4 条、坐席入组 3 条（含 `GET /skill-groups/:groupKey/agents`）、队列技能路由 4 条，共 16 条 REST 路由；③新增 `GET /api/v1/acd/skills/monitor`：聚合队列技能要求与路由、技能组覆盖（组内坐席/在线/空闲）、技能维度在线/空闲分布，Redis 不可用时返回 `redisAvailable=false` 降级；④技能发放「只升不降」，退组/移除成员技能时按其它组授予的最高默认等级回收或降级，不误删人工技能；⑤删除技能组级联清理成员、归属、路由并回收技能；删除队列/坐席时同步清理路由与归属。
+- 原因/背景：P2 需逐坐席维护技能，运营成本高且无法表达「某类坐席优先接某队列」的偏好。
+- 结果/影响：`go build ./...` 退出码 0；`go vet`/`gofmt -l` 无输出；`go test ./internal/acd ./internal/ws ./internal/acdbridge` 全部通过；JWT 登录后 4 条新接口均 HTTP 200（MySQL 未启动返回 10001、Redis NOAUTH 走降级，属预期）。
+- 状态：已完成
+- 关联：docs/P3_Skill_Group_Routing_2026-12-13.md；README「技能组管理 / 技能路由配置 / 技能队列监控（P3）」；docs/sql/README.md；前端 v0.6.0
+- 备注/风险：需在真实库执行 `docs/sql/07_pbx_skill_group.sql`；技能组变更只对在线坐席实时生效，离线坐席下次登录同步；撮合仍为 O(队列可用坐席数) 遍历。
+
+### ACD 撮合升级为路由感知（组优先 + 回退）
+- 日期：2026-12-13
+- 类型：修改
+- 模块/文件：internal/acd/{engine.go,skills.go,skills_test.go}、internal/ws/{hub.go,actions.go}、api/v1/fspbx/internal/logic/acd/acd.go
+- 变更内容：①`AgentState` 新增 `Groups`（HASH 字段 `groups=g1,g2`），REST/WS 登录同时加载技能与技能组；②新增 `QueueRoute`、`QueueStat.Routes`、`SetQueueRoutes/GetQueueRoutes`（HASH `acd:queue:{no}:routes`）、`UpdateAgentGroups`、`AgentStates`；③`matchScript` 入参按「技能条数 + 技能对 + 路由条数 + 路由对」重写，先按优先级在对应技能组内选最长空闲（仍校验全部技能要求），组内无人可用时回退全体满足技能者，两轮皆空则回填等待队列；④删除队列时清理 routes 键。
+- 原因/背景：技能路由需要进入撮合主链路，同时必须避免「配了路由导致无人可分配」的饿死问题。
+- 结果/影响：无技能/无路由的队列行为与 v1.9.0 完全一致；新增 `TestEncodeDecodeGroups`；`go test ./internal/acd` 通过。
+- 状态：已完成
+- 关联：docs/P3_Skill_Group_Routing_2026-12-13.md 第三/四节
+- 备注/风险：`round-robin`/`fewest-calls` 仍复用最长空闲算法（审计 009）；真实呼叫链路需在 MySQL+Redis+FreeSWITCH 环境复验。
 
 ---
 

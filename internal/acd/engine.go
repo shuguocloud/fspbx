@@ -60,12 +60,20 @@ type AgentState struct {
 	WrapUpUntil int64  `json:"wrapUpUntil"`
 	// Skills 坐席技能（技能标识 → 等级），技能路由据此判断是否满足队列要求
 	Skills map[string]int64 `json:"skills,omitempty"`
+	// Groups 坐席所属技能组（P3），队列技能路由据此做组优先分配
+	Groups []string `json:"groups,omitempty"`
 }
 
 // QueueSkill 队列技能要求（技能队列）：坐席技能等级必须不低于 MinLevel。
 type QueueSkill struct {
 	SkillKey string `json:"skillKey"`
 	MinLevel int64  `json:"minLevel"`
+}
+
+// QueueRoute 队列技能路由（P3）：priority 越小越优先。
+type QueueRoute struct {
+	GroupKey string `json:"groupKey"`
+	Priority int64  `json:"priority"`
 }
 
 // WaitingCall 一条等待中的呼叫。
@@ -109,6 +117,7 @@ type QueueStat struct {
 	AvgWaitMs     int64        `json:"avgWaitMs"`
 	ServiceLevel  float64      `json:"serviceLevel"`
 	Skills        []QueueSkill `json:"skills,omitempty"`
+	Routes        []QueueRoute `json:"routes,omitempty"`
 	UpdatedAt     int64        `json:"updatedAt"`
 }
 
@@ -123,10 +132,12 @@ type Overview struct {
 	RedisAvailable bool         `json:"redisAvailable"`
 }
 
-// matchScript 原子撮合（技能感知）：取最早等待呼叫 + 按最长空闲顺序选满足技能要求的坐席。
+// matchScript 原子撮合（技能感知 + 技能路由）：
+// 取最早等待呼叫，按「路由优先级 → 最长空闲」选坐席；无路由或路由内无可用坐席时回退到全体可用坐席。
 // KEYS[1]=等待队列 ZSET，KEYS[2]=可用坐席 ZSET。
-// ARGV[1]=当前毫秒时间戳，ARGV[2]=坐席状态 key 前缀，ARGV[3..]=技能标识/最低等级 成对出现。
-// 无呼叫、无坐席或无可满足技能的坐席时，把呼叫回填等待队列并返回空表。
+// ARGV[1]=当前毫秒时间戳，ARGV[2]=坐席状态 key 前缀，
+// ARGV[3]=技能数量 N，随后 N 对(skillKey,minLevel)，
+// 再后 1 个路由数量 M，随后 M 对(groupKey,priority)。
 const matchScript = `
 local call = redis.call('ZPOPMIN', KEYS[1])
 if #call == 0 then
@@ -137,30 +148,76 @@ if #agents == 0 then
   redis.call('ZADD', KEYS[1], call[2], call[1])
   return {}
 end
-local chosen = ''
+
+local idx = 3
+local skillCount = tonumber(ARGV[idx]) or 0
+idx = idx + 1
+local skills = {}
+for i = 1, skillCount do
+  skills[i] = {ARGV[idx], tonumber(ARGV[idx + 1]) or 0}
+  idx = idx + 2
+end
+local routeCount = tonumber(ARGV[idx]) or 0
+idx = idx + 1
+local routes = {}
+for i = 1, routeCount do
+  routes[i] = {ARGV[idx], tonumber(ARGV[idx + 1]) or 0}
+  idx = idx + 2
+end
+table.sort(routes, function(a, b) return a[2] < b[2] end)
+
 local prefix = ARGV[2]
-local hasSkill = #ARGV >= 4
-for _, agentNo in ipairs(agents) do
-  local ok = true
-  if hasSkill then
-    local raw = redis.call('HGET', prefix .. agentNo, 'skills') or ''
-    local levels = {}
-    for pair in string.gmatch(raw, '[^,]+') do
-      local k, v = string.match(pair, '^([^:]+):(%d+)$')
-      if k then levels[k] = tonumber(v) or 0 end
-    end
-    local i = 3
-    while i + 1 <= #ARGV do
-      if (levels[ARGV[i]] or 0) < tonumber(ARGV[i + 1]) then
-        ok = false
-        break
-      end
-      i = i + 2
+
+local function hashField(agentNo, field)
+  return redis.call('HGET', prefix .. agentNo, field) or ''
+end
+
+local function skillOK(agentNo)
+  if skillCount == 0 then
+    return true
+  end
+  local levels = {}
+  for pair in string.gmatch(hashField(agentNo, 'skills'), '[^,]+') do
+    local k, v = string.match(pair, '^([^:]+):(%d+)$')
+    if k then levels[k] = tonumber(v) or 0 end
+  end
+  for _, need in ipairs(skills) do
+    if (levels[need[1]] or 0) < need[2] then
+      return false
     end
   end
-  if ok then
-    chosen = agentNo
-    break
+  return true
+end
+
+local function inGroup(agentNo, groupKey)
+  for g in string.gmatch(hashField(agentNo, 'groups'), '[^,]+') do
+    if g == groupKey then
+      return true
+    end
+  end
+  return false
+end
+
+local chosen = ''
+if routeCount > 0 then
+  for _, route in ipairs(routes) do
+    for _, agentNo in ipairs(agents) do
+      if inGroup(agentNo, route[1]) and skillOK(agentNo) then
+        chosen = agentNo
+        break
+      end
+    end
+    if chosen ~= '' then
+      break
+    end
+  end
+end
+if chosen == '' then
+  for _, agentNo in ipairs(agents) do
+    if skillOK(agentNo) then
+      chosen = agentNo
+      break
+    end
   end
 end
 if chosen == '' then
@@ -259,6 +316,11 @@ func (e *Engine) queueSkillsKey(queueNo string) string {
 	return e.cfg.Prefix + ":queue:" + queueNo + ":skills"
 }
 
+// queueRoutesKey 队列技能路由 HASH（field=groupKey，value=priority）。
+func (e *Engine) queueRoutesKey(queueNo string) string {
+	return e.cfg.Prefix + ":queue:" + queueNo + ":routes"
+}
+
 // agentKeyPrefix 坐席状态 key 前缀（技能感知撮合脚本内拼接 agentNo 用）。
 func (e *Engine) agentKeyPrefix() string {
 	return e.agentKey("")
@@ -289,6 +351,7 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
 		"updated_at":   strconv.FormatInt(st.UpdatedAt, 10),
 		"wrapup_until": strconv.FormatInt(st.WrapUpUntil, 10),
 		"skills":       encodeSkills(st.Skills),
+		"groups":       encodeGroups(st.Groups),
 	}
 	for k, v := range fields {
 		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
@@ -330,6 +393,7 @@ func (e *Engine) GetAgentState(ctx context.Context, agentNo string) (*AgentState
 		UpdatedAt:   updatedAt,
 		WrapUpUntil: wrapUpUntil,
 		Skills:      decodeSkills(m["skills"]),
+		Groups:      decodeGroups(m["groups"]),
 	}, nil
 }
 
@@ -393,7 +457,7 @@ func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
 	if _, err := e.rds.ZremCtx(ctx, e.queuesKey(), queueNo); err != nil {
 		return err
 	}
-	if _, err := e.rds.DelCtx(ctx, e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo), e.queueSkillsKey(queueNo)); err != nil {
+	if _, err := e.rds.DelCtx(ctx, e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo), e.queueSkillsKey(queueNo), e.queueRoutesKey(queueNo)); err != nil {
 		return err
 	}
 
@@ -490,6 +554,92 @@ func (e *Engine) UpdateAgentSkills(ctx context.Context, agentNo string, skills m
 	st.Skills = skills
 
 	return e.SetAgentState(ctx, *st)
+}
+
+// UpdateAgentGroups 更新在线坐席所属技能组（P3 技能路由）。
+func (e *Engine) UpdateAgentGroups(ctx context.Context, agentNo string, groups []string) error {
+	st, err := e.GetAgentState(ctx, agentNo)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		return nil
+	}
+
+	st.Groups = groups
+
+	return e.SetAgentState(ctx, *st)
+}
+
+// SetQueueRoutes 覆盖式写入队列技能路由（空集合表示清除）。
+func (e *Engine) SetQueueRoutes(ctx context.Context, queueNo string, routes []QueueRoute) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	key := e.queueRoutesKey(queueNo)
+	if _, err := e.rds.DelCtx(ctx, key); err != nil {
+		return err
+	}
+	for _, route := range routes {
+		if route.GroupKey == "" {
+			continue
+		}
+		if err := e.rds.HsetCtx(ctx, key, route.GroupKey, strconv.FormatInt(route.Priority, 10)); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// GetQueueRoutes 读取队列技能路由（按优先级升序）。
+func (e *Engine) GetQueueRoutes(ctx context.Context, queueNo string) ([]QueueRoute, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	m, err := e.rds.HgetallCtx(ctx, e.queueRoutesKey(queueNo))
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]QueueRoute, 0, len(m))
+	for key, value := range m {
+		priority, _ := strconv.ParseInt(value, 10, 64)
+		out = append(out, QueueRoute{GroupKey: key, Priority: priority})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority == out[j].Priority {
+			return out[i].GroupKey < out[j].GroupKey
+		}
+		return out[i].Priority < out[j].Priority
+	})
+
+	return out, nil
+}
+
+// AgentStates 扫描全部已登录坐席运行态（技能队列监控用）。
+func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	members, err := e.rds.ZrangeCtx(ctx, e.agentsIndexKey(), 0, 499)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]AgentState, 0, len(members))
+	for _, agentNo := range members {
+		st, err := e.GetAgentState(ctx, agentNo)
+		if err != nil || st == nil {
+			continue
+		}
+		out = append(out, *st)
+	}
+
+	return out, nil
 }
 
 // ---------- 呼叫排队 ----------
@@ -835,15 +985,23 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 		return nil, err
 	}
 
-	// 技能路由：把队列要求的技能与最低等级作为脚本参数，只有满足全部技能的坐席才会被选中
+	// 技能队列与技能路由：把技能要求与技能组优先级作为脚本参数
 	skills, err := e.GetQueueSkills(ctx, queueNo)
 	if err != nil {
 		return nil, err
 	}
-	args := make([]interface{}, 0, 2+len(skills)*2)
-	args = append(args, nowMs(), e.agentKeyPrefix())
+	routes, err := e.GetQueueRoutes(ctx, queueNo)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]interface{}, 0, 3+len(skills)*2+1+len(routes)*2)
+	args = append(args, nowMs(), e.agentKeyPrefix(), len(skills))
 	for _, skill := range skills {
 		args = append(args, skill.SkillKey, skill.MinLevel)
+	}
+	args = append(args, len(routes))
+	for _, route := range routes {
+		args = append(args, route.GroupKey, route.Priority)
 	}
 
 	raw, err := e.rds.EvalCtx(ctx, matchScript,
@@ -956,6 +1114,10 @@ func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, err
 	// 技能要求（技能队列）
 	if skills, err := e.GetQueueSkills(ctx, queueNo); err == nil {
 		stat.Skills = skills
+	}
+	// 技能路由（队列 → 技能组优先级）
+	if routes, err := e.GetQueueRoutes(ctx, queueNo); err == nil {
+		stat.Routes = routes
 	}
 
 	return stat, nil

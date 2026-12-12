@@ -374,6 +374,30 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/queues/:queueNo/skills", Handler: skill.BindQueueSkillHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/queues/:queueNo/skills/:skillKey", Handler: skill.UpdateQueueSkillHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/queues/:queueNo/skills/:skillKey", Handler: skill.UnbindQueueSkillHandler(serverCtx)},
+
+			// P3：技能组管理
+			{Method: http.MethodGet, Path: "/api/v1/skill-groups", Handler: skill.ListSkillGroupsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/skill-groups", Handler: skill.CreateSkillGroupHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/skill-groups/:groupKey", Handler: skill.GetSkillGroupHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/skill-groups/:groupKey", Handler: skill.UpdateSkillGroupHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/skill-groups/:groupKey", Handler: skill.DeleteSkillGroupHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/skill-groups/:groupKey/items", Handler: skill.ListGroupItemsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/skill-groups/:groupKey/items", Handler: skill.BindGroupItemHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/skill-groups/:groupKey/items/:skillKey", Handler: skill.UpdateGroupItemHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/skill-groups/:groupKey/items/:skillKey", Handler: skill.UnbindGroupItemHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/skill-groups/:groupKey/agents", Handler: skill.ListGroupAgentsHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/agents/:agentNo/skill-groups", Handler: skill.ListAgentGroupsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/agents/:agentNo/skill-groups", Handler: skill.BindAgentGroupHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/agents/:agentNo/skill-groups/:groupKey", Handler: skill.UnbindAgentGroupHandler(serverCtx)},
+
+			// P3：技能路由配置（队列 → 技能组优先级）
+			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo/skill-routes", Handler: skill.ListQueueSkillRoutesHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/queues/:queueNo/skill-routes", Handler: skill.BindQueueSkillRouteHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/queues/:queueNo/skill-routes/:groupKey", Handler: skill.UpdateQueueSkillRouteHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/queues/:queueNo/skill-routes/:groupKey", Handler: skill.UnbindQueueSkillRouteHandler(serverCtx)},
+
+			// P3：技能队列监控
+			{Method: http.MethodGet, Path: "/api/v1/acd/skills/monitor", Handler: skill.MonitorHandler(serverCtx)},
 		},
 	)
 }

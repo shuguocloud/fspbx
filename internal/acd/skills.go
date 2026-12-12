@@ -57,3 +57,48 @@ func decodeSkills(raw string) map[string]int64 {
 
 	return out
 }
+
+// encodeGroups 把坐席所属技能组编码为 "g1,g2"（去重升序）。
+func encodeGroups(groups []string) string {
+	if len(groups) == 0 {
+		return ""
+	}
+
+	seen := make(map[string]struct{}, len(groups))
+	out := make([]string, 0, len(groups))
+	for _, group := range groups {
+		group = strings.TrimSpace(group)
+		if group == "" {
+			continue
+		}
+		if _, ok := seen[group]; ok {
+			continue
+		}
+		seen[group] = struct{}{}
+		out = append(out, group)
+	}
+	sort.Strings(out)
+
+	return strings.Join(out, ",")
+}
+
+// decodeGroups 解析 encodeGroups 的编码结果。
+func decodeGroups(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+
+	out := make([]string, 0, 4)
+	for _, group := range strings.Split(raw, ",") {
+		group = strings.TrimSpace(group)
+		if group != "" {
+			out = append(out, group)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+
+	return out
+}

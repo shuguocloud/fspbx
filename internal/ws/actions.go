@@ -271,6 +271,9 @@ func (h *Hub) login(ctx context.Context, c *Client, agentNo string, msg inbound)
 		if skillMap, err := h.skills.AgentSkillMap(ctx, agentNo); err == nil {
 			state.Skills = skillMap
 		}
+		if groups, err := h.skills.AgentGroupKeys(ctx, agentNo); err == nil {
+			state.Groups = groups
+		}
 	}
 	if len(queues) > 0 {
 		state.QueueNo = queues[0]

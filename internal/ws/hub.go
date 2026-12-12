@@ -23,9 +23,10 @@ type AgentResolver interface {
 	ListQueueNos(ctx context.Context, agentNo string) ([]string, error)
 }
 
-// SkillResolver 提供坐席技能查询能力（由 pbx/service.SkillService 实现，可选）。
+// SkillResolver 提供坐席技能与技能组查询能力（由 pbx/service.SkillService 实现，可选）。
 type SkillResolver interface {
 	AgentSkillMap(ctx context.Context, agentNo string) (map[string]int64, error)
+	AgentGroupKeys(ctx context.Context, agentNo string) ([]string, error)
 }
 
 // inbound 坐席上行信令。

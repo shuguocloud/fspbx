@@ -113,6 +113,9 @@ func (l *QueueLogic) Delete(req types.DeleteQueueReq) (*types.DeleteResp, error)
 		if _, err := l.svcCtx.SkillRepo.DeleteQueueSkillsByQueue(l.ctx, req.QueueNo); err != nil {
 			l.Errorf("clean queue %s skills err=%s", req.QueueNo, err.Error())
 		}
+		if _, err := l.svcCtx.SkillRepo.DeleteQueueRoutesByQueue(l.ctx, req.QueueNo); err != nil {
+			l.Errorf("clean queue %s skill routes err=%s", req.QueueNo, err.Error())
+		}
 	}
 
 	return &types.DeleteResp{Affected: 1}, nil
