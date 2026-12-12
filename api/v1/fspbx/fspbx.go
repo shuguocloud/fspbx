@@ -29,6 +29,9 @@ func main() {
 	tools.RegisterSysLocate(c.Locate)
 	ctx := svc.NewServiceContext(c)
 
+	// 启动时把队列静态配置同步到 ACD 运行态（历史队列也生效，审计 022）
+	ctx.SyncQueuesToAcd(context.Background())
+
 	server := rest.MustNewServer(c.RestConf)
 	defer server.Stop()
 

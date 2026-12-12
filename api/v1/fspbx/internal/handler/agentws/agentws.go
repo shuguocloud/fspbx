@@ -25,8 +25,14 @@ func AgentWSHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 			xhttp.ParamAuthorizeErrorResult("AgentWSHandler", r, w, errTokenMissing)
 			return
 		}
-		if _, err := auth.ParseToken(ctx.Config.JwtAuth.AccessSecret, token); err != nil {
+		claims, err := auth.ParseToken(ctx.Config.JwtAuth.AccessSecret, token)
+		if err != nil {
 			xhttp.ParamAuthorizeErrorResult("AgentWSHandler", r, w, err)
+			return
+		}
+		// 只读账号不允许连接坐席网关（审计 023）：否则可用任意 agentNo 冒充坐席读写运行态
+		if claims.Role == "viewer" {
+			xhttp.NewErrorResult("AgentWSHandler", r, w, "只读账号无权连接坐席网关")
 			return
 		}
 		if ctx.AgentHub == nil {
@@ -35,6 +41,17 @@ func AgentWSHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		}
 
 		agentNo := strings.TrimSpace(r.URL.Query().Get("agentNo"))
+		if agentNo == "" {
+			xhttp.NewErrorResult("AgentWSHandler", r, w, "缺少 agentNo 参数")
+			return
+		}
+		// 校验坐席存在且工号合法，避免连接任意工号写入脏运行态
+		if ctx.AgentService != nil {
+			if _, err := ctx.AgentService.Get(r.Context(), agentNo); err != nil {
+				xhttp.NewErrorResult("AgentWSHandler", r, w, "坐席不存在或工号非法")
+				return
+			}
+		}
 		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			xhttp.NewErrorResult("AgentWSHandler", r, w, "该接口仅支持 WebSocket Upgrade 请求")
 			return
@@ -46,7 +63,8 @@ func AgentWSHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 
-		logx.Infof("agent ws connected agent=%s remote=%s", agentNo, conn.RemoteAddr())
+		// 审计日志记录连接主体，便于追溯代管行为
+		logx.Infof("agent ws connected user=%s role=%s agent=%s remote=%s", claims.Sub, claims.Role, agentNo, conn.RemoteAddr())
 		ctx.AgentHub.Serve(r.Context(), agentNo, conn)
 	}
 }

@@ -33,6 +33,11 @@ func HttpResult(r *http.Request, w http.ResponseWriter, resp interface{}, err er
 		errcode = e.GetErrCode()
 		errmsg = e.GetErrMsg()
 		errdetail = e.GetErrDetail()
+	} else if xerr.IsDuplicateKey(err) {
+		// 并发「先查后插」触发的数据库唯一键冲突：按业务冲突返回，而不是 10001
+		errwhere = "DB.UniqueKey"
+		errcode = xerr.REUQES_PARAM_ERROR
+		errmsg = "记录已存在"
 	} else {
 		originErr := errors.Cause(err) // err 类型
 		if gstatus, ok := status.FromError(originErr); ok {

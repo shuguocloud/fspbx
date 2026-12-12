@@ -62,3 +62,10 @@ ESL:
   Addr: 127.0.0.1:8021
   Password: <esl-password>
   ReconnectSeconds: 5
+
+# xml_curl 访问控制（directory 响应含分机明文密码，生产环境至少配置一项）
+# Token 非空时 FreeSWITCH 的 xml_curl 地址需带 ?token=<值>；
+# AllowedIPs 支持单 IP 与 CIDR，留空表示不限制来源。
+XmlCurl:
+  Token: ""
+  AllowedIPs: []

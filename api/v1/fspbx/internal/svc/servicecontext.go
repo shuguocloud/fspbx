@@ -119,6 +119,11 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslEvents)
 	}
 
+	// xml_curl 未配置任何访问控制时提示风险：directory 响应包含分机明文密码（审计 020）
+	if c.XmlCurl.Token == "" && len(c.XmlCurl.AllowedIPs) == 0 {
+		logx.Info("xml_curl access control disabled (XmlCurl.Token / XmlCurl.AllowedIPs empty), extension passwords may be exposed")
+	}
+
 	return &ServiceContext{
 		Config:    c,
 		CommonRpc: newCommonRpc(c.CommonRpc),
@@ -171,4 +176,46 @@ type stubCommon struct{}
 
 func (stubCommon) Ping(_ context.Context, _ *common.Request, _ ...grpc.CallOption) (*common.Response, error) {
 	return nil, errors.New("common rpc unavailable: etcd 未连接")
+}
+
+// SyncQueuesToAcd 启动时把 pbx_queue 的启停与静态配置同步到 ACD 运行态，
+// 保证 v1.12.0 之前创建的历史队列也能生效 enabled/max_wait_sec/max_queue_size/strategy。
+func (s *ServiceContext) SyncQueuesToAcd(ctx context.Context) {
+	if s.Acd == nil || !s.Acd.Enabled() || s.QueueService == nil {
+		return
+	}
+
+	const pageSize = 200
+	for offset := int64(0); ; offset += pageSize {
+		rows, total, err := s.QueueService.List(ctx, repo.QueueQuery{Offset: offset, Limit: pageSize})
+		if err != nil {
+			logx.Errorf("sync queues to acd failed offset=%d err=%v", offset, err)
+			return
+		}
+		for i := range rows {
+			row := rows[i]
+			if row.Enabled == 1 {
+				if err := s.Acd.RegisterQueue(ctx, row.QueueNo); err != nil {
+					logx.Errorf("register queue %s to acd err=%v", row.QueueNo, err)
+					continue
+				}
+			} else {
+				if err := s.Acd.UnregisterQueue(ctx, row.QueueNo); err != nil {
+					logx.Errorf("unregister queue %s from acd err=%v", row.QueueNo, err)
+					continue
+				}
+			}
+			if err := s.Acd.SetQueueConfig(ctx, row.QueueNo, acd.QueueConfig{
+				Enabled:      row.Enabled,
+				MaxWaitSec:   row.MaxWaitSec,
+				MaxQueueSize: row.MaxQueueSize,
+				Strategy:     row.Strategy,
+			}); err != nil {
+				logx.Errorf("sync queue %s config to acd err=%v", row.QueueNo, err)
+			}
+		}
+		if len(rows) == 0 || offset+int64(len(rows)) >= total {
+			return
+		}
+	}
 }

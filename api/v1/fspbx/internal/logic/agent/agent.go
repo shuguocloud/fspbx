@@ -92,6 +92,7 @@ func (l *AgentLogic) Update(req types.UpdateAgentReq) (*types.AgentResp, error) 
 }
 
 func (l *AgentLogic) Delete(req types.DeleteAgentReq) (*types.DeleteResp, error) {
+	// 坐席主表与关联表（技能/技能组归属/队列绑定）在同一事务内删除（审计 018）
 	if err := l.svcCtx.AgentService.Delete(l.ctx, req.AgentNo); err != nil {
 		return nil, err
 	}
@@ -99,15 +100,6 @@ func (l *AgentLogic) Delete(req types.DeleteAgentReq) (*types.DeleteResp, error)
 	if l.svcCtx.Acd != nil {
 		if err := l.svcCtx.Acd.RemoveAgentState(l.ctx, req.AgentNo); err != nil {
 			l.Errorf("remove agent state err=%s", err.Error())
-		}
-	}
-	// 清理坐席技能（技能组）
-	if l.svcCtx.SkillRepo != nil {
-		if _, err := l.svcCtx.SkillRepo.DeleteAgentSkillsByAgent(l.ctx, req.AgentNo); err != nil {
-			l.Errorf("clean agent %s skills err=%s", req.AgentNo, err.Error())
-		}
-		if _, err := l.svcCtx.SkillRepo.DeleteAgentGroupsByAgent(l.ctx, req.AgentNo); err != nil {
-			l.Errorf("clean agent %s skill groups err=%s", req.AgentNo, err.Error())
 		}
 	}
 

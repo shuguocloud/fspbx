@@ -2,6 +2,7 @@ package acd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -10,10 +11,11 @@ import (
 	"github.com/shuguocloud/go-zero/core/stores/redis"
 )
 
-// TestMatchClaimBusyAgent 验证撮合脚本的原子占位：命中后坐席置忙并移出可用集合，
-// 第二轮撮合不得把同一坐席重复分配给另一通呼叫。
+// newTestEngine 创建带独立 key 前缀的引擎，测试结束后清理全部测试 key。
 // 依赖本机 Redis；未配置 TEST_REDIS_PASS 或 Redis 不可达时自动跳过。
-func TestMatchClaimBusyAgent(t *testing.T) {
+func newTestEngine(t *testing.T) (*Engine, context.Context, *redis.Redis) {
+	t.Helper()
+
 	rds, err := redis.NewRedis(redis.RedisConf{Host: "127.0.0.1:6379", Type: "node", Pass: os.Getenv("TEST_REDIS_PASS")})
 	if err != nil {
 		t.Skipf("redis unavailable: %v", err)
@@ -25,12 +27,37 @@ func TestMatchClaimBusyAgent(t *testing.T) {
 	prefix := fmt.Sprintf("acdtest:%d", time.Now().UnixNano())
 	e := NewEngine(rds, Config{Prefix: prefix})
 	ctx := context.Background()
-	defer func() {
+	t.Cleanup(func() {
 		keys, _ := rds.KeysCtx(ctx, prefix+"*")
 		if len(keys) > 0 {
 			_, _ = rds.DelCtx(ctx, keys...)
 		}
-	}()
+	})
+
+	return e, ctx, rds
+}
+
+// resetIdle 把坐席置回空闲并重新加入队列，用于连续撮合的场景。
+func resetIdle(t *testing.T, e *Engine, ctx context.Context, queueNo, agentNo string) {
+	t.Helper()
+
+	st, err := e.GetAgentState(ctx, agentNo)
+	if err != nil || st == nil {
+		t.Fatalf("get agent %s: %v", agentNo, err)
+	}
+	st.QueueNo = ""
+	if err := e.applyStatus(ctx, st, StatusIdle, ""); err != nil {
+		t.Fatalf("reset agent %s: %v", agentNo, err)
+	}
+	if err := e.AddAgentToQueue(ctx, queueNo, agentNo); err != nil {
+		t.Fatalf("re-add agent %s: %v", agentNo, err)
+	}
+}
+
+// TestMatchClaimBusyAgent 验证撮合脚本的原子占位：命中后坐席置忙并移出可用集合，
+// 第二轮撮合不得把同一坐席重复分配给另一通呼叫。
+func TestMatchClaimBusyAgent(t *testing.T) {
+	e, ctx, rds := newTestEngine(t)
 
 	if err := e.SetAgentState(ctx, AgentState{AgentNo: "a1", Status: StatusIdle, Skills: map[string]int64{"en": 5}}); err != nil {
 		t.Fatalf("set agent: %v", err)
@@ -74,5 +101,133 @@ func TestMatchClaimBusyAgent(t *testing.T) {
 	}
 	if res2.Matched {
 		t.Fatalf("busy agent got double-assigned: %+v", res2)
+	}
+}
+
+// TestQueueDisabledRejectsEnqueue 验证停用队列拒绝入队（审计 022）。
+func TestQueueDisabledRejectsEnqueue(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	if err := e.SetQueueConfig(ctx, "600", QueueConfig{Enabled: 0}); err != nil {
+		t.Fatalf("set queue config: %v", err)
+	}
+	if _, err := e.Enqueue(ctx, "600", "call-1", "1001"); !errors.Is(err, ErrQueueDisabled) {
+		t.Fatalf("enqueue on disabled queue should fail, got %v", err)
+	}
+}
+
+// TestExpireWaiting 验证超过 max_wait_sec 的等待呼叫被移出并计入放弃（审计 022）。
+func TestExpireWaiting(t *testing.T) {
+	e, ctx, rds := newTestEngine(t)
+
+	if err := e.SetQueueConfig(ctx, "600", QueueConfig{Enabled: 1, MaxWaitSec: 1}); err != nil {
+		t.Fatalf("set queue config: %v", err)
+	}
+	if _, err := e.Enqueue(ctx, "600", "call-old", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	// 把入队时间改到 5 秒前，模拟已超过 1 秒最大等待
+	if _, err := rds.ZaddCtx(ctx, e.queueWaitingKey("600"), nowMs()-5000, "call-old|1001"); err != nil {
+		t.Fatalf("rewrite score: %v", err)
+	}
+
+	expired, err := e.ExpireWaiting(ctx, 10)
+	if err != nil {
+		t.Fatalf("expire waiting: %v", err)
+	}
+	if len(expired) != 1 || expired[0].CallUuid != "call-old" || expired[0].QueueNo != "600" {
+		t.Fatalf("unexpected expired list: %+v", expired)
+	}
+
+	waiting, err := rds.ZcardCtx(ctx, e.queueWaitingKey("600"))
+	if err != nil {
+		t.Fatalf("zcard: %v", err)
+	}
+	if waiting != 0 {
+		t.Fatalf("waiting queue should be empty, got %d", waiting)
+	}
+
+	counters, err := e.DailyCounters(ctx, "600")
+	if err != nil {
+		t.Fatalf("daily counters: %v", err)
+	}
+	if counters.Abandoned != 1 {
+		t.Fatalf("abandoned should be 1, got %d", counters.Abandoned)
+	}
+}
+
+// TestRoundRobinStrategy 验证 round-robin 按上次分配位置轮转。
+func TestRoundRobinStrategy(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	conf := QueueConfig{Enabled: 1, Strategy: "round-robin"}
+	if err := e.SetQueueConfig(ctx, "600", conf); err != nil {
+		t.Fatalf("set queue config: %v", err)
+	}
+	for _, agentNo := range []string{"a1", "a2"} {
+		if err := e.SetAgentState(ctx, AgentState{AgentNo: agentNo, Status: StatusIdle}); err != nil {
+			t.Fatalf("set agent %s: %v", agentNo, err)
+		}
+		if err := e.AddAgentToQueue(ctx, "600", agentNo); err != nil {
+			t.Fatalf("add agent %s: %v", agentNo, err)
+		}
+	}
+
+	if _, err := e.Enqueue(ctx, "600", "call-1", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	first, err := e.Match(ctx, "600")
+	if err != nil || !first.Matched {
+		t.Fatalf("first match: %+v err=%v", first, err)
+	}
+	resetIdle(t, e, ctx, "600", first.AgentNo)
+
+	if _, err := e.Enqueue(ctx, "600", "call-2", "1002"); err != nil {
+		t.Fatalf("enqueue2: %v", err)
+	}
+	second, err := e.Match(ctx, "600")
+	if err != nil || !second.Matched {
+		t.Fatalf("second match: %+v err=%v", second, err)
+	}
+	if second.AgentNo == first.AgentNo {
+		t.Fatalf("round-robin assigned same agent twice: %s", first.AgentNo)
+	}
+}
+
+// TestFewestCallsStrategy 验证 fewest-calls 优先选择当日分配次数最少的坐席。
+func TestFewestCallsStrategy(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	conf := QueueConfig{Enabled: 1, Strategy: "fewest-calls"}
+	if err := e.SetQueueConfig(ctx, "600", conf); err != nil {
+		t.Fatalf("set queue config: %v", err)
+	}
+	for _, agentNo := range []string{"a1", "a2"} {
+		if err := e.SetAgentState(ctx, AgentState{AgentNo: agentNo, Status: StatusIdle}); err != nil {
+			t.Fatalf("set agent %s: %v", agentNo, err)
+		}
+		if err := e.AddAgentToQueue(ctx, "600", agentNo); err != nil {
+			t.Fatalf("add agent %s: %v", agentNo, err)
+		}
+	}
+
+	if _, err := e.Enqueue(ctx, "600", "call-1", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	first, err := e.Match(ctx, "600")
+	if err != nil || !first.Matched {
+		t.Fatalf("first match: %+v err=%v", first, err)
+	}
+	resetIdle(t, e, ctx, "600", first.AgentNo)
+
+	if _, err := e.Enqueue(ctx, "600", "call-2", "1002"); err != nil {
+		t.Fatalf("enqueue2: %v", err)
+	}
+	second, err := e.Match(ctx, "600")
+	if err != nil || !second.Matched {
+		t.Fatalf("second match: %+v err=%v", second, err)
+	}
+	if second.AgentNo == first.AgentNo {
+		t.Fatalf("fewest-calls should pick the idle agent with 0 calls, got %s again", first.AgentNo)
 	}
 }

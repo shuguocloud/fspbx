@@ -74,7 +74,7 @@ func (l *QueueLogic) Create(req types.CreateQueueReq) (*types.QueueResp, error) 
 		return nil, err
 	}
 
-	l.syncRegister(row.QueueNo, row.Enabled)
+	l.syncQueue(row)
 
 	return &types.QueueResp{Queue: row}, nil
 }
@@ -94,27 +94,19 @@ func (l *QueueLogic) Update(req types.UpdateQueueReq) (*types.QueueResp, error) 
 		return nil, err
 	}
 
-	l.syncRegister(row.QueueNo, row.Enabled)
+	l.syncQueue(row)
 
 	return &types.QueueResp{Queue: row}, nil
 }
 
 func (l *QueueLogic) Delete(req types.DeleteQueueReq) (*types.DeleteResp, error) {
+	// 队列主表与关联表（绑定/技能要求/技能路由）在同一事务内删除（审计 018）
 	if err := l.svcCtx.QueueService.Delete(l.ctx, req.QueueNo); err != nil {
 		return nil, err
 	}
 	if l.svcCtx.Acd != nil {
 		if err := l.svcCtx.Acd.UnregisterQueue(l.ctx, req.QueueNo); err != nil {
 			l.Errorf("unregister queue %s from acd err=%s", req.QueueNo, err.Error())
-		}
-	}
-	// 清理队列技能要求（技能路由/技能队列）
-	if l.svcCtx.SkillRepo != nil {
-		if _, err := l.svcCtx.SkillRepo.DeleteQueueSkillsByQueue(l.ctx, req.QueueNo); err != nil {
-			l.Errorf("clean queue %s skills err=%s", req.QueueNo, err.Error())
-		}
-		if _, err := l.svcCtx.SkillRepo.DeleteQueueRoutesByQueue(l.ctx, req.QueueNo); err != nil {
-			l.Errorf("clean queue %s skill routes err=%s", req.QueueNo, err.Error())
 		}
 	}
 
@@ -211,20 +203,31 @@ func (l *QueueLogic) Unbind(req types.UnbindQueueAgentReq) (*types.DeleteResp, e
 	return &types.DeleteResp{Affected: 1}, nil
 }
 
-// syncRegister 队列启用时注册到 ACD 运行态，停用时注销。
-func (l *QueueLogic) syncRegister(queueNo string, enabled int64) {
+// syncQueue 把队列启停与静态配置同步到 ACD 运行态（审计 022）：
+// 启用 → 注册队列并写入 enabled/max_wait_sec/max_queue_size/strategy；
+// 停用 → 注销队列（清运行态），但仍写入 enabled=0 的配置，确保 Enqueue 直接拒绝。
+func (l *QueueLogic) syncQueue(row *model.PbxQueue) {
 	if l.svcCtx.Acd == nil {
 		return
 	}
 
 	var err error
-	if enabled == 1 {
-		err = l.svcCtx.Acd.RegisterQueue(l.ctx, queueNo)
+	if row.Enabled == 1 {
+		err = l.svcCtx.Acd.RegisterQueue(l.ctx, row.QueueNo)
 	} else {
-		err = l.svcCtx.Acd.UnregisterQueue(l.ctx, queueNo)
+		err = l.svcCtx.Acd.UnregisterQueue(l.ctx, row.QueueNo)
 	}
 	if err != nil {
-		l.Errorf("sync queue %s to acd err=%s", queueNo, err.Error())
+		l.Errorf("sync queue %s register state to acd err=%s", row.QueueNo, err.Error())
+	}
+
+	if err := l.svcCtx.Acd.SetQueueConfig(l.ctx, row.QueueNo, acd.QueueConfig{
+		Enabled:      row.Enabled,
+		MaxWaitSec:   row.MaxWaitSec,
+		MaxQueueSize: row.MaxQueueSize,
+		Strategy:     row.Strategy,
+	}); err != nil {
+		l.Errorf("sync queue %s config to acd err=%s", row.QueueNo, err.Error())
 	}
 }
 

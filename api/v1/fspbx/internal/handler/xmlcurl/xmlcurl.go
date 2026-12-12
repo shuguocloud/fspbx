@@ -1,7 +1,11 @@
 package xmlcurl
 
 import (
+	"crypto/subtle"
+	"errors"
+	"net"
 	"net/http"
+	"strings"
 
 	"fspbx/api/v1/fspbx/internal/svc"
 
@@ -12,8 +16,17 @@ import (
 // 支持 directory/dialplan/configuration/languages 等 section。
 // 命中返回 XML；未命中返回 404，让 FreeSWITCH 回落本地 XML（fail-open）。
 // 该接口直接返回 XML 正文，不走 xhttp 的 JSON 包装。
+//
+// 访问控制（审计 020）：配置了 XmlCurl.Token / XmlCurl.AllowedIPs 时强制校验，
+// 未配置时保持旧行为放行（启动日志会提示风险）。
 func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if err := checkAccess(ctx, r); err != nil {
+			logx.WithContext(r.Context()).Errorf("xml_curl access denied remote=%s err=%v", r.RemoteAddr, err)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
 		section := r.FormValue("section")
 		tag := r.FormValue("tag")
 		key := r.FormValue("key")
@@ -38,4 +51,47 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 			logx.WithContext(r.Context()).Errorf("xml_curl write err=%v", err)
 		}
 	}
+}
+
+// checkAccess 校验来源 IP 与共享 token；未配置的维度跳过。
+func checkAccess(ctx *svc.ServiceContext, r *http.Request) error {
+	conf := ctx.Config.XmlCurl
+
+	if len(conf.AllowedIPs) > 0 {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		ip := net.ParseIP(host)
+		allowed := false
+		for _, entry := range conf.AllowedIPs {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			if strings.Contains(entry, "/") {
+				if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(ip) {
+					allowed = true
+					break
+				}
+				continue
+			}
+			if entry == host {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return errors.New("source ip not allowed")
+		}
+	}
+
+	if token := strings.TrimSpace(conf.Token); token != "" {
+		got := r.FormValue("token")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			return errors.New("invalid token")
+		}
+	}
+
+	return nil
 }

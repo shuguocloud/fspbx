@@ -27,6 +27,9 @@ var ErrDisabled = errors.New("acd engine disabled: redis unavailable")
 // ErrQueueFull 队列等待数已达上限。
 var ErrQueueFull = errors.New("acd queue is full")
 
+// ErrQueueDisabled 队列已停用（pbx_queue.enabled=0），拒绝入队。
+var ErrQueueDisabled = errors.New("acd queue is disabled")
+
 // ErrNoCallWaiting 队列当前没有等待呼叫。
 var ErrNoCallWaiting = errors.New("acd no call waiting")
 
@@ -121,6 +124,14 @@ type QueueStat struct {
 	UpdatedAt     int64        `json:"updatedAt"`
 }
 
+// QueueConfig 队列静态配置的运行态副本（由管理面写入，撮合/入队读取）。
+type QueueConfig struct {
+	Enabled      int64  `json:"enabled"`
+	MaxWaitSec   int64  `json:"maxWaitSec"`
+	MaxQueueSize int64  `json:"maxQueueSize"`
+	Strategy     string `json:"strategy"`
+}
+
 // Overview ACD 全局概览。
 type Overview struct {
 	Queues         []QueueStat  `json:"queues"`
@@ -130,14 +141,19 @@ type Overview struct {
 	PausedAgents   int          `json:"pausedAgents"`
 	WaitingTotal   int          `json:"waitingTotal"`
 	RedisAvailable bool         `json:"redisAvailable"`
+	// TotalAgents 已登录坐席总数；Agents 为采样列表，超过上限时 Truncated=true（审计 024）
+	TotalAgents int  `json:"totalAgents"`
+	Truncated   bool `json:"truncated"`
 }
 
-// matchScript 原子撮合（技能感知 + 技能路由）：
-// 取最早等待呼叫，按「路由优先级 → 最长空闲」选坐席；无路由或路由内无可用坐席时回退到全体可用坐席。
+// matchScript 原子撮合（技能感知 + 技能路由 + 分配策略）：
+// 取最早等待呼叫，按「路由优先级 → 候选坐席」选出目标；无路由或路由内无可用坐席时回退到全体可用坐席。
+// 分配策略：longest-idle（默认）/ round-robin（轮转）/ fewest-calls（当日分配次数最少）。
 // KEYS[1]=等待队列 ZSET，KEYS[2]=可用坐席 ZSET。
 // ARGV[1]=当前毫秒时间戳，ARGV[2]=坐席状态 key 前缀，
 // ARGV[3]=技能数量 N，随后 N 对(skillKey,minLevel)，
-// 再后 1 个路由数量 M，随后 M 对(groupKey,priority)。
+// 再后 1 个路由数量 M，随后 M 对(groupKey,priority)，
+// 最后依次为 strategy、round-robin 计数器 key、当日分配计数 HASH key、计数 TTL 秒。
 const matchScript = `
 local call = redis.call('ZPOPMIN', KEYS[1])
 if #call == 0 then
@@ -167,6 +183,14 @@ end
 table.sort(routes, function(a, b) return a[2] < b[2] end)
 
 local prefix = ARGV[2]
+
+local strategy = ARGV[idx] or ''
+idx = idx + 1
+local rrKey = ARGV[idx] or ''
+idx = idx + 1
+local callsKey = ARGV[idx] or ''
+idx = idx + 1
+local callsTTL = tonumber(ARGV[idx]) or 0
 
 local function hashField(agentNo, field)
   return redis.call('HGET', prefix .. agentNo, field) or ''
@@ -207,36 +231,67 @@ local function inGroup(agentNo, groupKey)
   return false
 end
 
-local chosen = ''
+-- 先按路由优先级收集候选中，路由内无人可用时回退到全体满足技能者
+local eligible = {}
 if routeCount > 0 then
   for _, route in ipairs(routes) do
     for _, agentNo in ipairs(agents) do
       if inGroup(agentNo, route[1]) and selectable(agentNo) then
-        chosen = agentNo
-        break
+        eligible[#eligible + 1] = agentNo
       end
     end
-    if chosen ~= '' then
+    if #eligible > 0 then
       break
     end
   end
 end
-if chosen == '' then
+if #eligible == 0 then
   for _, agentNo in ipairs(agents) do
     if selectable(agentNo) then
-      chosen = agentNo
-      break
+      eligible[#eligible + 1] = agentNo
     end
   end
 end
-if chosen == '' then
+if #eligible == 0 then
   redis.call('ZADD', KEYS[1], call[2], call[1])
   return {}
 end
+
+-- 分配策略：默认取最长空闲（ZSET 顺序），round-robin 按上次分配位置轮转，fewest-calls 取当日分配次数最少
+local chosen = eligible[1]
+if strategy == 'round-robin' and rrKey ~= '' then
+  local last = redis.call('GET', rrKey) or ''
+  local start = 1
+  for i, agentNo in ipairs(eligible) do
+    if agentNo == last then
+      start = i + 1
+      break
+    end
+  end
+  chosen = eligible[(start - 1) % #eligible + 1]
+  redis.call('SET', rrKey, chosen)
+elseif strategy == 'fewest-calls' and callsKey ~= '' then
+  local best = -1
+  for _, agentNo in ipairs(eligible) do
+    local n = tonumber(redis.call('HGET', callsKey, agentNo)) or 0
+    if best < 0 or n < best then
+      best = n
+      chosen = agentNo
+    end
+  end
+end
+
 -- 原子占位：脚本返回前先把坐席置为通话中(2)，
 -- 其它队列并发的撮合脚本会因 status ~= '1' 跳过该坐席，消除双分配窗口。
 redis.call('HSET', prefix .. chosen, 'status', '2')
 redis.call('ZADD', KEYS[2], ARGV[1], chosen)
+-- 当日分配计数（fewest-calls 依据），随统计 TTL 自动过期
+if callsKey ~= '' then
+  redis.call('HINCRBY', callsKey, chosen, 1)
+  if callsTTL > 0 then
+    redis.call('EXPIRE', callsKey, callsTTL)
+  end
+end
 return {call[1], chosen, call[2]}
 `
 
@@ -331,6 +386,21 @@ func (e *Engine) queueSkillsKey(queueNo string) string {
 // queueRoutesKey 队列技能路由 HASH（field=groupKey，value=priority）。
 func (e *Engine) queueRoutesKey(queueNo string) string {
 	return e.cfg.Prefix + ":queue:" + queueNo + ":routes"
+}
+
+// queueConfigKey 队列静态配置 HASH（enabled/max_wait_sec/max_queue_size/strategy）。
+func (e *Engine) queueConfigKey(queueNo string) string {
+	return e.cfg.Prefix + ":queue:" + queueNo + ":config"
+}
+
+// queueRRKey round-robin 游标（记录上次分配的坐席，下次从其后一位开始）。
+func (e *Engine) queueRRKey(queueNo string) string {
+	return e.cfg.Prefix + ":queue:" + queueNo + ":rr"
+}
+
+// callsKey 当日坐席分配计数 HASH（field=agentNo，value=分配次数），fewest-calls 使用。
+func (e *Engine) callsKey() string {
+	return e.cfg.Prefix + ":calls:" + time.Now().Format("20060102")
 }
 
 // agentKeyPrefix 坐席状态 key 前缀（技能感知撮合脚本内拼接 agentNo 用）。
@@ -460,7 +530,7 @@ func (e *Engine) RegisterQueue(ctx context.Context, queueNo string) error {
 	return err
 }
 
-// UnregisterQueue 从运行态移除队列，并清理等待与坐席集合。
+// UnregisterQueue 从运行态移除队列，并清理等待、坐席、技能与配置键。
 func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
 	if err := e.available(); err != nil {
 		return err
@@ -469,11 +539,66 @@ func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
 	if _, err := e.rds.ZremCtx(ctx, e.queuesKey(), queueNo); err != nil {
 		return err
 	}
-	if _, err := e.rds.DelCtx(ctx, e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo), e.queueSkillsKey(queueNo), e.queueRoutesKey(queueNo)); err != nil {
+	if _, err := e.rds.DelCtx(ctx,
+		e.queueWaitingKey(queueNo),
+		e.queueAgentsKey(queueNo),
+		e.queueSkillsKey(queueNo),
+		e.queueRoutesKey(queueNo),
+		e.queueConfigKey(queueNo),
+		e.queueRRKey(queueNo),
+	); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// SetQueueConfig 把队列静态配置写入运行态（审计 022）。
+func (e *Engine) SetQueueConfig(ctx context.Context, queueNo string, conf QueueConfig) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	key := e.queueConfigKey(queueNo)
+	// 先删后写，避免更新时残留旧字段
+	if _, err := e.rds.DelCtx(ctx, key); err != nil {
+		return err
+	}
+	fields := map[string]string{
+		"enabled":        strconv.FormatInt(conf.Enabled, 10),
+		"max_wait_sec":   strconv.FormatInt(conf.MaxWaitSec, 10),
+		"max_queue_size": strconv.FormatInt(conf.MaxQueueSize, 10),
+		"strategy":       conf.Strategy,
+	}
+	for k, v := range fields {
+		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// GetQueueConfig 读取队列运行态配置；未写入过返回 nil, nil（按默认策略处理）。
+func (e *Engine) GetQueueConfig(ctx context.Context, queueNo string) (*QueueConfig, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	fields, err := e.rds.HgetallCtx(ctx, e.queueConfigKey(queueNo))
+	if err != nil {
+		return nil, err
+	}
+	if len(fields) == 0 {
+		return nil, nil
+	}
+
+	conf := &QueueConfig{Strategy: fields["strategy"]}
+	conf.Enabled, _ = strconv.ParseInt(fields["enabled"], 10, 64)
+	conf.MaxWaitSec, _ = strconv.ParseInt(fields["max_wait_sec"], 10, 64)
+	conf.MaxQueueSize, _ = strconv.ParseInt(fields["max_queue_size"], 10, 64)
+
+	return conf, nil
 }
 
 // ListQueues 返回已注册的队列号。
@@ -637,7 +762,7 @@ func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
 		return nil, err
 	}
 
-	members, err := e.rds.ZrangeCtx(ctx, e.agentsIndexKey(), 0, 499)
+	members, err := e.rds.ZrangeCtx(ctx, e.agentsIndexKey(), 0, -1)
 	if err != nil {
 		return nil, err
 	}
@@ -664,17 +789,29 @@ func (e *Engine) Enqueue(ctx context.Context, queueNo, callUuid, caller string) 
 	if callUuid == "" {
 		return 0, errors.New("callUuid is empty")
 	}
+	// 队列静态配置：停用队列拒绝入队，容量上限优先取队列级配置（审计 022）
+	conf, err := e.GetQueueConfig(ctx, queueNo)
+	if err != nil {
+		return 0, err
+	}
+	if conf != nil && conf.Enabled == 0 {
+		return 0, ErrQueueDisabled
+	}
 	if err := e.RegisterQueue(ctx, queueNo); err != nil {
 		return 0, err
 	}
 
 	key := e.queueWaitingKey(queueNo)
-	if e.cfg.MaxQueueSize > 0 {
+	maxSize := e.cfg.MaxQueueSize
+	if conf != nil && conf.MaxQueueSize > 0 {
+		maxSize = conf.MaxQueueSize
+	}
+	if maxSize > 0 {
 		waiting, err := e.rds.ZcardCtx(ctx, key)
 		if err != nil {
 			return 0, err
 		}
-		if int64(waiting) >= e.cfg.MaxQueueSize {
+		if int64(waiting) >= maxSize {
 			return 0, ErrQueueFull
 		}
 	}
@@ -991,6 +1128,71 @@ func (e *Engine) WaitingCalls(ctx context.Context, queueNo string, limit int64) 
 	return out, nil
 }
 
+// ExpiredCall 一条等待超时被溢出的呼叫。
+type ExpiredCall struct {
+	QueueNo  string `json:"queueNo"`
+	CallUuid string `json:"callUuid"`
+	Caller   string `json:"caller"`
+	WaitedMs int64  `json:"waitedMs"`
+}
+
+// ExpireWaiting 扫描各队列等待列表，把超过 max_wait_sec 的呼叫移出等待队列、
+// 清理呼叫跟踪并计入「放弃」，由 Dispatcher 定时调用（审计 022）。
+func (e *Engine) ExpireWaiting(ctx context.Context, limit int64) ([]ExpiredCall, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+
+	queues, err := e.ListQueues(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	now := nowMs()
+	out := make([]ExpiredCall, 0)
+	for _, queueNo := range queues {
+		conf, err := e.GetQueueConfig(ctx, queueNo)
+		if err != nil {
+			return nil, err
+		}
+		if conf == nil || conf.MaxWaitSec <= 0 {
+			continue
+		}
+
+		cutoff := now - conf.MaxWaitSec*1000
+		pairs, err := e.rds.ZrangeWithScoresCtx(ctx, e.queueWaitingKey(queueNo), 0, limit-1)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range pairs {
+			if p.Score > cutoff {
+				break
+			}
+			if _, err := e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), p.Key); err != nil {
+				return nil, err
+			}
+			callUuid, caller := p.Key, ""
+			if idx := strings.Index(p.Key, "|"); idx > 0 {
+				callUuid, caller = p.Key[:idx], p.Key[idx+1:]
+			}
+			// 清理跟踪记录（若已撮合则不在等待队列，这里只处理排队中的呼叫）
+			_, _, _ = e.ReleaseCall(ctx, callUuid)
+			_ = e.incrDaily(ctx, queueNo, statFieldAbandoned, 1)
+			out = append(out, ExpiredCall{
+				QueueNo:  queueNo,
+				CallUuid: callUuid,
+				Caller:   caller,
+				WaitedMs: now - p.Score,
+			})
+		}
+	}
+
+	return out, nil
+}
+
 // Match 执行一次原子撮合。无等待呼叫或无可分配坐席时 Matched=false。
 func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error) {
 	if err := e.available(); err != nil {
@@ -1006,7 +1208,15 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 	if err != nil {
 		return nil, err
 	}
-	args := make([]interface{}, 0, 3+len(skills)*2+1+len(routes)*2)
+	// 队列分配策略：longest-idle（默认）/ round-robin / fewest-calls（审计 022）
+	strategy := "longest-idle"
+	if conf, err := e.GetQueueConfig(ctx, queueNo); err != nil {
+		return nil, err
+	} else if conf != nil && conf.Strategy != "" {
+		strategy = conf.Strategy
+	}
+
+	args := make([]interface{}, 0, 3+len(skills)*2+1+len(routes)*2+4)
 	args = append(args, nowMs(), e.agentKeyPrefix(), len(skills))
 	for _, skill := range skills {
 		args = append(args, skill.SkillKey, skill.MinLevel)
@@ -1015,6 +1225,7 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 	for _, route := range routes {
 		args = append(args, route.GroupKey, route.Priority)
 	}
+	args = append(args, strategy, e.queueRRKey(queueNo), e.callsKey(), e.cfg.StatsTTLSeconds)
 
 	raw, err := e.rds.EvalCtx(ctx, matchScript,
 		[]string{e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)}, args...)
@@ -1094,7 +1305,7 @@ func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, err
 	}
 	stat.Agents = agents
 
-	members, err := e.rds.ZrangeCtx(ctx, e.queueAgentsKey(queueNo), 0, 199)
+	members, err := e.rds.ZrangeCtx(ctx, e.queueAgentsKey(queueNo), 0, -1)
 	if err == nil {
 		for _, agentNo := range members {
 			st, err := e.GetAgentState(ctx, agentNo)
@@ -1155,10 +1366,18 @@ func (e *Engine) Overview(ctx context.Context) (*Overview, error) {
 		ov.WaitingTotal += stat.Waiting
 	}
 
-	agentNos, err := e.rds.ZrangeCtx(ctx, e.agentsIndexKey(), 0, 499)
+	// 坐席采样：Agents 列表最多返回 500 条，同时给出总数与截断标记（审计 024）
+	totalAgents, err := e.rds.ZcardCtx(ctx, e.agentsIndexKey())
 	if err != nil {
 		return ov, err
 	}
+	ov.TotalAgents = totalAgents
+	const overviewAgentLimit = 500
+	agentNos, err := e.rds.ZrangeCtx(ctx, e.agentsIndexKey(), 0, overviewAgentLimit-1)
+	if err != nil {
+		return ov, err
+	}
+	ov.Truncated = totalAgents > len(agentNos)
 	for _, agentNo := range agentNos {
 		st, err := e.GetAgentState(ctx, agentNo)
 		if err != nil || st == nil {

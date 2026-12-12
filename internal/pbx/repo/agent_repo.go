@@ -109,12 +109,32 @@ func (r *AgentRepo) Update(ctx context.Context, a *model.PbxAgent) (int64, error
 	return res.RowsAffected()
 }
 
-// Delete 按坐席工号删除。
+// Delete 按坐席工号删除，并在同一事务内清理技能、技能组归属与队列绑定（审计 018）。
 func (r *AgentRepo) Delete(ctx context.Context, agentNo string) (int64, error) {
-	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_agent WHERE agent_no = ?", agentNo)
+	var affected int64
+	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		for _, sql := range []string{
+			"DELETE FROM pbx_agent_skill WHERE agent_no = ?",
+			"DELETE FROM pbx_agent_skill_group WHERE agent_no = ?",
+			"DELETE FROM pbx_queue_agent WHERE agent_no = ?",
+		} {
+			if _, err := session.ExecCtx(ctx, sql, agentNo); err != nil {
+				return err
+			}
+		}
+
+		res, err := session.ExecCtx(ctx, "DELETE FROM pbx_agent WHERE agent_no = ?", agentNo)
+		if err != nil {
+			return err
+		}
+
+		affected, err = res.RowsAffected()
+
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	return res.RowsAffected()
+	return affected, nil
 }

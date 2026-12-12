@@ -59,6 +59,16 @@ type Config struct {
 		ReconnectSeconds int64  `json:",default=5"`
 	}
 
+	// XmlCurl FreeSWITCH xml_curl 接入访问控制。
+	// 两者都留空时保持旧行为（不校验），启动日志会提示风险；
+	// directory 响应含分机明文密码，生产环境至少配置一项（审计 020）。
+	XmlCurl struct {
+		// Token 共享密钥，非空时请求必须携带同名 query 参数 token
+		Token string `json:",optional"`
+		// AllowedIPs 来源 IP 白名单，支持单 IP 与 CIDR（如 127.0.0.1、10.0.0.0/8）
+		AllowedIPs []string `json:",optional"`
+	}
+
 	Locate           string `json:",default=en,options=en|zh-CN"`
 	CorsAllowOrigins []string
 }

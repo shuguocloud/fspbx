@@ -118,18 +118,35 @@ func (r *QueueRepo) Update(ctx context.Context, q *model.PbxQueue) (int64, error
 	return res.RowsAffected()
 }
 
-// Delete 按队列号删除，同时清理绑定关系。
+// Delete 按队列号删除，并在同一事务内清理绑定、技能要求与技能路由，
+// 避免中途失败留下「队列已删、关联行还在」的半清理状态（审计 018）。
 func (r *QueueRepo) Delete(ctx context.Context, queueNo string) (int64, error) {
-	if _, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_queue_agent WHERE queue_no = ?", queueNo); err != nil {
-		return 0, err
-	}
+	var affected int64
+	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		for _, sql := range []string{
+			"DELETE FROM pbx_queue_agent WHERE queue_no = ?",
+			"DELETE FROM pbx_queue_skill WHERE queue_no = ?",
+			"DELETE FROM pbx_queue_skill_route WHERE queue_no = ?",
+		} {
+			if _, err := session.ExecCtx(ctx, sql, queueNo); err != nil {
+				return err
+			}
+		}
 
-	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_queue WHERE queue_no = ?", queueNo)
+		res, err := session.ExecCtx(ctx, "DELETE FROM pbx_queue WHERE queue_no = ?", queueNo)
+		if err != nil {
+			return err
+		}
+
+		affected, err = res.RowsAffected()
+
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	return res.RowsAffected()
+	return affected, nil
 }
 
 // ListAgents 查询队列下的坐席绑定（LEFT JOIN 带上坐席名称与分机）。

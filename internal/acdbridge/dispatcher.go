@@ -85,6 +85,7 @@ func (d *Dispatcher) loop() {
 			return
 		case <-ticker.C:
 			d.sweepWrapUp(context.Background())
+			d.sweepWaiting(context.Background())
 		case ev, ok := <-d.events:
 			if !ok {
 				return
@@ -116,6 +117,31 @@ func (d *Dispatcher) sweepWrapUp(ctx context.Context) {
 			d.hub.NotifyAgentState(st)
 		}
 		logx.Infof("acd wrapup timeout agent=%s", st.AgentNo)
+	}
+}
+
+// sweepWaiting 把超过队列 max_wait_sec 的等待呼叫溢出（审计 022），
+// 移出等待队列并计入放弃，同时广播 call_timeout 与最新队列统计。
+func (d *Dispatcher) sweepWaiting(ctx context.Context) {
+	expired, err := d.engine.ExpireWaiting(ctx, 200)
+	if err != nil {
+		if err != acd.ErrDisabled {
+			logx.Errorf("acd waiting sweep failed: %v", err)
+		}
+		return
+	}
+
+	for _, item := range expired {
+		logx.Infof("acd waiting timeout queue=%s call=%s waited=%dms", item.QueueNo, item.CallUuid, item.WaitedMs)
+		d.broadcast(map[string]interface{}{
+			"type":     "call_timeout",
+			"queueNo":  item.QueueNo,
+			"callUuid": item.CallUuid,
+			"caller":   item.Caller,
+			"waitedMs": item.WaitedMs,
+			"ts":       time.Now().UnixMilli(),
+		})
+		d.notifyStat(ctx, item.QueueNo)
 	}
 }
 

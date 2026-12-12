@@ -129,24 +129,34 @@ func (r *SkillRepo) Update(ctx context.Context, s *model.PbxSkill) (int64, error
 	return res.RowsAffected()
 }
 
-// Delete 删除技能，同时清理坐席与队列上的引用。
+// Delete 删除技能，并在同一事务内清理坐席、队列与技能组中的引用（审计 018）。
 func (r *SkillRepo) Delete(ctx context.Context, skillKey string) (int64, error) {
-	if _, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_agent_skill WHERE skill_key = ?", skillKey); err != nil {
-		return 0, err
-	}
-	if _, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_queue_skill WHERE skill_key = ?", skillKey); err != nil {
-		return 0, err
-	}
-	if _, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_skill_group_item WHERE skill_key = ?", skillKey); err != nil {
-		return 0, err
-	}
+	var affected int64
+	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		for _, sql := range []string{
+			"DELETE FROM pbx_agent_skill WHERE skill_key = ?",
+			"DELETE FROM pbx_queue_skill WHERE skill_key = ?",
+			"DELETE FROM pbx_skill_group_item WHERE skill_key = ?",
+		} {
+			if _, err := session.ExecCtx(ctx, sql, skillKey); err != nil {
+				return err
+			}
+		}
 
-	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_skill WHERE skill_key = ?", skillKey)
+		res, err := session.ExecCtx(ctx, "DELETE FROM pbx_skill WHERE skill_key = ?", skillKey)
+		if err != nil {
+			return err
+		}
+
+		affected, err = res.RowsAffected()
+
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	return res.RowsAffected()
+	return affected, nil
 }
 
 // ---------- 坐席技能 ----------
@@ -457,24 +467,34 @@ func (r *SkillRepo) UpdateGroup(ctx context.Context, g *model.PbxSkillGroup) (in
 	return res.RowsAffected()
 }
 
-// DeleteGroup 删除技能组并级联清理组成员、坐席归属、队列路由。
+// DeleteGroup 删除技能组，并在同一事务内清理组成员、坐席归属与队列路由（审计 018）。
 func (r *SkillRepo) DeleteGroup(ctx context.Context, groupKey string) (int64, error) {
-	for _, sql := range []string{
-		"DELETE FROM pbx_skill_group_item WHERE group_key = ?",
-		"DELETE FROM pbx_agent_skill_group WHERE group_key = ?",
-		"DELETE FROM pbx_queue_skill_route WHERE group_key = ?",
-	} {
-		if _, err := r.conn.ExecCtx(ctx, sql, groupKey); err != nil {
-			return 0, err
+	var affected int64
+	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		for _, sql := range []string{
+			"DELETE FROM pbx_skill_group_item WHERE group_key = ?",
+			"DELETE FROM pbx_agent_skill_group WHERE group_key = ?",
+			"DELETE FROM pbx_queue_skill_route WHERE group_key = ?",
+		} {
+			if _, err := session.ExecCtx(ctx, sql, groupKey); err != nil {
+				return err
+			}
 		}
-	}
 
-	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_skill_group WHERE group_key = ?", groupKey)
+		res, err := session.ExecCtx(ctx, "DELETE FROM pbx_skill_group WHERE group_key = ?", groupKey)
+		if err != nil {
+			return err
+		}
+
+		affected, err = res.RowsAffected()
+
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	return res.RowsAffected()
+	return affected, nil
 }
 
 // ListGroupItems 查询技能组成员技能。
