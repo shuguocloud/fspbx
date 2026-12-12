@@ -45,6 +45,8 @@ ACD 的坐席状态、队列等待、可用坐席集合全部落 Redis（`intern
 | `acd:queue:{queueNo}:rr` | STRING | round-robin 游标（记录上次分配的坐席） |
 | `acd:calls:{yyyymmdd}` | HASH | 当日坐席分配次数，fewest-calls 策略依据，按 StatsTTL 过期 |
 | `acd:stats:orphan_park:{yyyymmdd}` | STRING | 当日缺少 pbx_queue_no 的 park 次数（审计 011） |
+| `acd:stats:stale_released:{yyyymmdd}` | STRING | 当日对账兜底释放的坐席数（R2） |
+| `acd:leader` | STRING | 定时任务 leader 租约（value=hostname:pid，PX 续期，R1） |
 | `acd:queue:{queueNo}:stats:{yyyymmdd}` | HASH | 当日统计（offered/answered/abandoned/wait_ms_sum/sla_hits），TTL 默认 3 天 |
 | `acd:call:{callUuid}` | HASH | 呼叫跟踪（callUuid/queueNo/agentNo/caller/enqueueAt），TTL 由 `Acd.CallTTLSeconds` 控制 |
 | `acd:wrapup` | ZSET | 话后处理超时索引，score=到期毫秒，member=agentNo |

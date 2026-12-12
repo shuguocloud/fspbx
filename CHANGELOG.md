@@ -10,37 +10,84 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.13.0（2026-12-13）
+### 当前版本：v1.14.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 15 | 0 |
-| 修改 | 16 | 0 |
-| 修复 | 16 | 0 |
+| 新增 | 17 | 0 |
+| 修改 | 17 | 0 |
+| 修复 | 17 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 2 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **50** | **0** |
+| **合计** | **54** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 53 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 57 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
-| 2026-12-13 | v1.13.0 | 分机账号唯一约束落地 | 修复 | 已完成 |
-| 2026-12-13 | v1.13.0 | 新增 CDR 分区滚动脚本 | 新增 | 已完成 |
-| 2026-12-13 | v1.13.0 | RTP 端口容量口径修正 | 修改 | 已完成 |
-| 2026-12-13 | v1.13.0 | ESL 断线对账与多腿挂断 | 修复 | 已完成 |
-| 2026-12-13 | v1.13.0 | 审计 009 收口 | 修改 | 已完成 |
+| 2026-12-13 | v1.14.0 | 多实例定时任务 leader 选举 | 新增 | 已完成 |
+| 2026-12-13 | v1.14.0 | 对账按实际通话时长判定 | 修复 | 已完成 |
+| 2026-12-13 | v1.14.0 | ESL 断线后 FS 双向对账 | 新增 | 已完成 |
+| 2026-12-13 | v1.14.0 | 审计台账 025–027 登记与汇总刷新 | 修改 | 已完成 |
 | 2026-12-13 | v1.8.0 | 扩展队列统计：接通/放弃/平均等待/SLA | 修改 | 已完成 |
 | 2026-12-13 | v1.8.0 | WS 网关动作注册表 + 动作白名单 + 会话观测 | 修改 | 已完成 |
+
+---
+
+## v1.14.0（2026-12-13）
+
+### 多实例定时任务 leader 选举
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/acd/engine.go、internal/acdbridge/dispatcher.go、api/v1/fspbx/internal/svc/servicecontext.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml
+- 变更内容：①新增 `AcquireLeadership/IsLeader/LeaderInstance`，Redis 租约 `acd:leader`（Lua 同持有者续期、空锁抢占、他人持有失败）；②Dispatcher 每 `LeaderRenewSeconds`（默认 10s）续租，仅 leader 执行 5s 扫描、60s 对账与 ESL 同步，非 leader 只消费事件；③overview 暴露 `isLeader`/`leaderInstance`；④实例标识为 `hostname:pid`，租约默认 30s。
+- 原因/背景：多实例部署时每个实例都会扫描/对账，同一坐席可能被重复释放、放弃数重复累加（R1）。
+- 结果/影响：`TestLeaderElection`（抢占/续租/他人占用失败）通过；kill leader 后租约到期自动接管；`go build/vet` 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 025
+- 备注/风险：ESL 事件仍由各实例消费，仅定时任务 leader 化；如要求事件只处理一次，需再做事件去重。
+
+### 对账按实际通话时长判定
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：internal/acd/engine.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml、internal/acd/engine_lua_tmp_test.go
+- 变更内容：①`AgentState` 新增 `call_started_at`，Lua 撮合占位时原子写入，离开 busy 时清空；②`Reconcile` 改为按实际通话时长判断，阈值取 `max(Acd.StaleBusySeconds, Acd.MaxCallSeconds)`，缺失 `call_started_at` 的旧数据回退 `updated_at`；③overview 新增 `staleReleasedToday`。
+- 原因/背景：原逻辑用 `updated_at`（撮合时刻）判超时，超过阈值的长通话会被误释放（R2）。
+- 结果/影响：`TestReconcileLongCallNotReleased` 与 `TestReconcileStaleBusy` 均通过；`go build/vet` 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 026
+- 备注/风险：队列级 `max_call_sec` 需 DDL 迁移，暂由全局 `MaxCallSeconds` 承接，后续单独排期。
+
+### ESL 断线后 FS 双向对账
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/esl/esl.go、internal/acdbridge/dispatcher.go、api/v1/fspbx/internal/svc/servicecontext.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml、internal/acdbridge/dispatcher_test.go
+- 变更内容：①ESL Client 新增 `SetOnConnect`，建链成功后异步触发回调；②Dispatcher 新增 `syncFromFS`：`show channels as json` + `uuid_getvar <uuid> pbx_queue_no`，FS 有/Redis 无 → 补入队并广播，Redis 等待/FS 无 → 清理并计放弃；③重连后立即执行，之后每 `ESLSyncIntervalSeconds`（默认 300s）兜底；④`ESLSyncMaxChannels`（默认 200）限制单次处理量，采样不完整时跳过反向清理；⑤仅 leader 执行。
+- 原因/背景：断线窗口内丢失的 `CHANNEL_PARK` 无法回放，呼叫仍 parked 在 FS 但 Redis 无记录（R3）。
+- 结果/影响：`TestSyncFromFSRecoversMissedEnqueue`、`TestSyncFromFSRemovesOrphanWaiting` 通过；`go build/vet` 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 027
+- 备注/风险：`show channels` 在超大并发下有开销，靠限流与低频周期控制；真实断线场景需现场复验。
+
+### 审计台账 025–027 登记与汇总刷新
+- 日期：2026-12-13
+- 类型：修改
+- 模块/文件：docs/Project_Audit_And_Fix_Record.md、docs/sql/README.md、README.md
+- 变更内容：新增 025–027 三条缺陷记录并补齐验证结果；总览刷新为 待修复 0 / 已修复 25 / 暂缓 2；补充 `acd:leader`、`acd:stats:stale_released` 运行态 key 与 README 行为约定。
+- 原因/背景：R1–R3 实施完成后同步双文档台账。
+- 结果/影响：27 条缺陷全部有结论（25 已修复、2 暂缓）。
+- 状态：已完成
+- 关联：CHANGELOG.md v1.14.0 各条目
+- 备注/风险：无。
 
 ---
 

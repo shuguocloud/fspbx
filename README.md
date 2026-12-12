@@ -332,7 +332,7 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 | HEP / SIP 抓包 | 未实现 | — | 可接 Homer，非控制面核心 |
 | 国产化 / 达梦适配 | 部分 | `pkg/dao` 支持 `dm` 驱动入口 | 达梦 SQL 兼容性未验证 |
 
-行为约定（v1.13.0）：
+行为约定（v1.14.0）：
 
 - **撮合原子性**：Lua 脚本只选择 `status=1`（空闲）的坐席，选中后先写 `status=2` 占位再返回，避免多队列并发把同一坐席分配给两通呼叫；Go 侧随后把坐席移出所有队列可用集合。
 - **健康检查**：`GET /api/v1/ping` 始终返回 200；`pong=degraded` 表示网关可用但 common.rpc 不可用（如 etcd 未启动、RPC 未配置 token），不再让前端误判「后端不可达」。
@@ -341,6 +341,9 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 - **级联删除**：删除分机技能、技能组、队列、坐席时，主表与关联表在同一事务内删除，失败整体回滚。
 - **xml_curl 鉴权**：配置 `XmlCurl.Token` / `AllowedIPs` 后，来源不符或无 token 的请求返回 403。
 - **ESL 断线对账**：Dispatcher 每 60 秒对账一次，释放超过 `Acd.StaleBusySeconds`（默认 7200）仍 busy 的坐席、清理跟踪过期的等待呼叫；挂断按 `unique-id → variable_bridge_uuid → variable_signal_bond` 反查，覆盖桥接/多腿；缺少 `pbx_queue_no` 的 park 计入 `orphanParkToday`。
+- **多实例 leader**：定时扫描/对账由 Redis 租约 `acd:leader` 选主，只有 leader 执行；`/acd/overview` 返回 `isLeader`、`leaderInstance`，非 leader 只消费 ESL 事件。
+- **通话计时**：撮合命中时原子写入 `call_started_at`，对账按实际通话时长判断，阈值取 `max(StaleBusySeconds, MaxCallSeconds)`，避免超长通话被误释放。
+- **ESL 双向对账**：重连成功及每 `Acd.ESLSyncIntervalSeconds`（默认 300）执行一次：以 `show channels` + `uuid_getvar pbx_queue_no` 为准，补偿断线期间丢失的入队事件，并清理 FS 已不存在的等待呼叫；`ESLSyncMaxChannels` 限制单次处理量，采样不完整时跳过反向清理。
 
 ## 前端联调（fspbx-app）
 

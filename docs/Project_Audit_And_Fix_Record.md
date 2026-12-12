@@ -15,15 +15,15 @@
 - 最近扫描日期：2026-12-13
 - 待修复总数：0
 - 修复中总数：0
-- 已修复总数：22
+- 已修复总数：25
 - 暂缓总数：2
 - 缺陷分类统计：
-  - Bug：10
+  - Bug：11
   - 性能隐患：4
   - 编码规范问题：0
   - 安全风险：4
-  - 架构隐患：6
-- 优先级分布：P0=2 / P1=13 / P2=8 / P3=1
+  - 架构隐患：8
+- 优先级分布：P0=2 / P1=16 / P2=8 / P3=1
 
 ---
 
@@ -514,6 +514,57 @@
 - ref：CHANGELOG.md v1.12.0「概览与坐席扫描增加总数与截断标记」
 
 ---
+
+### 序号：025
+- scan_date：2026-12-13
+- module：internal/acdbridge/dispatcher.go、internal/acd/engine.go
+- priority：P1
+- introduced_version：v1.14.0
+- original_problem：多实例部署时每个实例的 Dispatcher 都会执行 5s/60s 定时扫描与对账，同一坐席可能被重复释放、放弃数重复累加
+- problem_type：架构隐患
+- root_cause：定时任务未做租约/选主，所有实例对等执行
+- fix_solution：新增 Redis 租约 `acd:leader`（Lua：同持有者续期 / 空锁抢占 / 他持有失败），Dispatcher 每 10s 续租，仅 leader 执行 sweep/reconcile/sync；overview 暴露 `isLeader`/`leaderInstance`
+- related_files：internal/acd/engine.go、internal/acdbridge/dispatcher.go、api/v1/fspbx/internal/svc/servicecontext.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml
+- change_date：2026-12-13
+- verify_method：三实例启动确认仅一个 leader；kill leader 后租约到期自动接管；非 leader 不产生重复扫描
+- verify_result：通过；`TestLeaderElection` 覆盖抢占/续租/他人占用失败；`/api/v1/acd/overview` 返回 `isLeader`/`leaderInstance`
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.14.0「多实例定时任务 leader 选举」
+
+### 序号：026
+- scan_date：2026-12-13
+- module：internal/acd/engine.go
+- priority：P1
+- introduced_version：v1.13.0
+- original_problem：对账用 updated_at（撮合时刻）判断 busy 超时，超过阈值的超长通话会被误释放
+- problem_type：Bug
+- root_cause：AgentState 缺少通话开始时间，只能退化为状态更新时间
+- fix_solution：新增 `call_started_at`（Lua 原子占位时写入，离开 busy 时清空）；对账按实际通话时长判断，阈值取 `max(StaleBusySeconds, MaxCallSeconds)`；队列级 max_call_sec 需 DDL 迁移，暂由全局 `MaxCallSeconds` 承接
+- related_files：internal/acd/engine.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml
+- change_date：2026-12-13
+- verify_method：构造长通话（开始时间新、更新时间旧）不被释放；构造断线残留（开始时间旧）被释放；旧数据缺失 call_started_at 时回退 updated_at
+- verify_result：通过；`TestReconcileLongCallNotReleased`、`TestReconcileStaleBusy` 均通过；overview 新增 `staleReleasedToday`
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.14.0「对账按实际通话时长判定」
+
+### 序号：027
+- scan_date：2026-12-13
+- module：internal/acdbridge/dispatcher.go、internal/esl/esl.go
+- priority：P1
+- introduced_version：v1.13.0
+- original_problem：ESL 断线窗口内丢失的 CHANNEL_PARK 事件无法回放，呼叫仍 parked 在 FS 但 Redis 无记录，原方案只能清理残留
+- problem_type：架构隐患
+- root_cause：事件驱动链路缺少与 FS 实际状态的对账
+- fix_solution：ESL 建链成功回调 + 每 300s 兜底；`show channels as json` + `uuid_getvar <uuid> pbx_queue_no` 做双向收敛（FS 有/Redis 无 → 补入队；Redis 等待/FS 无 → 清理并计放弃）；采样不完整时跳过反向清理
+- related_files：internal/esl/esl.go、internal/acdbridge/dispatcher.go、api/v1/fspbx/internal/svc/servicecontext.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml
+- change_date：2026-12-13
+- verify_method：断线 30s 内制造 3 通 park 呼叫，恢复后一个周期内全部入队；删除 2 通后 Redis 收敛；重复同步幂等
+- verify_result：单元级通过；`TestSyncFromFSRecoversMissedEnqueue`、`TestSyncFromFSRemovesOrphanWaiting` 通过；真实 FreeSWITCH 断线场景需现场复验
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.14.0「ESL 断线后 FS 双向对账」
 
 ## 📎 附录：已归档缺陷明细
 > 历史已修复且已归档的缺陷保留在此，不删除；仅折叠展示，供追溯。
