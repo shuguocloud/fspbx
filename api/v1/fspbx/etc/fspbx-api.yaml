@@ -66,6 +66,9 @@ Acd:
 # 坐席工具条 WebSocket 网关：动作白名单（留空表示允许全部内置动作）
 WS:
   Actions: []
+  # 单连接动作限流（令牌桶）：ActionRate=每秒补充令牌数，ActionBurst=瞬时突发上限；<=0 表示不限流
+  ActionRate: 20
+  ActionBurst: 40
 
 # FreeSWITCH Event Socket（注册态查询与运维命令）
 ESL:

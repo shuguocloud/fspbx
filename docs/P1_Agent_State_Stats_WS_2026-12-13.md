@@ -132,7 +132,60 @@ npm run build (fspbx-app)                             → 退出码 0
 
 ## 七、已知限制与后续
 
-1. `round-robin` / `fewest-calls` 策略仍复用最长空闲算法（审计 009 待修复）；
-2. 排队等待超时（`pbx_queue.max_wait_sec`）尚未接入自动溢出/放弃，需 dispatcher 增加等待超时扫描；
-3. WS 未做超频保护（单位时间动作数限流），当前仅依赖 90s 读超时与 64 帧发送缓冲；
-4. 话后处理超时扫描依赖 `Dispatcher`（ESL 启用时）才会运行，纯 REST 环境需手工恢复或后续改为独立定时任务。
+1. ~~`round-robin` / `fewest-calls` 策略仍复用最长空闲算法~~ → 已在审计 022 修复（`matchScript` 按 strategy 分支，配套 `TestRoundRobinStrategy` / `TestFewestCallsStrategy`）；
+2. ~~排队等待超时（`pbx_queue.max_wait_sec`）尚未接入自动溢出/放弃~~ → 已在审计 022 修复（`Engine.ExpireWaiting` + Dispatcher 每 5s 扫描，配套 `TestExpireWaiting`）；
+3. ~~WS 未做超频保护~~ → 已在 v1.11.0 修复（单连接令牌桶限流，见第八节）；
+4. ~~话后处理超时扫描依赖 ESL 启用~~ → Dispatcher 在 ACD 引擎可用时始终创建，ESL 未启用只跑定时维护任务（审计 013）；
+5. 多个 REST 接口的写操作仍未做角色级鉴权（前端按角色隐藏菜单，后端仍只校验 JWT，需网关层统一 RBAC）；
+6. WS 限流为单机内存态，多实例部署时每个实例独立计数（会话本就粘在单实例，符合预期）。
+
+---
+
+## 八、v1.11.0 增量：WS 单连接动作限流（2026-12-13）
+
+### 背景与问题
+
+P1 交付后 WS 网关只有 90s 读超时与 64 帧发送缓冲，没有动作频率保护：
+
+- 坐席端脚本异常循环（如 `setInterval` 误发 `stat`）会持续打 Redis，`/acd/overview`、`Stats` 被拖慢；
+- 恶意客户端可在一条连接上高频发送 `login/logout`，放大 `ListQueues`、技能加载与审计日志；
+- 监控端误刷、页面重复挂载也会造成短时毛刺。
+
+### 设计
+
+采用**单连接令牌桶**（`internal/ws/ratelimit.go`）：
+
+| 参数 | 含义 | 默认 |
+|---|---|---|
+| `WS.ActionRate` | 每秒补充令牌数（持续速率） | 20 |
+| `WS.ActionBurst` | 桶容量（允许的瞬时突发） | 40 |
+
+- 每条连接在 `Serve` 时独立创建桶，初始满桶，避免连接建立后首个动作被误限；
+- 超过额度时返回 `{"type":"error","msg":"操作过于频繁，请稍后再试"}`，**不关闭连接**（关闭会让坐席端误判掉线并触发重连风暴）；
+- `ping` 心跳不受限，防止长连接因限流被误判超时；
+- `SessionInfo` 新增 `throttled` 字段，`GET /api/v1/acd/ws/sessions` 可直接观测被限流次数；
+- `ActionRate` 或 `ActionBurst` 配为 `<=0` 即关闭限流（兼容旧配置）。
+
+### 代码改动
+
+| 文件 | 内容 |
+|---|---|
+| `internal/ws/ratelimit.go` | 新增令牌桶实现（nil 接收者安全） |
+| `internal/ws/hub.go` | `Hub.SetRateLimit`、`Client.limiter/throttled`、`Serve` 内限流判定、`SessionInfo.Throttled` |
+| `internal/ws/ratelimit_test.go` | 突发上限、按速率补充、桶容量封顶、关闭限流 |
+| `api/v1/fspbx/internal/config/config.go` | `WS.ActionRate` / `WS.ActionBurst`（默认 20/40） |
+| `api/v1/fspbx/internal/svc/servicecontext.go` | 启动时注入限流配置 |
+| `api/v1/fspbx/etc/fspbx-api.yaml` | 新增限流配置与注释 |
+| 前端 `src/api/index.ts`、`src/views/acd/monitor.vue`、`src/views/agent/list.vue` | 会话表新增「限流」列；限流提示改为 warning，与业务错误区分 |
+
+### 验证
+
+```
+go build ./...                                → 退出码 0
+go test ./internal/ws ./internal/acd ./internal/acdbridge -count=1 → 全部 ok
+go vet ./internal/... ./api/...               → 无输出
+gofmt -l internal api pkg                     → 无输出
+npm run build (fspbx-app)                     → 退出码 0
+```
+
+> 真机验证建议：用脚本在 1s 内发送 50 次 `stat`，预期前 40 次正常返回、其余返回限流错误，`/acd/ws/sessions` 的 `throttled` 递增；连接保持存活。

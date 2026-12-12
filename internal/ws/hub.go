@@ -57,6 +57,7 @@ type SessionInfo struct {
 	ConnectedAt int64  `json:"connectedAt"`
 	LastSeenAt  int64  `json:"lastSeenAt"`
 	Actions     int64  `json:"actions"`
+	Throttled   int64  `json:"throttled"`
 	LoggedIn    bool   `json:"loggedIn"`
 }
 
@@ -67,22 +68,26 @@ type Client struct {
 	connectedAt int64
 	send        chan []byte
 	hub         *Hub
+	limiter     *rateLimiter
 
-	lastSeen int64 // 原子：最近一次收到上行信令的毫秒时间戳
-	actions  int64 // 原子：累计处理的动作数
-	loggedIn int32 // 原子：是否已 login
+	lastSeen  int64 // 原子：最近一次收到上行信令的毫秒时间戳
+	actions   int64 // 原子：累计处理的动作数
+	throttled int64 // 原子：被限流拒绝的动作数
+	loggedIn  int32 // 原子：是否已 login
 }
 
 // Hub 坐席 WS 网关，维护 agentNo → 连接集合的映射。
 type Hub struct {
-	mu       sync.RWMutex
-	clients  map[string]map[*Client]struct{}
-	all      map[*Client]struct{}
-	allowed  map[string]struct{} // 动作白名单，nil 表示全部允许
-	engine   *acd.Engine
-	resolver AgentResolver
-	skills   SkillResolver
-	actions  *actionRegistry
+	mu        sync.RWMutex
+	clients   map[string]map[*Client]struct{}
+	all       map[*Client]struct{}
+	allowed   map[string]struct{} // 动作白名单，nil 表示全部允许
+	engine    *acd.Engine
+	resolver  AgentResolver
+	skills    SkillResolver
+	actions   *actionRegistry
+	rateLimit int64 // 单连接每秒动作数，<=0 表示不限流
+	rateBurst int64 // 单连接允许的瞬时突发数
 }
 
 // NewHub 创建 Hub。
@@ -124,6 +129,18 @@ func (h *Hub) SetSkillResolver(resolver SkillResolver) {
 	h.skills = resolver
 }
 
+// SetRateLimit 设置单连接动作限流（令牌桶）；rate<=0 或 burst<=0 表示不限流。
+func (h *Hub) SetRateLimit(rate, burst int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if rate <= 0 || burst <= 0 {
+		h.rateLimit, h.rateBurst = 0, 0
+		return
+	}
+	h.rateLimit, h.rateBurst = rate, burst
+}
+
 // allowAction 判断动作是否在白名单内。
 func (h *Hub) allowAction(name string) bool {
 	h.mu.RLock()
@@ -163,6 +180,7 @@ func (h *Hub) Sessions() []SessionInfo {
 			ConnectedAt: c.connectedAt,
 			LastSeenAt:  atomic.LoadInt64(&c.lastSeen),
 			Actions:     atomic.LoadInt64(&c.actions),
+			Throttled:   atomic.LoadInt64(&c.throttled),
 			LoggedIn:    atomic.LoadInt32(&c.loggedIn) == 1,
 		})
 	}
@@ -239,6 +257,10 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 		send:        make(chan []byte, 64),
 		hub:         h,
 	}
+	// 每条连接独立令牌桶，避免单个客户端影响其它坐席
+	h.mu.RLock()
+	c.limiter = newRateLimiter(h.rateLimit, h.rateBurst)
+	h.mu.RUnlock()
 	atomic.StoreInt64(&c.lastSeen, now)
 	h.register(c)
 	defer func() {
@@ -278,6 +300,13 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 
 		atomic.StoreInt64(&c.lastSeen, time.Now().UnixMilli())
 		atomic.AddInt64(&c.actions, 1)
+
+		// 动作限流：ping 心跳不受限，避免长连接被误判断线
+		if msg.Action != "ping" && !c.limiter.allow(time.Now()) {
+			atomic.AddInt64(&c.throttled, 1)
+			c.push(outbound{Type: "error", Msg: "操作过于频繁，请稍后再试"})
+			continue
+		}
 
 		if !h.allowAction(msg.Action) {
 			c.push(outbound{Type: "error", Msg: "动作未启用: " + msg.Action})

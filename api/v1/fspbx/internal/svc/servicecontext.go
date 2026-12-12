@@ -111,6 +111,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
 	agentHub.SetAllowedActions(c.WS.Actions)
+	// 单连接动作限流（令牌桶）：防止坐席端异常循环或恶意刷 action
+	agentHub.SetRateLimit(c.WS.ActionRate, c.WS.ActionBurst)
 	// 技能路由：登录时把坐席技能写入运行态
 	agentHub.SetSkillResolver(skillService)
 

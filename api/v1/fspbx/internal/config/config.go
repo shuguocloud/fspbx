@@ -64,6 +64,10 @@ type Config struct {
 	WS struct {
 		// Actions 动作白名单，留空表示允许全部内置动作
 		Actions []string `json:",optional"`
+		// ActionRate 单连接每秒允许的动作数（令牌桶补充速率），<=0 表示不限流，默认 20
+		ActionRate int64 `json:",default=20"`
+		// ActionBurst 单连接允许的瞬时突发动作数（桶容量），<=0 表示不限流，默认 40
+		ActionBurst int64 `json:",default=40"`
 	}
 
 	// ESL FreeSWITCH Event Socket 连接配置，用于注册态查询与运维命令。
