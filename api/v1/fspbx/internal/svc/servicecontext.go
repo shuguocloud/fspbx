@@ -107,10 +107,16 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	// 技能路由：登录时把坐席技能写入运行态
 	agentHub.SetSkillResolver(skillService)
 
-	// ESL 事件桥接仅在 ESL 启用时创建，避免无事件源时启动空循环
+	// ESL 事件桥接：ACD 引擎可用时始终创建。
+	// ESL 未启用时事件源为 nil，Dispatcher 只运行「话后处理超时扫描」，
+	// 否则坐席会永久停在话后处理状态（审计 013）。
 	var dispatcher *acdbridge.Dispatcher
-	if c.ESL.Enabled {
-		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslClient.Events())
+	if acdEngine.Enabled() {
+		var eslEvents <-chan esl.Event
+		if c.ESL.Enabled {
+			eslEvents = eslClient.Events()
+		}
+		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslEvents)
 	}
 
 	return &ServiceContext{

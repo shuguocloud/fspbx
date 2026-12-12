@@ -241,7 +241,10 @@ func (c *Client) run() {
 
 // connectAndServe 建立一次连接、完成握手并进入读循环。
 func (c *Client) connectAndServe() error {
-	conn, err := net.DialTimeout("tcp", c.cfg.Addr, 5*time.Second)
+	// 开启 TCP KeepAlive：对端断电/网络中断导致连接半开时由内核探测发现，
+	// 避免读循环永久阻塞在 readFrame 上，状态却仍显示 connected。
+	dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	conn, err := dialer.Dial("tcp", c.cfg.Addr)
 	if err != nil {
 		return err
 	}
@@ -331,11 +334,23 @@ func (c *Client) execute(ctx context.Context, command string) (*frame, error) {
 		return nil, errors.New("esl command channel busy")
 	}
 
-	if err := c.write(command + "\n\n"); err != nil {
+	// 命令超时/被取消/写失败时，把仍未被读循环消费的本条请求取回，
+	// 否则残留请求会占满容量为 1 的命令通道，导致后续命令持续返回 busy，
+	// 或让下一条命令拿到上一条命令的迟到回复（请求/回复错位）。
+	defer func() {
 		select {
-		case <-c.cmdCh:
+		case pending := <-c.cmdCh:
+			if pending != req {
+				select {
+				case c.cmdCh <- pending:
+				default:
+				}
+			}
 		default:
 		}
+	}()
+
+	if err := c.write(command + "\n\n"); err != nil {
 		return nil, err
 	}
 

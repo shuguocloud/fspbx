@@ -46,18 +46,19 @@ func NewDispatcher(engine *acd.Engine, hub *ws.Hub, agents AgentBinding, events 
 }
 
 // Start 启动事件消费循环（非阻塞）。
+// events 为 nil 时仅运行话后处理超时扫描，不影响坐席状态自动恢复。
 func (d *Dispatcher) Start(_ context.Context) {
 	if d == nil || d.engine == nil || !d.engine.Enabled() {
 		logx.Info("acd dispatcher disabled (engine or redis unavailable)")
 		return
 	}
 	if d.events == nil {
-		logx.Info("acd dispatcher disabled (esl events unavailable)")
-		return
+		logx.Info("acd dispatcher started (wrapup sweeper only, esl events unavailable)")
+	} else {
+		logx.Info("acd dispatcher started")
 	}
 
 	go d.loop()
-	logx.Info("acd dispatcher started")
 }
 
 // Stop 停止事件消费。
@@ -131,6 +132,9 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev esl.Event) {
 		// 约定：dialplan 先 set pbx_queue_no=600，再 playback + park
 		if queueNo := headerVar(ev, "pbx_queue_no"); queueNo != "" {
 			d.onQueueEnter(ctx, queueNo, callerOf(ev), uniqueID(ev))
+		} else {
+			// 普通 park（非队列场景）不告警；便于按 call uuid 排查缺失 dialplan 约定
+			logx.Debugf("acd skip park without pbx_queue_no call=%s", uniqueID(ev))
 		}
 	case "CUSTOM":
 		if strings.EqualFold(ev.Headers["event-subclass"], "pbx::queue_enter") {

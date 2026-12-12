@@ -189,6 +189,15 @@ local function skillOK(agentNo)
   return true
 end
 
+-- 只有运行态存在且处于空闲(1)的坐席才可参与撮合：
+-- 避免坐席在 A 队列通话中，又被 B 队列的撮合脚本重复分配。
+local function selectable(agentNo)
+  if hashField(agentNo, 'status') ~= '1' then
+    return false
+  end
+  return skillOK(agentNo)
+end
+
 local function inGroup(agentNo, groupKey)
   for g in string.gmatch(hashField(agentNo, 'groups'), '[^,]+') do
     if g == groupKey then
@@ -202,7 +211,7 @@ local chosen = ''
 if routeCount > 0 then
   for _, route in ipairs(routes) do
     for _, agentNo in ipairs(agents) do
-      if inGroup(agentNo, route[1]) and skillOK(agentNo) then
+      if inGroup(agentNo, route[1]) and selectable(agentNo) then
         chosen = agentNo
         break
       end
@@ -214,7 +223,7 @@ if routeCount > 0 then
 end
 if chosen == '' then
   for _, agentNo in ipairs(agents) do
-    if skillOK(agentNo) then
+    if selectable(agentNo) then
       chosen = agentNo
       break
     end
@@ -224,6 +233,9 @@ if chosen == '' then
   redis.call('ZADD', KEYS[1], call[2], call[1])
   return {}
 end
+-- 原子占位：脚本返回前先把坐席置为通话中(2)，
+-- 其它队列并发的撮合脚本会因 status ~= '1' 跳过该坐席，消除双分配窗口。
+redis.call('HSET', prefix .. chosen, 'status', '2')
 redis.call('ZADD', KEYS[2], ARGV[1], chosen)
 return {call[1], chosen, call[2]}
 `
@@ -1029,12 +1041,11 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 		callUuid = callUuid[:idx]
 	}
 
-	// 命中后把坐席状态置为通话中（TTL 续期），避免重复分配。
-	if st, err := e.GetAgentState(ctx, agentNo); err == nil && st != nil {
-		st.Status = StatusBusy
+	// 命中后把坐席状态置为通话中（TTL 续期），并从所有队列可用集合移除，
+	// 避免忙碌坐席继续留在 ZSET 中被其它队列重复选中。
+	if st, err := e.GetAgentState(ctx, agentNo); err == nil && st != nil && st.AgentNo == agentNo {
 		st.QueueNo = queueNo
-		st.UpdatedAt = nowMs()
-		_ = e.SetAgentState(ctx, *st)
+		_ = e.applyStatus(ctx, st, StatusBusy, "")
 	}
 	// 记录呼叫-坐席绑定，挂断事件（CHANNEL_HANGUP_COMPLETE）据此释放坐席。
 	_ = e.BindCallAgent(ctx, callUuid, queueNo, agentNo)
@@ -1163,6 +1174,9 @@ func (e *Engine) Overview(ctx context.Context) (*Overview, error) {
 		case StatusPaused:
 			ov.OnlineAgents++
 			ov.PausedAgents++
+		case StatusWrapUp:
+			// 话后处理属于在线状态（已签入、暂不接话），此前漏计会导致在线坐席数偏少
+			ov.OnlineAgents++
 		}
 	}
 

@@ -8,6 +8,7 @@ import (
 	"fspbx/api/v1/fspbx/internal/svc"
 	"fspbx/api/v1/fspbx/internal/types"
 	"fspbx/internal/auth"
+	"fspbx/pkg/xerr"
 
 	"github.com/shuguocloud/go-zero/core/logx"
 )
@@ -25,12 +26,15 @@ func NewAuthLogic(ctx context.Context, svcCtx *svc.ServiceContext) *AuthLogic {
 // Login 校验账号密码 → 生成 JWT → 返回 token + 用户信息。
 func (l *AuthLogic) Login(req *types.LoginReq) (*types.LoginResp, error) {
 	if req.Username == "" || req.Password == "" {
-		return nil, errors.New("username and password are required")
+		return nil, xerr.New("AuthLogic.Login", xerr.REUQES_PARAM_ERROR, "用户名和密码不能为空", "")
 	}
 
 	u, err := l.svcCtx.AuthService.Login(req.Username, req.Password)
 	if err != nil {
-		return nil, err
+		// 统一返回「用户名或密码错误」，避免通过错误信息枚举系统账号；
+		// 真实原因（账号不存在/密码错误/已停用）只写日志。
+		l.Errorf("login failed username=%s err=%v", req.Username, err)
+		return nil, xerr.New("AuthLogic.Login", xerr.REUQES_PARAM_ERROR, "用户名或密码错误", "")
 	}
 
 	expire := l.svcCtx.Config.JwtAuth.AccessExpire
