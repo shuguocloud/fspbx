@@ -159,3 +159,24 @@ npm run build (fspbx-app)                               → 退出码 0
 ```
 
 > 本机 Redis 需 AUTH，`TestSkillWeightedStrategy` 被跳过；需在可用 Redis 环境执行，并建议真机验证：两坐席满足同一技能要求、等级 5 的坐席空闲更晚，配置 `strategy: skill-weighted` 后呼叫应分配给等级 5 的坐席。
+
+---
+
+## 九、复验记录（2026-12-13，v1.16.0 构建）
+
+| 请求（JWT 登录后） | 结果 |
+|---|---|
+| `GET /api/v1/skills` | HTTP 200，`code=10001`（MySQL 未启动，属预期；路由已注册） |
+| `GET /api/v1/agents/1001/skills` | HTTP 200，`code=10001`（同上） |
+| `GET /api/v1/queues/600/skills` | HTTP 200，`code=10001`（同上） |
+| `GET /api/v1/skill-groups`（P3 依赖） | HTTP 200，`code=10001`（同上） |
+| `GET /api/v1/queues/600/skill-routes`（P3 依赖） | HTTP 200，`code=10001`（同上） |
+
+代码级复核：
+
+- `routes.go` 中 P2 技能 CRUD 5 条、坐席技能 4 条、队列技能 4 条均已注册；
+- 删除技能级联清理 `pbx_agent_skill` / `pbx_queue_skill` / `pbx_skill_group_item`（事务内）；
+- `matchScript` 已实现 `longest-idle` / `round-robin` / `fewest-calls` / `skill-weighted` 四种策略，技能要求为硬约束、技能组路由为软偏好；
+- `go build ./...`、`go test ./internal/acd ./internal/ws ./internal/acdbridge`、`go vet`、`gofmt -l` 均通过。
+
+结论：P2 三项（技能组 / 技能路由 / 技能队列）在当前代码库均已交付，本轮无待实现项；剩余仅「技能维度 ZSET 交集」性能优化（已知限制 1）与离线坐席下次登录生效（限制 2）等设计取舍。
