@@ -1263,6 +1263,25 @@ func (e *Engine) SetAgentStatus(ctx context.Context, agentNo string, status int6
 	return st, nil
 }
 
+// ForceAgentStatus 管理员强制修改坐席状态（跳过状态机迁移校验）。
+//
+// 用于处理卡死/异常坐席：强制下线（0）或强制置闲（1）。审计来源固定为 admin-force，
+// 便于在状态历史中与坐席自助动作区分。
+func (e *Engine) ForceAgentStatus(ctx context.Context, agentNo string, status int64, reason string) (*AgentState, error) {
+	st, err := e.GetAgentState(ctx, agentNo)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, fmt.Errorf("坐席 %s 未登录", agentNo)
+	}
+	if err := e.applyStatus(ctx, st, status, reason, "admin-force"); err != nil {
+		return nil, err
+	}
+
+	return st, nil
+}
+
 // Dequeue 把指定呼叫移出等待队列。
 func (e *Engine) Dequeue(ctx context.Context, queueNo, callUuid string) error {
 	if err := e.available(); err != nil {

@@ -234,6 +234,17 @@ type AcdAgentHistoryResp struct {
 	History []acd.AgentHistoryEntry `json:"history"`
 }
 
+// AcdForceStatusReq 管理员强制修改坐席状态（仅支持 1 置闲 / 0 下线）。
+type AcdForceStatusReq struct {
+	AgentNo string `path:"agentNo"`
+	Status  int64  `json:"status"`
+	Reason  string `json:"reason,optional"`
+}
+
+type AcdForceStatusResp struct {
+	State *acd.AgentState `json:"state"`
+}
+
 type AcdQueueStatReq struct {
 	QueueNo string `path:"queueNo"`
 }

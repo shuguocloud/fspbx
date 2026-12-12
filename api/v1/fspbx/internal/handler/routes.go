@@ -336,6 +336,7 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodGet, Path: "/api/v1/acd/queues", Handler: acd.AcdQueuesHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/acd/agents/:agentNo/state", Handler: acd.AcdAgentStateHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/acd/agents/:agentNo/history", Handler: acd.AcdAgentHistoryHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/force-status", Handler: acd.AcdAgentForceStatusHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/login", Handler: acd.AcdLoginHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/logout", Handler: acd.AcdLogoutHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/pause", Handler: acd.AcdPauseHandler(serverCtx)},

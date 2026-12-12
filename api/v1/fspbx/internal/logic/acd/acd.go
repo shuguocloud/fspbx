@@ -188,6 +188,42 @@ func (l *AcdLogic) AgentHistory(req types.AcdAgentHistoryReq) (*types.AcdAgentHi
 	return &types.AcdAgentHistoryResp{History: history}, nil
 }
 
+// ForceStatus 管理员强制置闲/下线（跳过状态机校验），用于处理卡死坐席。
+//
+// 强制置闲后按坐席在 pbx_queue_agent 的绑定关系重新加入队列；强制下线则移出全部队列。
+func (l *AcdLogic) ForceStatus(req types.AcdForceStatusReq) (*types.AcdForceStatusResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+	if req.Status != acd.StatusIdle && req.Status != acd.StatusOffline {
+		return nil, service.ErrParam("AcdLogic.ForceStatus", "仅支持强制置闲(1)或强制下线(0)")
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "管理员强制"
+	}
+	state, err := eng.ForceAgentStatus(l.ctx, req.AgentNo, req.Status, reason)
+	if err != nil {
+		return nil, service.ErrParam("AcdLogic.ForceStatus", err.Error())
+	}
+
+	if req.Status == acd.StatusIdle && l.svcCtx.AgentService != nil {
+		if queues, qerr := l.svcCtx.AgentService.ListQueueNos(l.ctx, req.AgentNo); qerr == nil {
+			for _, queueNo := range queues {
+				if aerr := eng.AddAgentToQueue(l.ctx, queueNo, req.AgentNo); aerr != nil {
+					l.Errorf("force idle add agent %s to queue %s err=%s", req.AgentNo, queueNo, aerr.Error())
+				}
+			}
+		}
+	}
+
+	l.notify(*state)
+
+	return &types.AcdForceStatusResp{State: state}, nil
+}
+
 // QueueStat 队列运行态。
 func (l *AcdLogic) QueueStat(req types.AcdQueueStatReq) (*types.AcdQueueStatResp, error) {
 	eng, err := l.engine()

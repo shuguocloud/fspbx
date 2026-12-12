@@ -46,6 +46,34 @@ func TestAgentHistory(t *testing.T) {
 	}
 }
 
+// TestForceAgentStatus 验证管理员强制状态跳过状态机校验，并以 admin-force 记入历史。
+func TestForceAgentStatus(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	if err := e.SetAgentState(ctx, AgentState{AgentNo: "a3", Status: StatusOffline}, "login"); err != nil {
+		t.Fatalf("set offline: %v", err)
+	}
+	// 离线 → 小休 在状态机中非法，强制操作应成功
+	if _, err := e.SetAgentStatus(ctx, "a3", StatusPaused, "用餐", "pause"); err == nil {
+		t.Fatal("offline → paused should be rejected by state machine")
+	}
+	st, err := e.ForceAgentStatus(ctx, "a3", StatusPaused, "管理员强制")
+	if err != nil {
+		t.Fatalf("force paused: %v", err)
+	}
+	if st.Status != StatusPaused {
+		t.Fatalf("force status should be paused, got %d", st.Status)
+	}
+
+	list, err := e.ListAgentHistory(ctx, "a3", 10)
+	if err != nil {
+		t.Fatalf("list history: %v", err)
+	}
+	if len(list) == 0 || list[0].Source != "admin-force" || list[0].To != StatusPaused {
+		t.Fatalf("latest history should be admin-force → paused, got %+v", list)
+	}
+}
+
 // TestAgentHistoryTrim 验证历史条数不超过配置上限（默认 200，这里用小上限）。
 func TestAgentHistoryTrim(t *testing.T) {
 	e, ctx, _ := newTestEngine(t)

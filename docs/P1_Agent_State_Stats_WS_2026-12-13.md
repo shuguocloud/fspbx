@@ -278,3 +278,69 @@ GET /api/v1/acd/agents/1001/history?limit=5               → HTTP 200（本机 
 ```
 
 > 真机验证建议：配置 `TEST_REDIS_PASS` 后执行 `go test ./internal/acd -run TestAgentHistory -v`；或用工具条依次执行 登录→小休→恢复，再打开「状态历史」核对三条记录及来源。
+
+---
+
+## 十、v1.18.0 增量：管理员强制置闲/下线（2026-12-13）
+
+### 背景与问题
+
+状态机迁移校验是坐席侧的安全边界，但运维仍有「卡死」场景无法自助恢复：
+
+- 坐席端断网/崩溃后运行态停留在「通话中」，实际通道已挂断（ESL 事件丢失）；
+- 坐席误点小休后无法联系，长时间占用队列外的状态；
+- 对账释放阈值（`StaleBusySeconds`/`MaxCallSeconds`）较长，故障期间影响接听。
+
+此前只能等 TTL（300s）或对账任务，缺少可立即执行、可审计的管理动作。
+
+### 设计
+
+新增 `Engine.ForceAgentStatus`：**跳过 `ValidateTransition`**，直接走 `applyStatus` 写运行态并把来源固定为 `admin-force`。
+
+| 能力 | 行为 |
+|---|---|
+| 强制下线（status=0） | 置离线、移出全部队列、清理话后处理索引 |
+| 强制置闲（status=1） | 置空闲，并按 `pbx_queue_agent` 绑定重新加入队列（DB 不可用时跳过并记日志） |
+
+约束：
+
+- 接口只接受 `status ∈ {0,1}`，其它值返回 10002；
+- 必须已登录（Redis 无运行态返回「坐席未登录」）；
+- 操作写入状态历史（`source=admin-force`），与坐席自助 `pause/resume` 可区分；
+- 通过 `AgentHub.NotifyAgentState` 广播，坐席工具条与监控页实时刷新；
+- 强制下线后坐席需重新登录才能接听（与正常下线一致）。
+
+### 接口
+
+`POST /api/v1/acd/agents/:agentNo/force-status`
+
+```json
+{"status":1,"reason":"客服反馈卡死"}
+```
+
+```json
+{"code":200,"data":{"state":{"agentNo":"1001","status":1,"reason":"客服反馈卡死", "...": "..."}}}
+```
+
+### 代码改动
+
+| 文件 | 内容 |
+|---|---|
+| `internal/acd/engine.go` | 新增 `ForceAgentStatus`（跳过状态机，来源 `admin-force`） |
+| `api/.../types/acd.go` | `AcdForceStatusReq/Resp` |
+| `api/.../logic/acd/acd.go` | `ForceStatus`：状态白名单、默认原因、置闲后按绑定队列重新入队、广播 |
+| `api/.../handler/acd/acd.go`、`handler/routes.go` | `AcdAgentForceStatusHandler` 与路由注册 |
+| `internal/acd/history_test.go` | `TestForceAgentStatus`（离线→小休状态机拒绝、强制成功且历史来源为 admin-force） |
+| 前端 `src/api/index.ts`、`src/views/acd/monitor.vue` | `acdForceStatus`；坐席运行态表新增「管理员操作」列（二次确认 + 成功刷新） |
+
+### 验证
+
+```
+go build ./...                                            → 退出码 0
+go test ./internal/acd ./internal/ws ./internal/acdbridge → 全部 ok（Redis 不可用时该用例 skip）
+gofmt -l internal api pkg                                 → 无输出
+npm run build                                             → 退出码 0
+POST /api/v1/acd/agents/1001/force-status                 → 路由已注册（本机 Redis NOAUTH 返回 10002，属预期）
+```
+
+> 真机验证建议：坐席登录后断开网络制造「通话中」卡死，管理员在监控页点「强制置闲」，确认队列可用坐席 +1、状态历史出现 `admin-force` 记录，且撮合可再次分配该坐席。
