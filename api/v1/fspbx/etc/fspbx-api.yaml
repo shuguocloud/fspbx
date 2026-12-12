@@ -38,7 +38,9 @@ CommonRpc:
 # 部署时按环境注入账号密码，禁止提交真实密钥
 Store:
   DriverName: mysql
-  DataSource: <user>:<password>@tcp(127.0.0.1:3306)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai
+  # 本机 XAMPP MariaDB（D:\soft\xampp\mysql，root 无密码），仅供本机开发；
+  # 生产环境请改为环境变量/密钥管理注入，切勿把生产账号密码提交到仓库
+  DataSource: "root:@tcp(127.0.0.1:3306)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai"
 
 # ACD 撮合引擎（运行态存 CacheRedis，多实例共享）
 Acd:
