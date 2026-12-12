@@ -13,18 +13,17 @@
 
 ## 📊 总览统计（AI每次扫描/更新后自动刷新）
 - 最近扫描日期：2026-12-13
-- 待修复总数：7
+- 待修复总数：13
 - 修复中总数：0
-- 已修复总数：4
+- 已修复总数：11
 - 暂缓总数：0
 - 缺陷分类统计：
-  - Bug：5
-  - 性能隐患：2
+  - Bug：10
+  - 性能隐患：4
   - 编码规范问题：0
-  - 安全风险：1
-  - 架构隐患：2
-  - 并发风险/功能未完成：1
-- 优先级分布：P0=2 / P1=6 / P2=3 / P3=0
+  - 安全风险：4
+  - 架构隐患：6
+- 优先级分布：P0=2 / P1=13 / P2=8 / P3=1
 
 ---
 
@@ -266,6 +265,253 @@
 - status：待修复
 - changelog_synced：false
 - ref：CHANGELOG.md v1.7.0 备注/风险
+
+---
+
+### 序号：012
+- scan_date：2026-12-13
+- module：internal/acd/engine.go（matchScript / Match）
+- priority：P1
+- introduced_version：v1.7.0
+- original_problem：撮合脚本只校验技能与技能组，不校验坐席运行态；且 Match 命中后用 SetAgentState 直接把坐席置为 busy，未把坐席从队列可用 ZSET 移除。坐席在队列 A 通话中仍留在队列 B（甚至同队列）的可用集合里，下一通呼叫会被重复分配给同一坐席，造成一人多路通话与状态互相覆盖
+- problem_type：Bug
+- root_cause：①技能感知改造后 matchScript 的筛选条件只有 skillOK/inGroup，没有 status 判断；②Match 置忙走 SetAgentState，绕过了 applyStatus 中「非空闲状态移出所有队列可用集合」的既有逻辑；③脚本选人与 Go 侧写 busy 非原子，多队列并发撮合存在时间窗
+- fix_solution：①脚本新增 selectable()，要求 HGET status == '1' 且满足技能/技能组；②选中后立即 HSET status=2 做原子占位，其它队列并发脚本直接跳过；③Go 侧改用 applyStatus(busy)，统一移出所有队列可用集合并清理话后处理索引；④新增 Redis 集成用例 TestMatchClaimBusyAgent 验证第二轮不再分配
+- related_files：internal/acd/engine.go、internal/acd/engine_lua_tmp_test.go
+- change_date：2026-12-13
+- verify_method：本机 Redis（TEST_REDIS_PASS）+ `go test ./internal/acd -run TestMatchClaimBusyAgent -count=1 -v`；`go build ./...`
+- verify_result：通过；第一轮命中 a1 后坐席状态=busy、队列可用 ZSET 计数为 0，第二轮 Match 返回 Matched=false，未重复分配
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.11.0「修复 ACD 撮合重复分配忙碌坐席」
+
+---
+
+### 序号：013
+- scan_date：2026-12-13
+- module：api/v1/fspbx/internal/svc/servicecontext.go、internal/acdbridge/dispatcher.go
+- priority：P1
+- introduced_version：v1.8.0
+- original_problem：话后处理超时释放（ReleaseExpiredWrapUp）只由 Dispatcher 的 5 秒定时器驱动，而 Dispatcher 仅在 ESL.Enabled=true 时创建。ESL 未启用（默认配置）时坐席一旦进入话后处理（Acd.WrapUpSeconds 默认 30 秒）就永远不会回到空闲，也不会重新加入队列，坐席「卡死」且需人工恢复
+- problem_type：Bug
+- root_cause：把「话后处理扫描」与「ESL 事件桥接」绑定在同一生命周期上，ESL 关闭时定时任务一起消失
+- fix_solution：ACD 引擎可用即创建 Dispatcher；ESL 未启用时事件源传 nil，loop 仅运行 ticker 分支；Start 允许 events=nil 并输出 wrapup sweeper only 日志
+- related_files：api/v1/fspbx/internal/svc/servicecontext.go、internal/acdbridge/dispatcher.go
+- change_date：2026-12-13
+- verify_method：`go build ./...`、`go test ./internal/acdbridge -count=1`；ESL 关闭启动冒烟
+- verify_result：通过；启动日志出现「acd dispatcher started (wrapup sweeper only, esl events unavailable)」，/api/v1/ping 正常响应，进程无 panic
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.11.0「修复话后处理超时清理依赖 ESL」
+
+---
+
+### 序号：014
+- scan_date：2026-12-13
+- module：internal/esl/esl.go（execute）
+- priority：P1
+- introduced_version：v1.5.0
+- original_problem：execute 在等待回复超时、ctx 取消或写失败时直接返回，但已投递到 cmdCh 的命令请求没有被取回。cmdCh 容量为 1，残留请求会让之后所有命令在入队 default 分支返回「esl command channel busy」；若迟到回复被读循环消费，又会把上一条命令的输出当成新命令的回复，造成请求/回复错位（例如 show channels 返回上一次 sofia status 的内容）
+- problem_type：Bug
+- root_cause：命令通道采用「先入队、读循环按到达顺序回填」模型，但超时/取消路径缺少撤销语义
+- fix_solution：execute 入队后注册 defer，退出时非阻塞取回本请求（比较指针），若取到的是其它请求则放回；删除写失败分支的重复清理逻辑
+- related_files：internal/esl/esl.go
+- change_date：2026-12-13
+- verify_method：`go build ./...`、`go test ./internal/esl -count=1`；代码评审覆盖超时/取消/写失败三条退出路径
+- verify_result：通过；编译与单测全绿，超时后 cmdCh 不再残留请求
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.11.0「修复 ESL 命令超时后命令通道残留」
+
+---
+
+### 序号：015
+- scan_date：2026-12-13
+- module：internal/acd/engine.go（Overview）
+- priority：P2
+- introduced_version：v1.8.0
+- original_problem：Overview 统计在线坐席时只累加 idle/busy/paused，话后处理（状态 4）坐席不计入 OnlineAgents，监控页在线坐席数偏少，且与 WS 会话数/坐席总数对不上
+- problem_type：Bug
+- root_cause：状态机新增第 5 态后，统计分支未同步扩展
+- fix_solution：Overview 增加 StatusWrapUp → OnlineAgents++（不并入空闲坐席）
+- related_files：internal/acd/engine.go
+- change_date：2026-12-13
+- verify_method：`go test ./internal/acd -count=1`；代码评审统计分支与状态枚举一一对应
+- verify_result：通过；5 个状态均已纳入统计判断
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.11.0「修复 ACD 概览在线坐席漏计话后处理」
+
+---
+
+### 序号：016
+- scan_date：2026-12-13
+- module：api/v1/fspbx/internal/logic/auth/auth.go
+- priority：P2
+- introduced_version：v1.5.0
+- original_problem：登录失败（账号不存在/密码错误/账号停用）返回普通 error，经统一响应层落到 code=10001「服务器繁忙,请稍后再试」，前端无法区分「密码错误」与「服务异常」；同时 errDetail 透出 user not found / invalid password，可被用于枚举系统账号
+- problem_type：安全风险
+- root_cause：AuthService 返回的错误没有映射为业务 CodeError，且错误细节直接进入响应
+- fix_solution：Login 空参数与校验失败统一返回 code=10002「用户名或密码错误」，不携带 detail；真实原因仅写日志（不记录密码）
+- related_files：api/v1/fspbx/internal/logic/auth/auth.go
+- change_date：2026-12-13
+- verify_method：启动新二进制后 `POST /api/v1/auth/login`，body 为错误密码
+- verify_result：通过；返回 HTTP 200 `{"code":10002,"msg":"用户名或密码错误"}`，不再返回 10001/账号枚举信息
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.11.0「修复登录失败错误码与账号枚举」
+
+---
+
+### 序号：017
+- scan_date：2026-12-13
+- module：api/v1/fspbx/internal/logic/system/pinglogic.go
+- priority：P1
+- introduced_version：v1.5.0
+- original_problem：/api/v1/ping 把 common.rpc 的错误原样上抛。common.rpc 开启 Auth+StrictControl 而网关客户端未携带 token 时，健康检查返回 code=10001「服务器繁忙」，前端工作台据此判定「后端不可达」，实际网关与数据库均正常
+- problem_type：Bug
+- root_cause：健康检查接口把可选依赖（common.rpc）当作硬依赖，未做降级
+- fix_solution：Ping 捕获 RPC 错误后返回 200 + pong=degraded，错误写日志；pong=degraded 表示「网关可用、RPC 降级」，供运维区分
+- related_files：api/v1/fspbx/internal/logic/system/pinglogic.go
+- change_date：2026-12-13
+- verify_method：etcd/common.rpc 鉴权未配置 token 的环境启动新二进制，`curl /api/v1/ping`
+- verify_result：通过；返回 `{"code":200,"msg":"OK","data":{"pong":"degraded"}}`，前端不再判定不可达
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.11.0「修复 /api/v1/ping 健康检查误判」
+
+---
+
+### 序号：018
+- scan_date：2026-12-13
+- module：internal/pbx/repo/skill_repo.go、queue_repo.go、agent_repo.go、api/v1/fspbx/internal/logic/{skill,queue,agent}
+- priority：P2
+- introduced_version：v1.9.0
+- original_problem：删除技能/技能组/队列/坐席时涉及多张关联表（pbx_agent_skill、pbx_queue_skill、pbx_skill_group_item、pbx_agent_skill_group、pbx_queue_skill_route、pbx_queue_agent），当前是多次独立 ExecCtx，无事务包裹；中途失败会留下半清理状态（技能已删、队列技能要求还在），运行态刷新还会把残留写回 Redis
+- problem_type：架构隐患
+- root_cause：repo 直接持有 sqlx.SqlConn 且未提供事务封装；业务层以「尽力清理 + 记日志」实现级联
+- fix_solution：①repo 增加 TransactCtx 包装；②把「删除主表 + 级联子表」收敛到单事务；③失败返回错误并保留原数据，Redis 刷新只在事务提交后执行；④补充失败注入测试
+- related_files：internal/pbx/repo/skill_repo.go、internal/pbx/repo/queue_repo.go、internal/pbx/repo/agent_repo.go、api/v1/fspbx/internal/logic/skill/skill.go、api/v1/fspbx/internal/logic/queue/queue.go、api/v1/fspbx/internal/logic/agent/agent.go
+- change_date：
+- verify_method：注入子表删除失败，确认主表未被删（事务回滚）；并发删除后检查无残留关联行
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：
+
+---
+
+### 序号：019
+- scan_date：2026-12-13
+- module：internal/pbx/service/skill_service.go、internal/pbx/repo/skill_repo.go、queue_repo.go
+- priority：P2
+- introduced_version：v1.9.0
+- original_problem：技能定义新增、坐席技能绑定、队列技能绑定、队列坐席绑定均采用「先 Find 后 Insert」，并发下两次查询都可能未命中并各自 INSERT；MySQL 唯一键报 1062 时未转换直接上抛，统一响应层只能返回 10001「服务器繁忙」，调用方无法识别为「记录已存在」
+- problem_type：Bug
+- root_cause：应用层查重 + 未识别数据库驱动的唯一键错误
+- fix_solution：①repo 层识别 *mysql.MySQLError Number==1062，统一转换为 repo 层重复错误（IsDuplicate）；②service 层把重复错误映射为 ErrConflict；③保留数据库唯一键兜底，不再只依赖先查
+- related_files：internal/pbx/service/skill_service.go、internal/pbx/service/queue_service.go、internal/pbx/repo/skill_repo.go、internal/pbx/repo/queue_repo.go
+- change_date：
+- verify_method：并发 50 次绑定同一 (agentNo,skillKey)，期望 1 次成功、其余返回「记录已存在」；单测覆盖 1062 映射
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：
+
+---
+
+### 序号：020
+- scan_date：2026-12-13
+- module：api/v1/fspbx/internal/handler/xmlcurl/xmlcurl.go、internal/handler/routes.go、internal/middleware/jwt.go
+- priority：P1
+- introduced_version：v1.5.0
+- original_problem：/xml_curl 被列入 JWT 白名单且无任何来源校验。directory 响应含分机 password/vm-password；只要可访问 48890（默认 0.0.0.0）即可枚举分机号并读取明文密码，进而注册分机盗打
+- problem_type：安全风险
+- root_cause：为兼容 FreeSWITCH 无 Authorization 头而完全放开，未提供共享密钥或来源 IP 限制
+- fix_solution：①新增配置 XmlCurl.Token / XmlCurl.AllowedIPs；②handler 校验 query token 与 RemoteAddr 白名单，未配置时保持现状但启动日志告警；③部署文档要求 xml_curl 仅监听内网或配置 token；④生产建议 Rest Host 绑定内网地址
+- related_files：api/v1/fspbx/internal/handler/xmlcurl/xmlcurl.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml、README.md
+- change_date：
+- verify_method：配置 token 后无 token 请求返回 403；白名单外 IP 返回 403；携带 token 的 xml_curl 正常返回 XML
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：
+
+---
+
+### 序号：021
+- scan_date：2026-12-13
+- module：internal/esl/esl.go（connectAndServe）
+- priority：P2
+- introduced_version：v1.5.0
+- original_problem：ESL 建链使用 net.DialTimeout 且未开启 TCP KeepAlive；FreeSWITCH 断电/网络中断造成连接半开时，读循环永久阻塞在 readFrame，Client 仍报告 connected=true，所有 api/bgapi 调用一直超时直到进程重启
+- problem_type：性能隐患
+- root_cause：未显式开启 TCP KeepAlive，读循环也没有空闲探测；仅依赖内核默认（约 2 小时）探测
+- fix_solution：改用 net.Dialer{Timeout:5s, KeepAlive:30s}，由内核探测半开连接并使 Read 返回错误，触发既有指数退避重连
+- related_files：internal/esl/esl.go
+- change_date：2026-12-13
+- verify_method：`go build ./...`、`go test ./internal/esl -count=1`；现场断网/结束 FS 进程后观察日志出现 esl connect err 并自动重连
+- verify_result：编译与单测通过；半开连接恢复需在真实网络故障下复验
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.11.0「优化 ESL 连接开启 TCP KeepAlive」
+
+---
+
+### 序号：022
+- scan_date：2026-12-13
+- module：internal/pbx/service/queue_service.go、internal/acd/engine.go、internal/acdbridge/dispatcher.go
+- priority：P2
+- introduced_version：v1.6.0
+- original_problem：pbx_queue 的 enabled/max_wait_sec/max_queue_size/strategy 只落库，未进入 ACD 运行态：队列 enabled=0 仍可被 REST 入队；max_wait_sec 无超时放弃/溢出处理（等待超时呼叫一直排队）；round-robin/fewest-calls 与 longest-idle 同算法（审计 009）；队列启停不注册/注销 Redis 队列
+- problem_type：架构隐患
+- root_cause：静态配置与运行态之间缺少同步层，ACD 引擎只认识 Redis
+- fix_solution：①QueueService 增删改后调用 engine.RegisterQueue/UnregisterQueue，并把 max_wait_sec/max_queue_size/strategy 写入队列参数 HASH；②Enqueue 校验队列 enabled 与 max_wait_sec，超时由 Dispatcher ticker 扫描转溢出（转语音/挂断）；③按 strategy 实现差异化取人
+- related_files：internal/pbx/service/queue_service.go、internal/acd/engine.go、internal/acdbridge/dispatcher.go
+- change_date：
+- verify_method：停用队列后 enqueue 返回参数错误；构造等待超过 max_wait_sec 的呼叫验证被溢出处理；不同 strategy 分配序列不同
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：与审计 009 关联
+
+---
+
+### 序号：023
+- scan_date：2026-12-13
+- module：api/v1/fspbx/internal/handler/agentws/agentws.go、internal/ws/hub.go、internal/auth/claims.go
+- priority：P1
+- introduced_version：v1.8.0
+- original_problem：坐席 WS 只校验 JWT 是否有效，不校验 token 主体与 query 参数 agentNo 的归属。任意合法账号（含只读账号）拿到 token 后可用任意 agentNo 连接，冒充坐席登录、置闲/小休、接听队列呼叫，并读取/改写该坐席运行态
+- problem_type：安全风险
+- root_cause：WS 鉴权只看签名，不做「主体-资源」绑定，也没有角色校验
+- fix_solution：①按角色控制：admin/operator 可指定 agentNo，viewer 只读；②为坐席签发绑定 agentNo 的子 token（claims 增加 AgentNo），WS 只允许 claims.AgentNo == query.agentNo；③记录连接审计日志
+- related_files：api/v1/fspbx/internal/handler/agentws/agentws.go、internal/ws/hub.go、internal/auth/claims.go、api/v1/fspbx/internal/logic/auth/auth.go
+- change_date：
+- verify_method：只读账号连接坐席被拒；绑定 token 连接他人 agentNo 返回 401；审计日志记录连接主体
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：
+
+---
+
+### 序号：024
+- scan_date：2026-12-13
+- module：internal/acd/engine.go（Overview / AgentStates / QueueStat）
+- priority：P3
+- introduced_version：v1.8.0
+- original_problem：坐席运行态扫描使用固定上限：Overview 与 AgentStates 取 `acd:agents` 前 500 名，QueueStat 只取队列可用坐席前 200 名；超出部分被静默截断，监控页的在线数、忙碌/空闲分布会偏小，且无任何提示
+- problem_type：性能隐患
+- root_cause：为避免大 key 全量拉取设置的硬上限，没有分页游标或截断标记
+- fix_solution：①返回结构增加 `truncated` 标记或 `total` 计数；②改为 ZSCAN/分批游标遍历；③监控页展示「已采样 N/M」
+- related_files：internal/acd/engine.go、api/v1/fspbx/internal/types/acd.go、internal/ws/actions.go
+- change_date：
+- verify_method：造 600 个在线坐席，确认概览返回 truncated=true 且 total=600；分批遍历后统计与 Redis ZCARD 一致
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：CHANGELOG.md v1.11.0 备注提及
 
 ---
 

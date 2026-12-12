@@ -112,6 +112,8 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 # {"code":200,"msg":"OK","data":{"pong":"hello"}}
 ```
 
+/common.rpc 不可用（etcd 未启动、RPC 鉴权未带 token）时仍返回 200，但 `pong=degraded`，避免前端把网关误判为不可达。
+
 ## 接口清单
 
 统一返回体 `{code,msg,data}`，成功 `code=200`；业务错误通过 `pkg/xerr` 错误码返回。
@@ -231,7 +233,7 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 
 也可用显式自定义事件：先 `set pbx-queue-no=600`，再 `sendevent pbx::queue_enter`。
 
-配置：`ESL.Enabled=true` 并填写 `ESL.Addr` / `ESL.Password`；`Acd.Enabled=false` 或 Redis 不可用时事件分发器自动跳过（启动日志有提示）。呼叫跟踪 TTL 由 `Acd.CallTTLSeconds` 控制（默认 21600 秒）。
+配置：`ESL.Enabled=true` 并填写 `ESL.Addr` / `ESL.Password`；`Acd.Enabled=false` 或 Redis 不可用时事件分发器自动跳过（启动日志有提示）。**ESL 未启用时分发器仍会启动，只运行话后处理超时扫描**（日志 `wrapup sweeper only`），保证坐席不会卡在话后处理。呼叫跟踪 TTL 由 `Acd.CallTTLSeconds` 控制（默认 21600 秒）。
 
 ### 坐席状态机、队列统计与 WS 网关（P1）
 
@@ -245,7 +247,7 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 | 3 小休 | 下线 | 恢复 | — | — | — |
 | 4 话后处理 | 下线 | 超时/手动完成 | — | 申请小休 | — |
 
-- 挂断后若 `Acd.WrapUpSeconds > 0`（默认 30）先进入话后处理，Dispatcher 每 5 秒调用 `ReleaseExpiredWrapUp` 超时置空闲并回填队列；置 0 则直接回空闲。
+- 挂断后若 `Acd.WrapUpSeconds > 0`（默认 30）先进入话后处理，Dispatcher 每 5 秒调用 `ReleaseExpiredWrapUp` 超时置空闲并回填队列（**不依赖 ESL 是否启用**）；置 0 则直接回空闲。
 - `GET /api/v1/acd/agent-statuses` 返回状态目录、迁移边与 WS 动作清单，前端据此渲染按钮可用性。
 
 **队列统计**：`GET /api/v1/acd/queues/:queueNo/stat` 在原有 `waiting/agents/readyAgents` 基础上新增
@@ -291,6 +293,48 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 - **撮合**：队列技能要求仍是硬约束；技能路由为软偏好——按 priority 在对应技能组内选最长空闲坐席，组内无人可用则回退全体满足技能者，不会因配了路由导致呼叫饿死。
 - **运行态**：坐席技能组写在 `acd:agent:{agentNo}` 的 `groups` 字段（`g1,g2`），队列路由写在 `acd:queue:{queueNo}:routes`（HASH，field=groupKey，value=priority）。
 - DDL 见 `docs/sql/07_pbx_skill_group.sql`；设计说明见 `docs/P3_Skill_Group_Routing_2026-12-13.md`。
+
+## 能力清单（Skills）与实现状态
+
+> 依据：`D:\work\projects\freeswitch\项目分析`（00 总览能力矩阵、10 选型决策与实施路线）。
+> 状态口径：**已实现** = 控制面有完整接口与运行态；**部分** = 有入口但缺关键环节；**未实现** = 仅能靠 FreeSWITCH 原生能力。
+> 状态为「部分/未实现」的项，对应的缺陷编号见 `docs/Project_Audit_And_Fix_Record.md`。
+
+| 能力（Skill） | 状态 | 实现位置 / 接口 | 差距与下一步 |
+|---|---|---|---|
+| SIP 注册与呼叫 | 已实现（依赖 FS） | `xml_curl` directory + `tb_sip_account` | 软交换能力由 freeswitch_src 提供，控制面只负责配置下发 |
+| 自动注册（业务库校验） | 已实现 | `internal/xmlcurl/directory.go`：`status=0` 才下发，密码为空用默认值 | 需把 FS 的 `gen_dir_user_xml.lua` 切换到 xml_curl 才有同等效果 |
+| 动态网关路由（NAT） | 部分 | `GET /gateways/:account/contact`、`POST /gateways/:account/route` | FS 侧 `dynamic_gw_route.lua` 未纳管，路由串仍需人工写入 dialplan |
+| 话单查询与统计 | 已实现 | `GET /cdrs`、`GET /cdrs/stats` | 写入依赖 `mod_cdr_mysql`；仓库不含分区滚动脚本（审计 004） |
+| 配置存库 + xml_curl | 已实现 | `fs_xml_config` + `/xml-configs`、`/dialplans`、`/xml_curl` | xml_curl 无鉴权暴露分机密码（审计 020） |
+| LCR 选路 | 已实现（管理+探测） | `/lcr/rules`、`/lcr/probe` | 实际选路由 `mod_lcr_mysql` 完成，探测口径与其保持一致 |
+| 分机 / 设备 / 网关管理 | 部分 | `/extensions`、`/devices`、`/gateways` | 缺话机厂商模板与自动配置下发（分析文档中的 fspbx 强项） |
+| IVR | 部分 | 通过 `/dialplans` 下发 `<context>` XML | 无图形化 IVR 编排与节点校验 |
+| 队列 ACD | 已实现 | `internal/acd`、`/api/v1/acd/*` | 状态全在 Redis，撮合 Lua 原子占位（v1.11.0） |
+| 坐席状态机 / 话后处理 | 已实现 | `internal/acd/state.go`、5 态 + 迁移校验 | 超时扫描已独立于 ESL（审计 013） |
+| 坐席 WS 工具条 | 已实现 | `internal/ws`、`GET /api/v1/ws/agent`、12 个内置动作 | token 未绑定 agentNo（审计 023） |
+| 技能组 / 技能路由 / 技能队列 | 已实现 | `internal/pbx/{repo,service}`、`/skills`、`/skill-groups`、`/queues/:no/skills` | 撮合为 O(可用坐席数) 遍历，坐席量大需改技能 ZSET 交集 |
+| 队列溢出与最大等待 | 部分 | `pbx_queue.max_queue_size` 已生效 | `max_wait_sec` 未进入运行态（审计 022） |
+| 分配策略差异化 | 未实现 | `strategy` 字段已落库 | round-robin / fewest-calls 仍复用最长空闲（审计 009） |
+| ESL 实时查询与运维 | 已实现 | `/api/v1/fs/*` | 半开连接已加 TCP KeepAlive（审计 021） |
+| ESL 事件驱动入队/挂断恢复 | 已实现 | `internal/acdbridge` | 依赖 dialplan 约定；断线窗口无对账（审计 011） |
+| 对外 REST API | 已实现 | `/api/v1/*`，统一 `{code,msg,data}` | 无 OpenAPI 生成物，`doc/fspbx.api` 为手写契约 |
+| 权限模型 | 部分 | JWT + 角色（admin/operator/viewer） | 端点级细粒度权限未实现，viewer 仍可调用写接口 |
+| 多租户（domain） | 部分 | directory 解析 `user@domain` | 管理面数据未按租户隔离 |
+| 实时监控 | 已实现 | `/acd/overview`、`/acd/queues/:no/stat`、`/acd/skills/monitor` | 坐席扫描上限 500（审计 024） |
+| 历史报表 / 质检 | 未实现 | 仅当日 ACD 统计与 CDR 汇总 | 需接 cdr 明细做日/周报表、录音质检 |
+| 外呼任务 / 拨号器 | 未实现 | — | 分析文档阶段 3+，需任务表 + 外呼节流 + 结果回写 |
+| 录音 / 质检 | 未实现 | — | 需 FS 录音配置 + 文件索引 + 转写 |
+| AI（LLM）/ ASR / TTS | 未实现 | — | 分析文档阶段 4，建议按 `IChatRobot` 抽象先接 2 家 |
+| 高可用 / 多实例 | 部分 | ACD 状态在 Redis，可多实例共享 | 无 leader 选举、无事件对账与定时补偿 |
+| HEP / SIP 抓包 | 未实现 | — | 可接 Homer，非控制面核心 |
+| 国产化 / 达梦适配 | 部分 | `pkg/dao` 支持 `dm` 驱动入口 | 达梦 SQL 兼容性未验证 |
+
+行为约定（v1.11.0）：
+
+- **撮合原子性**：Lua 脚本只选择 `status=1`（空闲）的坐席，选中后先写 `status=2` 占位再返回，避免多队列并发把同一坐席分配给两通呼叫；Go 侧随后把坐席移出所有队列可用集合。
+- **健康检查**：`GET /api/v1/ping` 始终返回 200；`pong=degraded` 表示网关可用但 common.rpc 不可用（如 etcd 未启动、RPC 未配置 token），不再让前端误判「后端不可达」。
+- **话后处理扫描**：只要 ACD 引擎可用，Dispatcher 就会每 5 秒释放超时坐席，**不依赖 ESL 是否启用**；ESL 关闭时启动日志为 `acd dispatcher started (wrapup sweeper only, esl events unavailable)`。
 
 ## 前端联调（fspbx-app）
 
