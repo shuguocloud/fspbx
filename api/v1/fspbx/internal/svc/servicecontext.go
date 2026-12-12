@@ -10,6 +10,7 @@ import (
 	"fspbx/api/v1/fspbx/internal/config"
 	"fspbx/internal/acd"
 	"fspbx/internal/acdbridge"
+	"fspbx/internal/callctl"
 	"fspbx/internal/esl"
 	"fspbx/internal/pbx/repo"
 	"fspbx/internal/pbx/service"
@@ -117,6 +118,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	agentHub.SetRateLimit(c.WS.ActionRate, c.WS.ActionBurst)
 	// 技能路由：登录时把坐席技能写入运行态
 	agentHub.SetSkillResolver(skillService)
+	// P1 软电话：坐席通话控制（接听/挂断/保持/静音/转接/外呼）。
+	// 前端只能触发 callctl 的语义动作，无法下发任意 ESL 命令；
+	// ESL 未启用（或未连接）时动作返回「通话控制未启用」。
+	agentHub.SetCallControl(callctl.New(eslClient))
 
 	// ESL 事件桥接：ACD 引擎可用时始终创建。
 	// ESL 未启用时事件源为 nil，Dispatcher 只运行「话后处理超时扫描」，

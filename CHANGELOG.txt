@@ -13,7 +13,7 @@
 汇总区（AI 维护时自动刷新）
 ====================================================================
 
-当前版本：v1.19.3（2026-12-13）
+当前版本：v1.20.0（2026-12-13）
 
 本月统计（2026-12）
 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
@@ -21,7 +21,7 @@
 
 类型        数量    其中进行中
 --------------------------------
-新增        25      0
+新增        26      1
 修改        18      0
 修复        18      0
 重构        0       0
@@ -30,20 +30,62 @@
 回滚        0       0
 升级        0       0
 --------------------------------
-合计        68      0
+合计        69      1
 
 进行中 / 待验证清单
-- 无
+- v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，
+  uuid_answer / uuid_kill / uuid_hold / uuid_audio / uuid_transfer / originate
+  的实际下发与「坐席分机 → 通道」匹配规则待现场验证
+  （当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 
 最近 5 条变更
-当前累计变更 71 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+当前累计变更 72 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 日期          版本      标题                                    类型    状态
 --------------------------------------------------------------------------
+2026-12-13    v1.20.0   坐席软电话 WS 通话动作 + ESL 白名单    新增    待验证
 2026-12-13    v1.19.3   话单统计新增按天/context/TOP 聚合      新增    已完成
 2026-12-13    v1.19.2   配置本机 MySQL 数据源恢复 /skills 接口  配置    已完成
 2026-12-13    v1.19.1   修复状态变更历史重复记录（set 双写）  修复    已完成
 2026-12-13    v1.19.1   配置 CacheRedis.Pass 修复 Redis NOAUTH 配置    已完成
-2026-12-13    v1.19.0   新增队列技能要求覆盖自检                新增    已完成
+
+====================================================================
+
+v1.20.0（2026-12-13）
+
+新增坐席软电话通话控制（WS 动作 + ESL 命令白名单）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/callctl/callctl.go、internal/callctl/callctl_test.go、
+  internal/ws/calls.go、internal/ws/calls_test.go、internal/ws/hub.go、
+  internal/ws/actions.go、api/v1/fspbx/internal/svc/servicecontext.go
+- 变更内容：
+  - 新增 internal/callctl 包，把 FreeSWITCH 通话控制收敛为固定命令白名单：
+    Answer→uuid_answer <uuid>；Hangup→uuid_kill <uuid> <cause>；
+    Hold→uuid_hold [off] <uuid>；Mute→uuid_audio <uuid> start read mute|stop；
+    Transfer→uuid_transfer <uuid> <dest>；
+    MakeCall→bgapi originate {pbx_agent_no,pbx_caller_id}user/<extension> &bridge(user/<dest>)。
+    入参全部走白名单正则（uuid、可拨号串、主叫号、工号），-ERR 回复转业务错误。
+  - 通道归属校验：Channels 用 show channels as json 按坐席绑定分机匹配
+    cid_num/dest/presence_id/name，并按 call_uuid 补全桥接 b-leg（迭代到不动点）；
+    控制动作前强制校验 callUuid 属于该坐席，越权返回「通道不属于当前坐席」。
+  - WS 网关新增 9 个动作：callinfo、answer、hangup、hold、unhold、mute、unmute、
+    transfer、makecall；inbound 新增 callUuid/dest/cause/callerId；
+    控制成功回推 call_result + call_info（面板无需轮询）。
+  - 权限与前置校验：控制器未注入（ESL 未配置）→「通话控制未启用」；
+    未指定 agentNo / 未 login / 坐席未绑定分机一律拒绝；
+    动作仍受现有 WS.Actions 白名单与单连接令牌桶限流约束。
+- 原因/背景：P1 要求坐席工具条升级为软电话面板（接听/挂断/保持/静音/转接/外呼），
+  但前端不能直连 fs/api，否则等于把任意 ESL 命令暴露给浏览器。
+- 结果/影响：go build ./...、go vet ./internal/callctl/ ./internal/ws/ 通过；
+  go test ./internal/callctl/ ./internal/ws/ -count=1 通过（callctl 8 组、ws 通话动作 7 组）；
+  本机重启 API 后用 WS 冒烟验证：status 返回 21 个动作含全部软电话动作，
+  callinfo/hangup/makecall 均按预期返回「通话控制未启用：ESL 未连接 FreeSWITCH：esl disabled」。
+- 状态：已完成（运行时待验证）
+- 关联：前端 v0.9.0 坐席软电话面板（fspbx-app docs/CHANGELOG.md）
+- 备注/风险：本机 ESL 未启用，命令实际下发未在真实 FreeSWITCH 上验证；
+  Channels 的通道归属依赖 show channels 列（cid_num/dest/presence_id/name/call_uuid）
+  与分机号可对应，建议 dialplan 统一设置 presence_id=<分机>@<domain>，否则可能查不到坐席通道；
+  MakeCall 依赖 user/<extension> 目录端点可拨。
 
 ====================================================================
 

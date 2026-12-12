@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fspbx/internal/acd"
+	"fspbx/internal/callctl"
 	"fspbx/internal/pbx/model"
 
 	"github.com/shuguocloud/go-zero/core/logx"
@@ -29,6 +30,18 @@ type SkillResolver interface {
 	AgentGroupKeys(ctx context.Context, agentNo string) ([]string, error)
 }
 
+// CallControl 通话控制能力（由 internal/callctl.Controller 实现，可选）。
+// 只暴露语义化动作，前端无法据此下发任意 ESL 命令。
+type CallControl interface {
+	Channels(ctx context.Context, agentNo, extension string) ([]callctl.Channel, error)
+	Answer(ctx context.Context, agentNo, extension, uuid string) (string, error)
+	Hangup(ctx context.Context, agentNo, extension, uuid, cause string) (string, error)
+	Hold(ctx context.Context, agentNo, extension, uuid string, on bool) (string, error)
+	Mute(ctx context.Context, agentNo, extension, uuid string, on bool) (string, error)
+	Transfer(ctx context.Context, agentNo, extension, uuid, dest string) (string, error)
+	MakeCall(ctx context.Context, agentNo, extension, dest, callerId string) (string, error)
+}
+
 // inbound 坐席上行信令。
 type inbound struct {
 	Action    string `json:"action"`
@@ -36,6 +49,12 @@ type inbound struct {
 	Extension string `json:"extension,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 	Limit     int64  `json:"limit,omitempty"`
+
+	// P1 软电话：通话控制参数
+	CallUuid string `json:"callUuid,omitempty"`
+	Dest     string `json:"dest,omitempty"`
+	Cause    string `json:"cause,omitempty"`
+	CallerId string `json:"callerId,omitempty"`
 }
 
 // outbound 下行事件。
@@ -85,6 +104,7 @@ type Hub struct {
 	engine    *acd.Engine
 	resolver  AgentResolver
 	skills    SkillResolver
+	calls     CallControl
 	actions   *actionRegistry
 	rateLimit int64 // 单连接每秒动作数，<=0 表示不限流
 	rateBurst int64 // 单连接允许的瞬时突发数
@@ -127,6 +147,22 @@ func (h *Hub) SetSkillResolver(resolver SkillResolver) {
 	defer h.mu.Unlock()
 
 	h.skills = resolver
+}
+
+// SetCallControl 注入通话控制能力（ESL 可用时注入，未注入时通话动作直接报错）。
+func (h *Hub) SetCallControl(cc CallControl) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.calls = cc
+}
+
+// callControl 读取通话控制能力（未注入时为 nil）。
+func (h *Hub) callControl() CallControl {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	return h.calls
 }
 
 // SetRateLimit 设置单连接动作限流（令牌桶）；rate<=0 或 burst<=0 表示不限流。

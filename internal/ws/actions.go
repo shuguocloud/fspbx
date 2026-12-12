@@ -81,6 +81,17 @@ func (h *Hub) buildRegistry() *actionRegistry {
 	r.register("waiting", "查询队列等待列表", h.handleWaiting)
 	r.register("overview", "查询 ACD 全局概览", h.handleOverview)
 
+	// P1 软电话：通话控制（经 internal/callctl 命令白名单，ESL 未配置时不可用）
+	r.register("callinfo", "软电话：查询坐席当前通话通道", h.handleCallInfo)
+	r.register("answer", "软电话：接听当前来电（callUuid）", h.handleAnswer)
+	r.register("hangup", "软电话：挂断（callUuid，可选 cause）", h.handleHangup)
+	r.register("hold", "软电话：通话保持（callUuid）", h.handleHold)
+	r.register("unhold", "软电话：取消保持（callUuid）", h.handleUnhold)
+	r.register("mute", "软电话：静音坐席上行（callUuid）", h.handleMute)
+	r.register("unmute", "软电话：取消静音（callUuid）", h.handleUnmute)
+	r.register("transfer", "软电话：盲转到 dest（callUuid + dest）", h.handleTransfer)
+	r.register("makecall", "软电话：外呼 dest，先振铃坐席分机", h.handleMakeCall)
+
 	return r
 }
 

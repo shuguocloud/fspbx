@@ -7,10 +7,13 @@ func TestActionRegistry(t *testing.T) {
 	h := NewHub(nil, nil)
 
 	specs := h.ActionSpecs()
-	if len(specs) < 12 {
-		t.Fatalf("expect at least 12 actions, got %d", len(specs))
+	if len(specs) < 21 {
+		t.Fatalf("expect at least 21 actions, got %d", len(specs))
 	}
-	for _, name := range []string{"login", "logout", "pause", "resume", "ready", "wrapup", "stat", "status", "queues", "waiting", "overview", "ping"} {
+	for _, name := range []string{
+		"login", "logout", "pause", "resume", "ready", "wrapup", "stat", "status", "queues", "waiting", "overview", "ping",
+		"callinfo", "answer", "hangup", "hold", "unhold", "mute", "unmute", "transfer", "makecall",
+	} {
 		if _, ok := h.actions.lookup(name); !ok {
 			t.Errorf("action %s not registered", name)
 		}
