@@ -52,6 +52,10 @@ func resetIdle(t *testing.T, e *Engine, ctx context.Context, queueNo, agentNo st
 	if err := e.AddAgentToQueue(ctx, queueNo, agentNo); err != nil {
 		t.Fatalf("re-add agent %s: %v", agentNo, err)
 	}
+	// 固定 score，保证多坐席场景下 ZSET 顺序稳定（避免同毫秒入队导致用例抖动）
+	if _, err := e.rds.ZaddCtx(ctx, e.queueAgentsKey(queueNo), 1, agentNo); err != nil {
+		t.Fatalf("pin agent %s score: %v", agentNo, err)
+	}
 }
 
 // TestMatchClaimBusyAgent 验证撮合脚本的原子占位：命中后坐席置忙并移出可用集合，
@@ -191,6 +195,65 @@ func TestRoundRobinStrategy(t *testing.T) {
 	}
 	if second.AgentNo == first.AgentNo {
 		t.Fatalf("round-robin assigned same agent twice: %s", first.AgentNo)
+	}
+}
+
+// TestReconcileStaleBusy 验证超过 StaleBusySeconds 仍为通话中的坐席被兜底释放（审计 011）。
+func TestReconcileStaleBusy(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	if err := e.SetAgentState(ctx, AgentState{
+		AgentNo:   "a1",
+		Status:    StatusBusy,
+		UpdatedAt: nowMs() - 8000*1000,
+	}); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+
+	res, err := e.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(res.ReleasedAgents) != 1 || res.ReleasedAgents[0].AgentNo != "a1" {
+		t.Fatalf("expected a1 released, got %+v", res.ReleasedAgents)
+	}
+
+	st, err := e.GetAgentState(ctx, "a1")
+	if err != nil || st == nil || st.Status != StatusIdle {
+		t.Fatalf("agent should be released to idle: %+v err=%v", st, err)
+	}
+}
+
+// TestReconcileOrphanWaiting 验证跟踪记录已过期（ESL 断线丢失挂断）的等待呼叫被清理（审计 011）。
+func TestReconcileOrphanWaiting(t *testing.T) {
+	e, ctx, rds := newTestEngine(t)
+
+	if err := e.SetQueueConfig(ctx, "600", QueueConfig{Enabled: 1}); err != nil {
+		t.Fatalf("set queue config: %v", err)
+	}
+	if _, err := e.Enqueue(ctx, "600", "call-lost", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	// 模拟跟踪记录 TTL 过期：等待成员还在，但 acd:call:{uuid} 已不存在
+	if _, err := rds.DelCtx(ctx, e.callKey("call-lost")); err != nil {
+		t.Fatalf("del call key: %v", err)
+	}
+
+	res, err := e.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(res.OrphanCalls) != 1 || res.OrphanCalls[0].CallUuid != "call-lost" {
+		t.Fatalf("unexpected orphan calls: %+v", res.OrphanCalls)
+	}
+
+	waiting, err := rds.ZcardCtx(ctx, e.queueWaitingKey("600"))
+	if err != nil || waiting != 0 {
+		t.Fatalf("waiting should be empty: n=%d err=%v", waiting, err)
+	}
+	counters, err := e.DailyCounters(ctx, "600")
+	if err != nil || counters.Abandoned != 1 {
+		t.Fatalf("abandoned should be 1: %+v err=%v", counters, err)
 	}
 }
 

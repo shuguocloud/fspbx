@@ -43,6 +43,9 @@ type Config struct {
 		ServiceLevelSeconds int64 `json:",default=20"`
 		// StatsTTLSeconds 队列当日统计过期时间（秒），默认 259200（3 天）
 		StatsTTLSeconds int64 `json:",default=259200"`
+		// StaleBusySeconds 通话中坐席兜底释放阈值（秒），默认 7200；
+		// ESL 断线丢失挂断事件时，超过该时长仍为 busy 的坐席由对账任务释放
+		StaleBusySeconds int64 `json:",default=7200"`
 	}
 
 	// WS 坐席工具条 WebSocket 网关配置。

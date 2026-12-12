@@ -49,6 +49,9 @@ type Config struct {
 	ServiceLevelSeconds int64
 	// StatsTTLSeconds 队列当日统计数据过期时间（秒），默认 259200（3 天）
 	StatsTTLSeconds int64
+	// StaleBusySeconds 通话中坐席的兜底释放阈值（秒），默认 7200；
+	// ESL 断线导致挂断事件丢失时，超过该时长仍为 busy 的坐席由对账任务释放（审计 011）
+	StaleBusySeconds int64
 }
 
 // AgentState 坐席运行态快照（存 Redis HASH）。
@@ -144,6 +147,8 @@ type Overview struct {
 	// TotalAgents 已登录坐席总数；Agents 为采样列表，超过上限时 Truncated=true（审计 024）
 	TotalAgents int  `json:"totalAgents"`
 	Truncated   bool `json:"truncated"`
+	// OrphanParkToday 当日缺少 pbx_queue_no 的 park 次数（dialplan 约定缺失/异常，审计 011）
+	OrphanParkToday int `json:"orphanParkToday"`
 }
 
 // matchScript 原子撮合（技能感知 + 技能路由 + 分配策略）：
@@ -318,6 +323,9 @@ func NewEngine(rds *redis.Redis, cfg Config) *Engine {
 	if cfg.StatsTTLSeconds <= 0 {
 		cfg.StatsTTLSeconds = 259200
 	}
+	if cfg.StaleBusySeconds <= 0 {
+		cfg.StaleBusySeconds = 7200
+	}
 
 	return &Engine{rds: rds, cfg: cfg}
 }
@@ -401,6 +409,11 @@ func (e *Engine) queueRRKey(queueNo string) string {
 // callsKey 当日坐席分配计数 HASH（field=agentNo，value=分配次数），fewest-calls 使用。
 func (e *Engine) callsKey() string {
 	return e.cfg.Prefix + ":calls:" + time.Now().Format("20060102")
+}
+
+// orphanParkKey 当日缺少 pbx_queue_no 的 park 计数（审计 011）。
+func (e *Engine) orphanParkKey() string {
+	return e.cfg.Prefix + ":stats:orphan_park:" + time.Now().Format("20060102")
 }
 
 // agentKeyPrefix 坐席状态 key 前缀（技能感知撮合脚本内拼接 agentNo 用）。
@@ -1193,6 +1206,106 @@ func (e *Engine) ExpireWaiting(ctx context.Context, limit int64) ([]ExpiredCall,
 	return out, nil
 }
 
+// ReconcileResult 一次对账结果（审计 011）。
+type ReconcileResult struct {
+	// ReleasedAgents 超过 StaleBusySeconds 仍为通话中、被兜底释放的坐席
+	ReleasedAgents []AgentState `json:"releasedAgents"`
+	// OrphanCalls 跟踪记录已过期（ESL 断线丢失挂断事件）但仍滞留在等待队列的呼叫
+	OrphanCalls []ExpiredCall `json:"orphanCalls"`
+}
+
+// Reconcile 兜底对账：ESL 断线期间丢失的挂断事件无法补偿，靠定时扫描收敛状态。
+//  1. 通话中且 updated_at 超过 StaleBusySeconds 的坐席 → ReleaseAgent（进入话后处理或空闲）；
+//  2. 等待队列中跟踪记录已过期（acd:call:{uuid} 不存在）的成员 → 移出并计入放弃。
+func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	now := nowMs()
+	out := &ReconcileResult{}
+
+	states, err := e.AgentStates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range states {
+		if st.Status != StatusBusy {
+			continue
+		}
+		if now-st.UpdatedAt <= e.cfg.StaleBusySeconds*1000 {
+			continue
+		}
+		released, err := e.ReleaseAgent(ctx, st.AgentNo)
+		if err != nil || released == nil {
+			continue
+		}
+		out.ReleasedAgents = append(out.ReleasedAgents, *released)
+	}
+
+	queues, err := e.ListQueues(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, queueNo := range queues {
+		key := e.queueWaitingKey(queueNo)
+		members, err := e.rds.ZrangeCtx(ctx, key, 0, -1)
+		if err != nil {
+			continue
+		}
+		for _, member := range members {
+			callUuid, caller := member, ""
+			if idx := strings.Index(member, "|"); idx > 0 {
+				callUuid, caller = member[:idx], member[idx+1:]
+			}
+			info, err := e.GetCall(ctx, callUuid)
+			if err != nil || info != nil {
+				continue
+			}
+			if _, err := e.rds.ZremCtx(ctx, key, member); err != nil {
+				continue
+			}
+			_ = e.incrDaily(ctx, queueNo, statFieldAbandoned, 1)
+			out.OrphanCalls = append(out.OrphanCalls, ExpiredCall{
+				QueueNo:  queueNo,
+				CallUuid: callUuid,
+				Caller:   caller,
+			})
+		}
+	}
+
+	return out, nil
+}
+
+// RecordOrphanPark 记录一次缺少 pbx_queue_no 的 park 事件（dialplan 约定缺失/异常）。
+func (e *Engine) RecordOrphanPark(ctx context.Context) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	key := e.orphanParkKey()
+	if _, err := e.rds.IncrCtx(ctx, key); err != nil {
+		return err
+	}
+
+	return e.rds.ExpireCtx(ctx, key, int(e.cfg.StatsTTLSeconds))
+}
+
+// OrphanParkToday 返回当日异常 park 次数，Redis 不可用时返回 0。
+func (e *Engine) OrphanParkToday(ctx context.Context) int {
+	if e.available() != nil {
+		return 0
+	}
+
+	val, err := e.rds.GetCtx(ctx, e.orphanParkKey())
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(val)
+
+	return n
+}
+
 // Match 执行一次原子撮合。无等待呼叫或无可分配坐席时 Matched=false。
 func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error) {
 	if err := e.available(); err != nil {
@@ -1378,6 +1491,7 @@ func (e *Engine) Overview(ctx context.Context) (*Overview, error) {
 		return ov, err
 	}
 	ov.Truncated = totalAgents > len(agentNos)
+	ov.OrphanParkToday = e.OrphanParkToday(ctx)
 	for _, agentNo := range agentNos {
 		st, err := e.GetAgentState(ctx, agentNo)
 		if err != nil || st == nil {

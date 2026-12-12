@@ -51,6 +51,8 @@ Acd:
   ServiceLevelSeconds: 20
   # 队列当日统计过期时间（秒）
   StatsTTLSeconds: 259200
+  # 通话中坐席兜底释放阈值（秒）：ESL 断线丢失挂断事件时，超过该时长仍 busy 的坐席由对账任务释放
+  StaleBusySeconds: 7200
 
 # 坐席工具条 WebSocket 网关：动作白名单（留空表示允许全部内置动作）
 WS:

@@ -2,9 +2,15 @@ package acdbridge
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"testing"
+	"time"
 
+	"fspbx/internal/acd"
 	"fspbx/internal/esl"
+
+	"github.com/shuguocloud/go-zero/core/stores/redis"
 )
 
 // TestHandleEventNilEngineSafe 引擎缺失（Redis 未配置）时事件处理必须安全跳过。
@@ -90,5 +96,81 @@ func TestFirstNonEmpty(t *testing.T) {
 	}
 	if got := firstNonEmpty("", " "); got != "" {
 		t.Errorf("firstNonEmpty all blank = %q", got)
+	}
+}
+
+// newTestDispatcher 创建带独立 key 前缀的 Dispatcher（无 hub / 无坐席注册表）。
+// 依赖本机 Redis；未配置 TEST_REDIS_PASS 或 Redis 不可达时自动跳过。
+func newTestDispatcher(t *testing.T) (*Dispatcher, *acd.Engine, context.Context) {
+	t.Helper()
+
+	rds, err := redis.NewRedis(redis.RedisConf{Host: "127.0.0.1:6379", Type: "node", Pass: os.Getenv("TEST_REDIS_PASS")})
+	if err != nil {
+		t.Skipf("redis unavailable: %v", err)
+	}
+	if !rds.Ping() {
+		t.Skip("redis ping failed")
+	}
+
+	prefix := fmt.Sprintf("acdtest:%d", time.Now().UnixNano())
+	engine := acd.NewEngine(rds, acd.Config{Prefix: prefix})
+	ctx := context.Background()
+	t.Cleanup(func() {
+		keys, _ := rds.KeysCtx(ctx, prefix+"*")
+		if len(keys) > 0 {
+			_, _ = rds.DelCtx(ctx, keys...)
+		}
+	})
+
+	return NewDispatcher(engine, nil, nil, nil), engine, ctx
+}
+
+// TestHangupBridgeLegFallback 验证 B 腿挂断事件可通过 variable_bridge_uuid 反查 A 腿并释放坐席（审计 011）。
+func TestHangupBridgeLegFallback(t *testing.T) {
+	d, engine, ctx := newTestDispatcher(t)
+
+	if err := engine.SetAgentState(ctx, acd.AgentState{AgentNo: "a1", Status: acd.StatusIdle}); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	if _, err := engine.Enqueue(ctx, "600", "leg-A", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if err := engine.BindCallAgent(ctx, "leg-A", "600", "a1"); err != nil {
+		t.Fatalf("bind agent: %v", err)
+	}
+	if err := engine.SetAgentState(ctx, acd.AgentState{AgentNo: "a1", Status: acd.StatusBusy}); err != nil {
+		t.Fatalf("set agent busy: %v", err)
+	}
+
+	// B 腿挂断：unique-id 与入队时的 A 腿不同，需借助 variable_bridge_uuid 反查
+	d.HandleEvent(ctx, esl.Event{
+		Name: "CHANNEL_HANGUP_COMPLETE",
+		Headers: map[string]string{
+			"unique-id":            "leg-B",
+			"variable_bridge_uuid": "leg-A",
+		},
+	})
+
+	info, err := engine.GetCall(ctx, "leg-A")
+	if err != nil || info != nil {
+		t.Fatalf("call should be released: %+v err=%v", info, err)
+	}
+	st, err := engine.GetAgentState(ctx, "a1")
+	if err != nil || st == nil || st.Status != acd.StatusIdle {
+		t.Fatalf("agent should be idle after B-leg hangup: %+v err=%v", st, err)
+	}
+}
+
+// TestOrphanParkCount 验证缺少 pbx_queue_no 的 park 会累计异常计数（审计 011）。
+func TestOrphanParkCount(t *testing.T) {
+	d, engine, ctx := newTestDispatcher(t)
+
+	d.HandleEvent(ctx, esl.Event{
+		Name:    "CHANNEL_PARK",
+		Headers: map[string]string{"unique-id": "park-1"},
+	})
+
+	if got := engine.OrphanParkToday(ctx); got != 1 {
+		t.Fatalf("orphan park count = %d, want 1", got)
 	}
 }
