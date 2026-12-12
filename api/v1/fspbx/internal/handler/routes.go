@@ -180,6 +180,11 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Path:    "/api/v1/cdrs/stats",
 				Handler: cdr.CdrStatsHandler(serverCtx),
 			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/cdrs/export",
+				Handler: cdr.CdrExportHandler(serverCtx),
+			},
 		},
 	)
 

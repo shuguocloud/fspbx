@@ -13,7 +13,7 @@
 汇总区（AI 维护时自动刷新）
 ====================================================================
 
-当前版本：v1.22.0（2026-12-13）
+当前版本：v1.23.0（2026-12-13）
 
 本月统计（2026-12）
 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
@@ -21,7 +21,7 @@
 
 类型        数量    其中进行中
 --------------------------------
-新增        28      2
+新增        29      2
 修改        18      0
 修复        18      0
 重构        0       0
@@ -30,7 +30,7 @@
 回滚        0       0
 升级        0       0
 --------------------------------
-合计        71      2
+合计        72      2
 
 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，
@@ -41,14 +41,55 @@
   但 eavesdrop 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 最近 5 条变更
-当前累计变更 74 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+当前累计变更 75 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 日期          版本      标题                                    类型    状态
 --------------------------------------------------------------------------
+2026-12-13    v1.23.0   话单查询/统计增强 + 服务端 CSV 导出     新增    已完成
 2026-12-13    v1.22.0   用户/角色/审计日志（DB 化 + RBAC + 审计） 新增  已完成
 2026-12-13    v1.21.0   实时通话监控与监听/强插/强拆（RBAC）  新增    待验证
 2026-12-13    v1.20.0   坐席软电话 WS 通话动作 + ESL 白名单    新增    待验证
 2026-12-13    v1.19.3   话单统计新增按天/context/TOP 聚合      新增    已完成
-2026-12-13    v1.19.2   配置本机 MySQL 数据源恢复 /skills 接口  配置    已完成
+
+====================================================================
+
+v1.23.0（2026-12-13）
+
+新增话单查询与导出增强（服务端 CSV + 新筛选与统计维度）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/pbx/repo/cdr_repo.go、
+  internal/pbx/repo/cdr_repo_test.go、internal/pbx/service/{cdr_service,permission}.go、
+  api/v1/fspbx/internal/{types/pbx.go,logic/cdr/cdr.go,logic/cdr/export.go,
+  logic/cdr/export_test.go,handler/cdr/cdr.go,handler/routes.go,
+  middleware/rbac.go}、api/v1/fspbx/doc/fspbx.api、
+  docs/P1_Cdr_Query_Export_2026-12-13.md
+- 变更内容：
+  - 查询条件扩展：主叫/被叫改为 LIKE 模糊匹配（%/_/! 转义），新增
+    hangupCause 精确匹配、answered（true/false 接通状态）、minBillsec
+    （最短计费时长）筛选；非法 answered 与负数返回 10002。
+  - 统计扩展：CdrStats 新增 answerRate（接通率百分比）、avgDuration /
+    avgBillsec（平均时长）、byHour（0~23 固定 24 桶，无数据补 0，
+    排除 start_stamp 为空的话单）。
+  - 新增 GET /api/v1/cdrs/export：repo.Each 每批 1000 行按键集顺序遍历，
+    流式输出 CSV（UTF-8 BOM、CRLF、= + - @ 前缀防公式注入），单次上限
+    5 万行，文件名 cdr-YYYYMMDD-HHmmss.csv；参数错误在写响应头前返回 JSON，
+    流式阶段错误只记日志。
+  - RBAC 与权限点：导出接口虽为 GET 但要求 operator+，
+    permission.go 为 operator 新增 cdr.export。
+- 原因/背景：P1-4 要求运营可按更多维度核对通话并导出全量话单；原前端
+  逐页抓取导出最多 5000 条且导出无权限收口，统计口径也缺接通率与时段分布。
+- 结果/影响：go build ./...、go vet ./internal/... ./api/... 通过；
+  新增 repo/logic 单测与既有 ./internal/callctl ./internal/ws 全部通过。
+  运行时冒烟（3 条演示话单）：stats 返回 answerRate=66.67 avgDuration=68.33
+  avgBillsec=59 与 24 桶 byHour；caller=100 模糊 3 条、answered=false 1 条、
+  minBillsec=100 1 条、hangupCause=NO_ANSWER 1 条；导出 HTTP 200、BOM 正确、
+  3 行数据与空应答时间正确；operator 导出 200、viewer 导出 403；
+  answered=maybe 返回 10002。
+- 状态：已完成
+- 关联：前端 v0.11.0「话单查询与导出」；docs/P1_Cdr_Query_Export_2026-12-13.md
+- 备注/风险：导出上限 5 万行未做大数据量压测；深分页为 LIMIT/OFFSET，
+  更大数据量建议改游标；真实 FreeSWITCH 话单的挂断原因枚举与空 start_stamp
+  比例未覆盖。
 
 ====================================================================
 

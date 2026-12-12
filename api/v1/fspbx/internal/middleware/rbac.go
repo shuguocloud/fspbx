@@ -64,6 +64,10 @@ func requiredRank(method, path string) int {
 	if strings.HasPrefix(path, "/api/v1/audit-logs") {
 		return rankAdmin
 	}
+	// 话单导出属批量导出敏感操作，虽为 GET 但要求 operator 及以上。
+	if path == "/api/v1/cdrs/export" {
+		return rankOperator
+	}
 	if method == http.MethodPost && callKillPattern.MatchString(path) {
 		return rankAdmin
 	}

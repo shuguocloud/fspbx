@@ -163,6 +163,9 @@ type ListCdrsReq struct {
 	Caller      string `form:"caller,optional"`
 	Destination string `form:"destination,optional"`
 	Context     string `form:"context,optional"`
+	HangupCause string `form:"hangupCause,optional"`
+	Answered    string `form:"answered,optional"`
+	MinBillsec  int64  `form:"minBillsec,optional"`
 }
 
 type ListCdrsResp struct {
@@ -178,10 +181,25 @@ type CdrStatsReq struct {
 	Caller      string `form:"caller,optional"`
 	Destination string `form:"destination,optional"`
 	Context     string `form:"context,optional"`
+	HangupCause string `form:"hangupCause,optional"`
+	Answered    string `form:"answered,optional"`
+	MinBillsec  int64  `form:"minBillsec,optional"`
 }
 
 type CdrStatsResp struct {
 	Stats *repo.CdrStats `json:"stats"`
+}
+
+// CdrExportReq 话单导出条件（与列表筛选一致，无分页；服务端流式输出 CSV）。
+type CdrExportReq struct {
+	StartTime   string `form:"startTime,optional"`
+	EndTime     string `form:"endTime,optional"`
+	Caller      string `form:"caller,optional"`
+	Destination string `form:"destination,optional"`
+	Context     string `form:"context,optional"`
+	HangupCause string `form:"hangupCause,optional"`
+	Answered    string `form:"answered,optional"`
+	MinBillsec  int64  `form:"minBillsec,optional"`
 }
 
 // ---------- FreeSWITCH 运维 ----------

@@ -255,6 +255,9 @@ type ListCdrsReq {
 	Caller      string `form:"caller,optional"`
 	Destination string `form:"destination,optional"`
 	Context     string `form:"context,optional"`
+	HangupCause string `form:"hangupCause,optional"`
+	Answered    string `form:"answered,optional"`
+	MinBillsec  int64  `form:"minBillsec,optional"`
 }
 
 type CdrStatsReq {
@@ -263,6 +266,21 @@ type CdrStatsReq {
 	Caller      string `form:"caller,optional"`
 	Destination string `form:"destination,optional"`
 	Context     string `form:"context,optional"`
+	HangupCause string `form:"hangupCause,optional"`
+	Answered    string `form:"answered,optional"`
+	MinBillsec  int64  `form:"minBillsec,optional"`
+}
+
+// CdrExportReq 导出条件与列表筛选一致（无分页，服务端流式返回 CSV）。
+type CdrExportReq {
+	StartTime   string `form:"startTime,optional"`
+	EndTime     string `form:"endTime,optional"`
+	Caller      string `form:"caller,optional"`
+	Destination string `form:"destination,optional"`
+	Context     string `form:"context,optional"`
+	HangupCause string `form:"hangupCause,optional"`
+	Answered    string `form:"answered,optional"`
+	MinBillsec  int64  `form:"minBillsec,optional"`
 }
 
 @server (
@@ -277,6 +295,10 @@ service fspbx-api {
 	@doc "话单统计"
 	@handler CdrStatsHandler
 	get /cdrs/stats (CdrStatsReq) returns (Response)
+
+	@doc "话单导出（流式 CSV）"
+	@handler CdrExportHandler
+	get /cdrs/export (CdrExportReq) returns (Response)
 }
 
 // ========================= XML 配置 =========================

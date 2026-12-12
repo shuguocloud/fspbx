@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -17,8 +18,13 @@ type CdrQuery struct {
 	Caller      string
 	Destination string
 	Context     string
-	Offset      int64
-	Limit       int64
+	HangupCause string
+	// Answered 接通状态过滤：nil 不限；true 仅已接通（answer_stamp 非空）；false 仅未接通。
+	Answered *bool
+	// MinBillsec 最短计费时长（秒），<=0 不限。
+	MinBillsec int64
+	Offset     int64
+	Limit      int64
 }
 
 // CdrStatItem 按挂断原因聚合的统计项。
@@ -46,15 +52,28 @@ type CdrDestItem struct {
 	Count       int64  `db:"cnt" json:"count"`
 }
 
+// CdrHourItem 按小时聚合的统计项，固定返回 0~23 共 24 个桶（无数据补 0）。
+type CdrHourItem struct {
+	Hour     int   `db:"hour" json:"hour"`
+	Total    int64 `db:"total" json:"total"`
+	Answered int64 `db:"answered" json:"answered"`
+}
+
 // CdrStats 话单汇总统计。
 type CdrStats struct {
-	Total       int64            `json:"total"`
-	Answered    int64            `json:"answered"`
-	NotAnswered int64            `json:"notAnswered"`
-	DurationSum int64            `json:"durationSum"`
-	BillsecSum  int64            `json:"billsecSum"`
+	Total       int64 `json:"total"`
+	Answered    int64 `json:"answered"`
+	NotAnswered int64 `json:"notAnswered"`
+	DurationSum int64 `json:"durationSum"`
+	BillsecSum  int64 `json:"billsecSum"`
+	// AnswerRate 接通率（百分比，保留两位小数）。
+	AnswerRate float64 `json:"answerRate"`
+	// AvgDuration / AvgBillsec 平均通话时长与平均计费时长（秒）。
+	AvgDuration float64          `json:"avgDuration"`
+	AvgBillsec  float64          `json:"avgBillsec"`
 	ByCause     []CdrStatItem    `json:"byCause"`
 	ByDay       []CdrDailyItem   `json:"byDay"`
+	ByHour      []CdrHourItem    `json:"byHour"`
 	ByContext   []CdrContextItem `json:"byContext"`
 	TopDest     []CdrDestItem    `json:"topDest"`
 }
@@ -71,6 +90,11 @@ func NewCdrRepo(conn sqlx.SqlConn) *CdrRepo {
 const cdrColumns = "uuid, caller_id_name, caller_id_number, destination_number, context," +
 	" start_stamp, answer_stamp, end_stamp, duration, billsec, hangup_cause"
 
+// likePattern 构造 LIKE 模糊匹配参数，转义 ! % _ 以免用户输入被当作通配符。
+func likePattern(s string) string {
+	return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s) + "%"
+}
+
 // buildWhere 构造 cdr 过滤条件，所有值均走占位符。
 func buildCdrWhere(q CdrQuery) (string, []interface{}) {
 	var (
@@ -86,16 +110,31 @@ func buildCdrWhere(q CdrQuery) (string, []interface{}) {
 		args = append(args, *q.EndTime)
 	}
 	if q.Caller != "" {
-		where = append(where, "caller_id_number = ?")
-		args = append(args, q.Caller)
+		where = append(where, "caller_id_number LIKE ? ESCAPE '!'")
+		args = append(args, likePattern(q.Caller))
 	}
 	if q.Destination != "" {
-		where = append(where, "destination_number = ?")
-		args = append(args, q.Destination)
+		where = append(where, "destination_number LIKE ? ESCAPE '!'")
+		args = append(args, likePattern(q.Destination))
 	}
 	if q.Context != "" {
 		where = append(where, "context = ?")
 		args = append(args, q.Context)
+	}
+	if q.HangupCause != "" {
+		where = append(where, "hangup_cause = ?")
+		args = append(args, q.HangupCause)
+	}
+	if q.Answered != nil {
+		if *q.Answered {
+			where = append(where, "answer_stamp IS NOT NULL")
+		} else {
+			where = append(where, "answer_stamp IS NULL")
+		}
+	}
+	if q.MinBillsec > 0 {
+		where = append(where, "billsec >= ?")
+		args = append(args, q.MinBillsec)
 	}
 
 	if len(where) == 0 {
@@ -103,6 +142,19 @@ func buildCdrWhere(q CdrQuery) (string, []interface{}) {
 	}
 
 	return " WHERE " + strings.Join(where, " AND "), args
+}
+
+// queryPage 按 end_stamp 倒序取一页话单，不执行 COUNT。
+func (r *CdrRepo) queryPage(ctx context.Context, cond string, args []interface{}, limit, offset int64) ([]model.Cdr, error) {
+	var rows []model.Cdr
+	listSQL := "SELECT " + cdrColumns + " FROM cdr" + cond +
+		" ORDER BY end_stamp DESC, uuid ASC LIMIT ? OFFSET ?"
+	listArgs := append(append([]interface{}{}, args...), limit, offset)
+	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
+		return nil, err
+	}
+
+	return rows, nil
 }
 
 // List 分页查询话单，按 end_stamp 倒序。
@@ -114,15 +166,42 @@ func (r *CdrRepo) List(ctx context.Context, q CdrQuery) ([]model.Cdr, int64, err
 		return nil, 0, err
 	}
 
-	var rows []model.Cdr
-	listSQL := "SELECT " + cdrColumns + " FROM cdr" + cond +
-		" ORDER BY end_stamp DESC, uuid ASC LIMIT ? OFFSET ?"
-	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
-	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
+	rows, err := r.queryPage(ctx, cond, args, q.Limit, q.Offset)
+	if err != nil {
 		return nil, 0, err
 	}
 
 	return rows, total, nil
+}
+
+// Each 按 end_stamp 倒序分批遍历命中话单，供流式导出使用，避免一次载入全量。
+func (r *CdrRepo) Each(ctx context.Context, q CdrQuery, batchSize int64, fn func([]model.Cdr) error) error {
+	if batchSize < 1 {
+		batchSize = 1000
+	}
+
+	cond, args := buildCdrWhere(q)
+	var offset int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		rows, err := r.queryPage(ctx, cond, args, batchSize, offset)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		if err := fn(rows); err != nil {
+			return err
+		}
+		if int64(len(rows)) < batchSize {
+			return nil
+		}
+		offset += int64(len(rows))
+	}
 }
 
 // Stats 统计话单总量、接通量、时长与挂断原因分布。
@@ -130,15 +209,19 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 	cond, args := buildCdrWhere(q)
 
 	var summary struct {
-		Total       int64 `db:"total"`
-		Answered    int64 `db:"answered"`
-		DurationSum int64 `db:"duration_sum"`
-		BillsecSum  int64 `db:"billsec_sum"`
+		Total       int64   `db:"total"`
+		Answered    int64   `db:"answered"`
+		DurationSum int64   `db:"duration_sum"`
+		BillsecSum  int64   `db:"billsec_sum"`
+		AvgDuration float64 `db:"avg_duration"`
+		AvgBillsec  float64 `db:"avg_billsec"`
 	}
 	summarySQL := "SELECT COUNT(*) AS total," +
 		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered," +
 		" COALESCE(SUM(duration), 0) AS duration_sum," +
-		" COALESCE(SUM(billsec), 0) AS billsec_sum FROM cdr" + cond
+		" COALESCE(SUM(billsec), 0) AS billsec_sum," +
+		" COALESCE(AVG(duration), 0) AS avg_duration," +
+		" COALESCE(AVG(billsec), 0) AS avg_billsec FROM cdr" + cond
 	if err := r.conn.QueryRowCtx(ctx, &summary, summarySQL, args...); err != nil {
 		return nil, err
 	}
@@ -163,6 +246,31 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 		byDay[i], byDay[j] = byDay[j], byDay[i]
 	}
 
+	// 按小时分布：固定 0~23 共 24 个桶，start_stamp 为空的话单不计入（无法定位小时）。
+	hourCond := cond
+	if hourCond == "" {
+		hourCond = " WHERE start_stamp IS NOT NULL"
+	} else {
+		hourCond += " AND start_stamp IS NOT NULL"
+	}
+	var hourRows []CdrHourItem
+	hourSQL := "SELECT HOUR(start_stamp) AS hour, COUNT(*) AS total," +
+		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM cdr" + hourCond +
+		" GROUP BY hour ORDER BY hour"
+	if err := r.conn.QueryRowsCtx(ctx, &hourRows, hourSQL, args...); err != nil {
+		return nil, err
+	}
+	hourMap := make(map[int]CdrHourItem, len(hourRows))
+	for _, h := range hourRows {
+		hourMap[h.Hour] = h
+	}
+	byHour := make([]CdrHourItem, 0, 24)
+	for h := 0; h < 24; h++ {
+		item := hourMap[h]
+		item.Hour = h
+		byHour = append(byHour, item)
+	}
+
 	// context 分布（队列/拨号计划维度）
 	var byContext []CdrContextItem
 	contextSQL := "SELECT context, COUNT(*) AS cnt FROM cdr" + cond +
@@ -179,14 +287,23 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 		return nil, err
 	}
 
+	var answerRate float64
+	if summary.Total > 0 {
+		answerRate = math.Round(float64(summary.Answered)/float64(summary.Total)*10000) / 100
+	}
+
 	return &CdrStats{
 		Total:       summary.Total,
 		Answered:    summary.Answered,
 		NotAnswered: summary.Total - summary.Answered,
 		DurationSum: summary.DurationSum,
 		BillsecSum:  summary.BillsecSum,
+		AnswerRate:  answerRate,
+		AvgDuration: math.Round(summary.AvgDuration*100) / 100,
+		AvgBillsec:  math.Round(summary.AvgBillsec*100) / 100,
 		ByCause:     byCause,
 		ByDay:       byDay,
+		ByHour:      byHour,
 		ByContext:   byContext,
 		TopDest:     topDest,
 	}, nil

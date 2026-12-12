@@ -29,7 +29,8 @@ func NewCdrLogic(ctx context.Context, svcCtx *svc.ServiceContext) *CdrLogic {
 }
 
 func (l *CdrLogic) List(req types.ListCdrsReq) (*types.ListCdrsResp, error) {
-	query, err := buildQuery(req.StartTime, req.EndTime, req.Caller, req.Destination, req.Context)
+	query, err := buildQuery(req.StartTime, req.EndTime, req.Caller, req.Destination, req.Context,
+		req.HangupCause, req.Answered, req.MinBillsec)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +48,8 @@ func (l *CdrLogic) List(req types.ListCdrsReq) (*types.ListCdrsResp, error) {
 }
 
 func (l *CdrLogic) Stats(req types.CdrStatsReq) (*types.CdrStatsResp, error) {
-	query, err := buildQuery(req.StartTime, req.EndTime, req.Caller, req.Destination, req.Context)
+	query, err := buildQuery(req.StartTime, req.EndTime, req.Caller, req.Destination, req.Context,
+		req.HangupCause, req.Answered, req.MinBillsec)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +63,8 @@ func (l *CdrLogic) Stats(req types.CdrStatsReq) (*types.CdrStatsResp, error) {
 	return &types.CdrStatsResp{Stats: stats}, nil
 }
 
-func buildQuery(startTime, endTime, caller, destination, cdrContext string) (*repo.CdrQuery, error) {
+func buildQuery(startTime, endTime, caller, destination, cdrContext, hangupCause, answered string,
+	minBillsec int64) (*repo.CdrQuery, error) {
 	start, err := common.ParseOptionalTime(startTime)
 	if err != nil {
 		return nil, service.ErrParam("CdrLogic", err.Error())
@@ -70,6 +73,13 @@ func buildQuery(startTime, endTime, caller, destination, cdrContext string) (*re
 	if err != nil {
 		return nil, service.ErrParam("CdrLogic", err.Error())
 	}
+	answeredFlag, err := parseAnswered(answered)
+	if err != nil {
+		return nil, err
+	}
+	if minBillsec < 0 {
+		return nil, service.ErrParam("CdrLogic", "minBillsec 不能为负数")
+	}
 
 	return &repo.CdrQuery{
 		StartTime:   start,
@@ -77,5 +87,24 @@ func buildQuery(startTime, endTime, caller, destination, cdrContext string) (*re
 		Caller:      strings.TrimSpace(caller),
 		Destination: strings.TrimSpace(destination),
 		Context:     strings.TrimSpace(cdrContext),
+		HangupCause: strings.TrimSpace(hangupCause),
+		Answered:    answeredFlag,
+		MinBillsec:  minBillsec,
 	}, nil
+}
+
+// parseAnswered 解析接通状态过滤值：空/all → 不限，true/1 → 已接通，false/0 → 未接通。
+func parseAnswered(v string) (*bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "all":
+		return nil, nil
+	case "true", "1":
+		b := true
+		return &b, nil
+	case "false", "0":
+		b := false
+		return &b, nil
+	default:
+		return nil, service.ErrParam("CdrLogic", "answered 仅支持 true/false")
+	}
 }

@@ -13,6 +13,9 @@ type CdrService struct {
 	repo *repo.CdrRepo
 }
 
+// MaxCdrExportRows 单次导出上限，避免一次导出拖垮数据库与浏览器。
+const MaxCdrExportRows int64 = 50000
+
 func NewCdrService(r *repo.CdrRepo) *CdrService {
 	return &CdrService{repo: r}
 }
@@ -51,4 +54,19 @@ func (s *CdrService) Stats(ctx context.Context, q repo.CdrQuery) (*repo.CdrStats
 	}
 
 	return s.repo.Stats(ctx, q)
+}
+
+// NormalizeQuery 补默认时间范围并校验先后顺序。
+// 导出场景需要先校验再写响应头，因此单独暴露。
+func (s *CdrService) NormalizeQuery(q *repo.CdrQuery) error {
+	return normalizeRange(q)
+}
+
+// Each 按 end_stamp 倒序分批遍历命中话单，供流式导出使用。
+func (s *CdrService) Each(ctx context.Context, q repo.CdrQuery, batchSize int64, fn func([]model.Cdr) error) error {
+	if err := normalizeRange(&q); err != nil {
+		return err
+	}
+
+	return s.repo.Each(ctx, q, batchSize, fn)
 }
