@@ -68,6 +68,10 @@ func requiredRank(method, path string) int {
 	if path == "/api/v1/cdrs/export" {
 		return rankOperator
 	}
+	// 录音含客户语音，下载要求 operator 及以上；列表保持 viewer 只读。
+	if path == "/api/v1/recordings/download" {
+		return rankOperator
+	}
 	// 话机配置预览会渲染分机注册密码，要求 operator 及以上。
 	if strings.HasPrefix(path, "/api/v1/devices/") && strings.HasSuffix(path, "/provision") {
 		return rankOperator

@@ -106,6 +106,17 @@ type Config struct {
 		SipPort   int64  `json:",default=5060"`
 	}
 
+	// Recording 录音文件管理：只读扫描录音目录，不落库。
+	// 文件名去扩展名后作为关联话单 UUID（FreeSWITCH record_session 默认命名）。
+	Recording struct {
+		// Enabled 是否启用录音管理
+		Enabled bool `json:",default=false"`
+		// Dir 录音根目录（FreeSWITCH 输出目录），留空时接口返回明确错误
+		Dir string `json:",optional"`
+		// MaxList 单次扫描最多返回的文件数，按修改时间倒序截断；0 使用默认 2000
+		MaxList int64 `json:",default=2000"`
+	}
+
 	Locate           string `json:",default=en,options=en|zh-CN"`
 	CorsAllowOrigins []string
 }

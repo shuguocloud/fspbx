@@ -18,10 +18,12 @@ var rolePermissions = map[string][]string{
 		"dialplan.view", "dialplan.add", "dialplan.edit", "dialplan.delete",
 		"lcr.view", "lcr.add", "lcr.edit", "lcr.delete",
 		"cdr.view", "cdr.export", "fs.view", "fs.operate",
+		"recording.view", "recording.download",
 	},
 	RoleViewer: {
 		"extension.view", "device.view", "agent.view", "queue.view", "skill.view",
 		"gateway.view", "xmlconfig.view", "dialplan.view", "lcr.view", "cdr.view", "fs.view",
+		"recording.view",
 	},
 }
 

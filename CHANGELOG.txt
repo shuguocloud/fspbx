@@ -13,7 +13,7 @@
 汇总区（AI 维护时自动刷新）
 ====================================================================
 
-当前版本：v1.24.0（2026-12-13）
+当前版本：v1.25.0（2026-12-13）
 
 本月统计（2026-12）
 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
@@ -21,7 +21,7 @@
 
 类型        数量    其中进行中
 --------------------------------
-新增        30      2
+新增        31      2
 修改        18      0
 修复        18      0
 重构        0       0
@@ -30,7 +30,7 @@
 回滚        0       0
 升级        0       0
 --------------------------------
-合计        73      2
+合计        74      2
 
 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，
@@ -41,14 +41,60 @@
   但 eavesdrop 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 最近 5 条变更
-当前累计变更 76 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+当前累计变更 77 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 日期          版本      标题                                    类型    状态
 --------------------------------------------------------------------------
+2026-12-13    v1.25.0   P2-2 录音管理（扫描+播放+Range 下载）    新增    已完成
 2026-12-13    v1.24.0   P2-1 话机自动配置（模板+渲染+签名下发）  新增   已完成
 2026-12-13    v1.23.0   话单查询/统计增强 + 服务端 CSV 导出     新增    已完成
 2026-12-13    v1.22.0   用户/角色/审计日志（DB 化 + RBAC + 审计） 新增  已完成
 2026-12-13    v1.21.0   实时通话监控与监听/强插/强拆（RBAC）  新增    待验证
-2026-12-13    v1.20.0   坐席软电话 WS 通话动作 + ESL 白名单    新增    待验证
+
+====================================================================
+
+v1.25.0（2026-12-13）
+
+新增录音管理（目录扫描 / 在线播放 / Range 下载）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/pbx/service/{recording_service,recording_service_test,
+  permission}.go、api/v1/fspbx/internal/{types/recording.go,logic/recording,
+  handler/recording,handler/routes.go,config/config.go,svc/servicecontext.go,
+  middleware/rbac.go}、api/v1/fspbx/etc/fspbx-api.yaml、
+  docs/P2_Recording_Management_2026-12-13.md
+- 变更内容：
+  - 新增 RecordingService：只读递归扫描录音目录（不建表），扩展名白名单
+    .wav/.mp3/.ogg，文件名去扩展名作为关联话单 UUID；支持按修改时间范围与
+    关键字（文件名/相对路径，忽略大小写）过滤，修改时间倒序后按 MaxList
+    截断并分页。
+  - 新增 GET /api/v1/recordings：返回 list/total/page/pageSize/dir；
+    Enabled=false、Dir 为空或目录不存在均返回 10002 并带明确文案；
+    startTime > endTime 返回 10002。
+  - 新增 GET /api/v1/recordings/download?path=：http.ServeContent 输出，
+    支持 Range（206 + Content-Range，便于拖动进度）；按扩展名设置
+    audio/wav|audio/mpeg|audio/ogg；Content-Disposition 使用 ASCII 兜底 +
+    RFC 5987 兼容中文名。
+  - 路径安全：拒绝空路径、绝对路径、盘符与 .. 穿越，解析结果必须落在
+    Recording.Dir 内；非白名单扩展名与不存在文件分别返回参数错误/记录不存在。
+  - 新增 Recording 配置段（Enabled/Dir/MaxList，默认关闭、MaxList=2000）。
+  - RBAC 与权限点：列表 viewer+ 只读；下载含客户语音，虽为 GET 但要求
+    operator+；operator 新增 recording.view/recording.download，
+    viewer 新增 recording.view。
+- 原因/背景：P2-2 要求客服与运维能按时间/文件名检索录音、在线试听并下载；
+  原有话单只存 UUID，无录音检索入口。
+- 结果/影响：gofmt 无输出；go build ./...、go vet ./internal/pbx/...
+  ./api/v1/fspbx/... 通过；新增 ./internal/pbx/service 录音单测（扩展名、
+  路径穿越、过滤、分页、排序、临时目录扫描、配置缺失），既有
+  ./internal/callctl ./internal/ws 全部通过。运行时（临时录音目录 2 个 wav +
+  1 个 txt）：admin 列表 total=2 且只返回 wav、relatedUuid/dir 正确；
+  关键字与时间范围过滤、startTime > endTime 10002、path=../secret.wav 10002；
+  operator 下载 200（audio/wav，16044 字节），Range: bytes=0-99 返回 206 与
+  Content-Range: bytes 0-99/16044；viewer 列表 200、下载 403。
+- 状态：已完成
+- 关联：前端 v0.13.0「录音管理」页；docs/P2_Recording_Management_2026-12-13.md
+- 备注/风险：未在真实 FreeSWITCH 录音目录验证命名与结构（按「文件名=话单
+  UUID」关联）；未压测十万级文件的扫描耗时（MaxList 只限制返回量，WalkDir
+  仍全量遍历）；路径校验未跟随符号链接；下载为明文 HTTP，生产建议 HTTPS。
 
 ====================================================================
 

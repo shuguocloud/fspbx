@@ -61,6 +61,8 @@ type ServiceContext struct {
 	DeviceService    *service.DeviceService
 	// P2-1：话机自动配置（模板 CRUD + 渲染 + 下发签名）
 	DeviceTemplateService *service.DeviceTemplateService
+	// P2-2：录音管理（只读扫描录音目录）
+	RecordingService *service.RecordingService
 	AgentService          *service.AgentService
 	QueueService          *service.QueueService
 	SkillService          *service.SkillService
@@ -196,6 +198,11 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		AgentService:     agentService,
 		QueueService:     service.NewQueueService(queueRepo, agentRepo),
 		SkillService:     skillService,
+		RecordingService: service.NewRecordingService(service.RecordingConfig{
+			Enabled: c.Recording.Enabled,
+			Dir:     c.Recording.Dir,
+			MaxList: c.Recording.MaxList,
+		}),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 
 		Acd:        acdEngine,

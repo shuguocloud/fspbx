@@ -100,3 +100,11 @@ Provisioning:
   Token: "change-me-provision-token"
   SipServer: 127.0.0.1
   SipPort: 5060
+
+# 录音管理：只读扫描录音目录（不建表），文件名去扩展名后作为关联话单 UUID
+Recording:
+  Enabled: true
+  # 录音根目录（FreeSWITCH record_session 输出目录）；留空时列表接口返回明确错误
+  Dir: ""
+  # 单次扫描最多返回的文件数，按修改时间倒序截断，避免超大目录拖垮接口
+  MaxList: 2000

@@ -18,6 +18,7 @@ import (
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
 	provision "fspbx/api/v1/fspbx/internal/handler/provision"
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
+	recording "fspbx/api/v1/fspbx/internal/handler/recording"
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
 	user "fspbx/api/v1/fspbx/internal/handler/user"
@@ -345,6 +346,14 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodDelete, Path: "/api/v1/device-templates/:id", Handler: provision.DeleteDeviceTemplateHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/devices/:deviceKey/provision", Handler: provision.DeviceProvisionHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/provision/:deviceKey", Handler: provision.ProvisionFileHandler(serverCtx)},
+		},
+	)
+
+	// P2-2：录音管理（只读扫描录音目录；下载携带 Range 支持播放拖动）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/recordings", Handler: recording.ListRecordingsHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/recordings/download", Handler: recording.DownloadRecordingHandler(serverCtx)},
 		},
 	)
 
