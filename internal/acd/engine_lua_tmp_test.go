@@ -257,6 +257,58 @@ func TestReconcileOrphanWaiting(t *testing.T) {
 	}
 }
 
+// TestReconcileLongCallNotReleased 验证超长通话按「实际通话开始时间」判断，不会被误释放（R2）。
+func TestReconcileLongCallNotReleased(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	if err := e.SetAgentState(ctx, AgentState{
+		AgentNo:       "a1",
+		Status:        StatusBusy,
+		UpdatedAt:     nowMs() - 9000*1000,
+		CallStartedAt: nowMs() - 60*1000,
+	}); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+
+	res, err := e.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(res.ReleasedAgents) != 0 {
+		t.Fatalf("long call should not be released: %+v", res.ReleasedAgents)
+	}
+}
+
+// TestLeaderElection 验证多实例 leader 租约（R1）。
+func TestLeaderElection(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	ok, err := e.AcquireLeadership(ctx, "instance-1", 5000)
+	if err != nil || !ok {
+		t.Fatalf("instance-1 should acquire: ok=%v err=%v", ok, err)
+	}
+	if !e.IsLeader(ctx) {
+		t.Fatal("instance-1 should be leader")
+	}
+	if e.LeaderInstance(ctx) != "instance-1" {
+		t.Fatalf("leader instance = %q", e.LeaderInstance(ctx))
+	}
+
+	ok, err = e.AcquireLeadership(ctx, "instance-2", 5000)
+	if err != nil {
+		t.Fatalf("acquire instance-2: %v", err)
+	}
+	if ok {
+		t.Fatal("instance-2 should not acquire while instance-1 holds lease")
+	}
+
+	// 原 leader 续租成功
+	ok, err = e.AcquireLeadership(ctx, "instance-1", 5000)
+	if err != nil || !ok {
+		t.Fatalf("instance-1 renew failed: ok=%v err=%v", ok, err)
+	}
+}
+
 // TestFewestCallsStrategy 验证 fewest-calls 优先选择当日分配次数最少的坐席。
 func TestFewestCallsStrategy(t *testing.T) {
 	e, ctx, _ := newTestEngine(t)

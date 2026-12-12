@@ -53,6 +53,15 @@ Acd:
   StatsTTLSeconds: 259200
   # 通话中坐席兜底释放阈值（秒）：ESL 断线丢失挂断事件时，超过该时长仍 busy 的坐席由对账任务释放
   StaleBusySeconds: 7200
+  # 业务允许的最长通话时长（秒），0 表示沿用 StaleBusySeconds；对账阈值取两者较大值
+  MaxCallSeconds: 0
+  # 多实例定时任务 leader 租约与续租间隔（秒）
+  LeaderLeaseSeconds: 30
+  LeaderRenewSeconds: 10
+  # 断线重连后的 FS 状态双向对账
+  ESLSyncEnabled: true
+  ESLSyncIntervalSeconds: 300
+  ESLSyncMaxChannels: 200
 
 # 坐席工具条 WebSocket 网关：动作白名单（留空表示允许全部内置动作）
 WS:

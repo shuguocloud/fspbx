@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +159,67 @@ func TestHangupBridgeLegFallback(t *testing.T) {
 	st, err := engine.GetAgentState(ctx, "a1")
 	if err != nil || st == nil || st.Status != acd.StatusIdle {
 		t.Fatalf("agent should be idle after B-leg hangup: %+v err=%v", st, err)
+	}
+}
+
+// fakeESL 模拟 ESL 查询，用于断线对账用例（R3）。
+type fakeESL struct {
+	channels string
+	vars     map[string]string
+}
+
+func (f *fakeESL) Api(_ context.Context, command string) (string, error) {
+	if command == "show channels as json" {
+		return f.channels, nil
+	}
+	if strings.HasPrefix(command, "uuid_getvar ") {
+		parts := strings.Fields(command)
+		if len(parts) >= 2 {
+			return f.vars[parts[1]], nil
+		}
+	}
+
+	return "", nil
+}
+
+func (f *fakeESL) SetOnConnect(func()) {}
+
+// TestSyncFromFSRecoversMissedEnqueue 验证断线期间丢失的入队事件可通过 FS 实际通道补偿（R3）。
+func TestSyncFromFSRecoversMissedEnqueue(t *testing.T) {
+	_, engine, ctx := newTestDispatcher(t)
+	d := NewDispatcher(engine, nil, nil, nil, WithESLSync(&fakeESL{
+		channels: `{"rows":[{"uuid":"call-fs","cid_num":"2001"}]}`,
+		vars:     map[string]string{"call-fs": "600"},
+	}, time.Minute, 10))
+
+	d.syncFromFS(ctx)
+
+	info, err := engine.GetCall(ctx, "call-fs")
+	if err != nil || info == nil || info.QueueNo != "600" {
+		t.Fatalf("missed call should be enqueued: %+v err=%v", info, err)
+	}
+}
+
+// TestSyncFromFSRemovesOrphanWaiting 验证 FS 已不存在的等待呼叫会被清理（R3）。
+func TestSyncFromFSRemovesOrphanWaiting(t *testing.T) {
+	_, engine, ctx := newTestDispatcher(t)
+	if _, err := engine.Enqueue(ctx, "600", "call-lost", "2002"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	d := NewDispatcher(engine, nil, nil, nil, WithESLSync(&fakeESL{
+		channels: `{"rows":[]}`,
+		vars:     map[string]string{},
+	}, time.Minute, 10))
+	d.syncFromFS(ctx)
+
+	info, err := engine.GetCall(ctx, "call-lost")
+	if err != nil || info != nil {
+		t.Fatalf("orphan call should be released: %+v err=%v", info, err)
+	}
+	calls, err := engine.WaitingCalls(ctx, "600", 10)
+	if err != nil || len(calls) != 0 {
+		t.Fatalf("waiting should be empty: %+v err=%v", calls, err)
 	}
 }
 

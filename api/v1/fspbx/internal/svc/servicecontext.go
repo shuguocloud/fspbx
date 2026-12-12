@@ -3,6 +3,8 @@ package svc
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 
 	"fspbx/api/v1/fspbx/internal/config"
@@ -62,6 +64,9 @@ type ServiceContext struct {
 func NewServiceContext(c config.Config) *ServiceContext {
 	store := dao.NewAdapter(c.Store.DriverName, c.Store.DataSource)
 
+	hostname, _ := os.Hostname()
+	instanceID := fmt.Sprintf("%s:%d", hostname, os.Getpid())
+
 	extensionRepo := repo.NewExtensionRepo(store)
 	xmlConfigRepo := repo.NewXmlConfigRepo(store)
 	lcrRepo := repo.NewLcrRepo(store)
@@ -101,6 +106,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		ServiceLevelSeconds: c.Acd.ServiceLevelSeconds,
 		StatsTTLSeconds:     c.Acd.StatsTTLSeconds,
 		StaleBusySeconds:    c.Acd.StaleBusySeconds,
+		MaxCallSeconds:      c.Acd.MaxCallSeconds,
 	})
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
@@ -117,7 +123,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		if c.ESL.Enabled {
 			eslEvents = eslClient.Events()
 		}
-		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslEvents)
+		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslEvents,
+			acdbridge.WithLeader(instanceID, c.Acd.LeaderLeaseSeconds*1000, time.Duration(c.Acd.LeaderRenewSeconds)*time.Second),
+			eslSyncOption(c, eslClient),
+		)
 	}
 
 	// xml_curl 未配置任何访问控制时提示风险：directory 响应包含分机明文密码（审计 020）
@@ -177,6 +186,15 @@ type stubCommon struct{}
 
 func (stubCommon) Ping(_ context.Context, _ *common.Request, _ ...grpc.CallOption) (*common.Response, error) {
 	return nil, errors.New("common rpc unavailable: etcd 未连接")
+}
+
+// eslSyncOption ESL 启用且配置开启时返回 FS 状态对账选项。
+func eslSyncOption(c config.Config, client *esl.Client) acdbridge.Option {
+	if !c.ESL.Enabled || !c.Acd.ESLSyncEnabled {
+		return func(*acdbridge.Dispatcher) {}
+	}
+
+	return acdbridge.WithESLSync(client, time.Duration(c.Acd.ESLSyncIntervalSeconds)*time.Second, int(c.Acd.ESLSyncMaxChannels))
 }
 
 // SyncQueuesToAcd 启动时把 pbx_queue 的启停与静态配置同步到 ACD 运行态，

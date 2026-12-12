@@ -77,6 +77,8 @@ type Client struct {
 	connected bool
 	lastErr   string
 	updatedAt time.Time
+	// onConnect 建链成功后的回调（用于断线重连后的状态对账，R3）
+	onConnect func()
 
 	writeMu sync.Mutex
 	cmdMu   sync.Mutex
@@ -217,6 +219,13 @@ func (c *Client) SofiaContact(ctx context.Context, user string) (string, error) 
 	return out, nil
 }
 
+// SetOnConnect 注册建链成功回调；回调在独立 goroutine 执行，避免阻塞事件读循环。
+func (c *Client) SetOnConnect(fn func()) {
+	c.mu.Lock()
+	c.onConnect = fn
+	c.mu.Unlock()
+}
+
 // run 连接循环，按 ReconnectInterval 重连。
 func (c *Client) run() {
 	for {
@@ -284,6 +293,14 @@ func (c *Client) connectAndServe() error {
 	c.updatedAt = time.Now()
 	c.mu.Unlock()
 	logx.Infof("esl connected: %s", c.cfg.Addr)
+
+	// 建链成功后异步触发对账回调（断线期间丢失的入队事件由 FS 实际状态补偿，R3）
+	c.mu.RLock()
+	onConnect := c.onConnect
+	c.mu.RUnlock()
+	if onConnect != nil {
+		go onConnect()
+	}
 
 	defer func() {
 		c.mu.Lock()

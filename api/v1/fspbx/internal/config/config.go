@@ -46,6 +46,18 @@ type Config struct {
 		// StaleBusySeconds 通话中坐席兜底释放阈值（秒），默认 7200；
 		// ESL 断线丢失挂断事件时，超过该时长仍为 busy 的坐席由对账任务释放
 		StaleBusySeconds int64 `json:",default=7200"`
+		// MaxCallSeconds 业务允许的最长通话时长（秒），0 表示沿用 StaleBusySeconds（R2）
+		MaxCallSeconds int64 `json:",default=0"`
+		// LeaderLeaseSeconds 多实例定时任务 leader 租约（秒），默认 30（R1）
+		LeaderLeaseSeconds int64 `json:",default=30"`
+		// LeaderRenewSeconds leader 续租间隔（秒），默认 10（R1）
+		LeaderRenewSeconds int64 `json:",default=10"`
+		// ESLSyncEnabled 断线重连后是否执行 FS 状态双向对账（R3）
+		ESLSyncEnabled bool `json:",default=true"`
+		// ESLSyncIntervalSeconds 兜底对账间隔（秒），默认 300（R3）
+		ESLSyncIntervalSeconds int64 `json:",default=300"`
+		// ESLSyncMaxChannels 单次对账最多处理的通道数，默认 200（R3）
+		ESLSyncMaxChannels int64 `json:",default=200"`
 	}
 
 	// WS 坐席工具条 WebSocket 网关配置。

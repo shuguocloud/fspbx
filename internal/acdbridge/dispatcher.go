@@ -10,7 +10,9 @@ package acdbridge
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fspbx/internal/acd"
@@ -25,6 +27,41 @@ type AgentBinding interface {
 	ListQueueNos(ctx context.Context, agentNo string) ([]string, error)
 }
 
+// ESLQuerier 断线对账所需的 ESL 查询能力（由 esl.Client 实现，R3）。
+type ESLQuerier interface {
+	Api(ctx context.Context, command string) (string, error)
+	SetOnConnect(fn func())
+}
+
+// Option Dispatcher 可选配置。
+type Option func(*Dispatcher)
+
+// WithLeader 启用定时任务 leader 化：多实例部署时只有持有租约的实例执行扫描/对账（R1）。
+func WithLeader(instanceID string, leaseMs int64, renew time.Duration) Option {
+	return func(d *Dispatcher) {
+		d.instanceID = instanceID
+		if leaseMs > 0 {
+			d.leaderLeaseMs = leaseMs
+		}
+		if renew > 0 {
+			d.leaderRenew = renew
+		}
+	}
+}
+
+// WithESLSync 启用断线重连后的 FS 双向对账（R3）。
+func WithESLSync(client ESLQuerier, interval time.Duration, maxChannels int) Option {
+	return func(d *Dispatcher) {
+		d.esl = client
+		if interval > 0 {
+			d.syncInterval = interval
+		}
+		if maxChannels > 0 {
+			d.syncMax = maxChannels
+		}
+	}
+}
+
 // Dispatcher ESL 事件 → ACD 分发器。
 type Dispatcher struct {
 	engine *acd.Engine
@@ -32,17 +69,63 @@ type Dispatcher struct {
 	agents AgentBinding
 	events <-chan esl.Event
 	stopCh chan struct{}
+
+	// leader 选举（R1）
+	instanceID    string
+	leaderLeaseMs int64
+	leaderRenew   time.Duration
+	isLeader      atomic.Bool
+
+	// ESL 断线对账（R3）
+	esl          ESLQuerier
+	syncInterval time.Duration
+	syncMax      int
 }
 
 // NewDispatcher 创建分发器。events 可为 nil（ESL 未启用时）。
-func NewDispatcher(engine *acd.Engine, hub *ws.Hub, agents AgentBinding, events <-chan esl.Event) *Dispatcher {
-	return &Dispatcher{
-		engine: engine,
-		hub:    hub,
-		agents: agents,
-		events: events,
-		stopCh: make(chan struct{}),
+func NewDispatcher(engine *acd.Engine, hub *ws.Hub, agents AgentBinding, events <-chan esl.Event, opts ...Option) *Dispatcher {
+	d := &Dispatcher{
+		engine:        engine,
+		hub:           hub,
+		agents:        agents,
+		events:        events,
+		stopCh:        make(chan struct{}),
+		leaderLeaseMs: 30000,
+		leaderRenew:   10 * time.Second,
+		syncInterval:  5 * time.Minute,
+		syncMax:       200,
 	}
+	for _, opt := range opts {
+		opt(d)
+	}
+	if d.instanceID == "" {
+		// 未启用 leader 选举（单实例/测试）时默认全部定时任务可执行
+		d.isLeader.Store(true)
+	}
+
+	return d
+}
+
+// refreshLeader 获取或续租 leader 租约。
+func (d *Dispatcher) refreshLeader(ctx context.Context) {
+	if d.instanceID == "" {
+		return
+	}
+	ok, err := d.engine.AcquireLeadership(ctx, d.instanceID, d.leaderLeaseMs)
+	if err != nil {
+		logx.Errorf("acd leader renew failed instance=%s err=%v", d.instanceID, err)
+		d.isLeader.Store(false)
+		return
+	}
+	if ok != d.isLeader.Load() {
+		logx.Infof("acd leader changed instance=%s leader=%v", d.instanceID, ok)
+	}
+	d.isLeader.Store(ok)
+}
+
+// leaderActive 当前实例是否允许执行定时扫描/对账。
+func (d *Dispatcher) leaderActive() bool {
+	return d.instanceID == "" || d.isLeader.Load()
 }
 
 // Start 启动事件消费循环（非阻塞）。
@@ -56,6 +139,16 @@ func (d *Dispatcher) Start(_ context.Context) {
 		logx.Info("acd dispatcher started (wrapup sweeper only, esl events unavailable)")
 	} else {
 		logx.Info("acd dispatcher started")
+	}
+
+	// 断线重连后立即触发一次 FS 状态对账（R3）
+	if d.esl != nil {
+		d.esl.SetOnConnect(func() {
+			go d.syncFromFS(context.Background())
+		})
+	}
+	if d.instanceID != "" {
+		d.refreshLeader(context.Background())
 	}
 
 	go d.loop()
@@ -80,16 +173,30 @@ func (d *Dispatcher) loop() {
 	defer ticker.Stop()
 	reconcileTicker := time.NewTicker(time.Minute)
 	defer reconcileTicker.Stop()
+	leaderTicker := time.NewTicker(d.leaderRenew)
+	defer leaderTicker.Stop()
+	syncTicker := time.NewTicker(d.syncInterval)
+	defer syncTicker.Stop()
 
 	for {
 		select {
 		case <-d.stopCh:
 			return
+		case <-leaderTicker.C:
+			d.refreshLeader(context.Background())
 		case <-ticker.C:
-			d.sweepWrapUp(context.Background())
-			d.sweepWaiting(context.Background())
+			if d.leaderActive() {
+				d.sweepWrapUp(context.Background())
+				d.sweepWaiting(context.Background())
+			}
 		case <-reconcileTicker.C:
-			d.reconcile(context.Background())
+			if d.leaderActive() {
+				d.reconcile(context.Background())
+			}
+		case <-syncTicker.C:
+			if d.leaderActive() {
+				d.syncFromFS(context.Background())
+			}
 		case ev, ok := <-d.events:
 			if !ok {
 				return
@@ -146,6 +253,118 @@ func (d *Dispatcher) sweepWaiting(ctx context.Context) {
 			"ts":       time.Now().UnixMilli(),
 		})
 		d.notifyStat(ctx, item.QueueNo)
+	}
+}
+
+// syncFromFS 断线重连/定时兜底对账（R3）：
+// 以 FreeSWITCH 实际通道为准，补偿断线窗口内丢失的入队事件，并清理 FS 已不存在的等待呼叫。
+func (d *Dispatcher) syncFromFS(ctx context.Context) {
+	if d.esl == nil || !d.leaderActive() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	raw, err := d.esl.Api(ctx, "show channels as json")
+	if err != nil {
+		logx.Errorf("acd esl sync show channels failed: %v", err)
+		return
+	}
+	var payload struct {
+		Rows []struct {
+			UUID   string `json:"uuid"`
+			CIDNum string `json:"cid_num"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		logx.Errorf("acd esl sync parse channels failed: %v", err)
+		return
+	}
+
+	complete := len(payload.Rows) <= d.syncMax
+	live := make(map[string]string, len(payload.Rows))
+	callers := make(map[string]string, len(payload.Rows))
+	for i, row := range payload.Rows {
+		if i >= d.syncMax {
+			break
+		}
+		if row.UUID == "" {
+			continue
+		}
+		callers[row.UUID] = row.CIDNum
+		queueNo, err := d.esl.Api(ctx, "uuid_getvar "+row.UUID+" pbx_queue_no")
+		if err != nil {
+			continue
+		}
+		queueNo = strings.TrimSpace(queueNo)
+		if queueNo == "" || queueNo == "_undef_" || strings.HasPrefix(queueNo, "-ERR") {
+			continue
+		}
+		live[row.UUID] = queueNo
+	}
+
+	recovered := 0
+	for callUuid, queueNo := range live {
+		if info, err := d.engine.GetCall(ctx, callUuid); err != nil || info != nil {
+			continue
+		}
+		if _, err := d.engine.Enqueue(ctx, queueNo, callUuid, callers[callUuid]); err != nil {
+			if err != acd.ErrDisabled && err != acd.ErrQueueDisabled && err != acd.ErrQueueFull {
+				logx.Errorf("acd esl sync enqueue failed call=%s queue=%s err=%v", callUuid, queueNo, err)
+			}
+			continue
+		}
+		recovered++
+		d.broadcast(map[string]interface{}{
+			"type":     "queue_enter",
+			"queueNo":  queueNo,
+			"callUuid": callUuid,
+			"caller":   callers[callUuid],
+			"source":   "esl_sync",
+			"ts":       time.Now().UnixMilli(),
+		})
+		d.notifyStat(ctx, queueNo)
+	}
+
+	// 采样不完整时不做反向清理，避免把未拉取到的通道误判为已挂断
+	orphan := 0
+	if complete {
+		queues, err := d.engine.ListQueues(ctx)
+		if err == nil {
+			for _, queueNo := range queues {
+				calls, err := d.engine.WaitingCalls(ctx, queueNo, 500)
+				if err != nil {
+					continue
+				}
+				for _, call := range calls {
+					if _, ok := live[call.CallUuid]; ok {
+						continue
+					}
+					removed, err := d.engine.RemoveWaiting(ctx, call.CallUuid)
+					if err != nil || len(removed) == 0 {
+						continue
+					}
+					orphan++
+					_, _, _ = d.engine.ReleaseCall(ctx, call.CallUuid)
+					for q, n := range removed {
+						_ = d.engine.RecordAbandoned(ctx, q, int64(n))
+						d.notifyStat(ctx, q)
+					}
+					d.broadcast(map[string]interface{}{
+						"type":     "call_end",
+						"queueNo":  call.QueueNo,
+						"callUuid": call.CallUuid,
+						"reason":   "esl_sync_orphan",
+						"ts":       time.Now().UnixMilli(),
+					})
+				}
+			}
+		}
+	}
+
+	if recovered > 0 || orphan > 0 || !complete {
+		logx.Infof("acd esl sync done channels=%d recovered=%d orphan=%d complete=%v", len(payload.Rows), recovered, orphan, complete)
 	}
 }
 

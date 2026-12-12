@@ -14,8 +14,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/shuguocloud/go-zero/core/logx"
 	"github.com/shuguocloud/go-zero/core/stores/redis"
 )
 
@@ -52,6 +54,9 @@ type Config struct {
 	// StaleBusySeconds 通话中坐席的兜底释放阈值（秒），默认 7200；
 	// ESL 断线导致挂断事件丢失时，超过该时长仍为 busy 的坐席由对账任务释放（审计 011）
 	StaleBusySeconds int64
+	// MaxCallSeconds 业务允许的最长通话时长（秒），0 表示沿用 StaleBusySeconds；
+	// 对账阈值取两者较大值，避免超长通话被误释放（R2）
+	MaxCallSeconds int64
 }
 
 // AgentState 坐席运行态快照（存 Redis HASH）。
@@ -64,6 +69,8 @@ type AgentState struct {
 	QueueNo     string `json:"queueNo"`
 	UpdatedAt   int64  `json:"updatedAt"`
 	WrapUpUntil int64  `json:"wrapUpUntil"`
+	// CallStartedAt 通话开始时间（毫秒）；仅在 busy 期间有值，用于对账判断实际通话时长（R2）
+	CallStartedAt int64 `json:"callStartedAt,omitempty"`
 	// Skills 坐席技能（技能标识 → 等级），技能路由据此判断是否满足队列要求
 	Skills map[string]int64 `json:"skills,omitempty"`
 	// Groups 坐席所属技能组（P3），队列技能路由据此做组优先分配
@@ -149,6 +156,12 @@ type Overview struct {
 	Truncated   bool `json:"truncated"`
 	// OrphanParkToday 当日缺少 pbx_queue_no 的 park 次数（dialplan 约定缺失/异常，审计 011）
 	OrphanParkToday int `json:"orphanParkToday"`
+	// StaleReleasedToday 当日对账兜底释放的坐席数（R2）
+	StaleReleasedToday int `json:"staleReleasedToday"`
+	// IsLeader 当前实例是否为定时任务 leader（R1）
+	IsLeader bool `json:"isLeader"`
+	// LeaderInstance 当前 leader 实例标识（R1）
+	LeaderInstance string `json:"leaderInstance"`
 }
 
 // matchScript 原子撮合（技能感知 + 技能路由 + 分配策略）：
@@ -288,7 +301,7 @@ end
 
 -- 原子占位：脚本返回前先把坐席置为通话中(2)，
 -- 其它队列并发的撮合脚本会因 status ~= '1' 跳过该坐席，消除双分配窗口。
-redis.call('HSET', prefix .. chosen, 'status', '2')
+redis.call('HSET', prefix .. chosen, 'status', '2', 'call_started_at', ARGV[1])
 redis.call('ZADD', KEYS[2], ARGV[1], chosen)
 -- 当日分配计数（fewest-calls 依据），随统计 TTL 自动过期
 if callsKey ~= '' then
@@ -304,6 +317,10 @@ return {call[1], chosen, call[2]}
 type Engine struct {
 	rds *redis.Redis
 	cfg Config
+
+	// 当前实例持有的 leader 身份（定时任务 leader 化，R1）
+	leaderMu sync.RWMutex
+	leaderID string
 }
 
 // NewEngine 创建引擎。rds 可以为 nil（Redis 未配置时降级）。
@@ -333,6 +350,109 @@ func NewEngine(rds *redis.Redis, cfg Config) *Engine {
 // KeyPrefix 返回当前 key 前缀，便于运维排查。
 func (e *Engine) KeyPrefix() string {
 	return e.cfg.Prefix
+}
+
+// leaderScript 获取或续租 leader：持有者相同则续期，无人持有则抢占，他人持有则失败。
+const leaderScript = `
+local cur = redis.call('GET', KEYS[1])
+if cur == ARGV[1] then
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  return 1
+end
+if cur then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+return 1
+`
+
+// AcquireLeadership 获取/续租 leader 租约；多实例部署时只有 leader 运行定时对账任务（R1）。
+func (e *Engine) AcquireLeadership(ctx context.Context, instanceID string, ttlMs int64) (bool, error) {
+	if err := e.available(); err != nil {
+		return false, err
+	}
+	if instanceID == "" {
+		return false, errors.New("instanceID is empty")
+	}
+	if ttlMs <= 0 {
+		ttlMs = 30000
+	}
+
+	res, err := e.rds.EvalCtx(ctx, leaderScript, []string{e.cfg.Prefix + ":leader"}, instanceID, ttlMs)
+	if err != nil {
+		return false, err
+	}
+	ok, _ := res.(int64)
+	if ok == 1 {
+		e.leaderMu.Lock()
+		e.leaderID = instanceID
+		e.leaderMu.Unlock()
+		return true, nil
+	}
+	e.leaderMu.Lock()
+	if e.leaderID == instanceID {
+		e.leaderID = ""
+	}
+	e.leaderMu.Unlock()
+
+	return false, nil
+}
+
+// IsLeader 当前实例是否仍持有 leader 租约。
+func (e *Engine) IsLeader(ctx context.Context) bool {
+	e.leaderMu.RLock()
+	local := e.leaderID
+	e.leaderMu.RUnlock()
+	if local == "" {
+		return false
+	}
+	if err := e.available(); err != nil {
+		return false
+	}
+	cur, err := e.rds.GetCtx(ctx, e.cfg.Prefix+":leader")
+
+	return err == nil && cur == local
+}
+
+// LeaderInstance 返回当前 leader 实例标识，无 leader 时为空。
+func (e *Engine) LeaderInstance(ctx context.Context) string {
+	if err := e.available(); err != nil {
+		return ""
+	}
+	cur, err := e.rds.GetCtx(ctx, e.cfg.Prefix+":leader")
+	if err != nil {
+		return ""
+	}
+
+	return cur
+}
+
+// staleReleasedKey 当日对账释放坐席计数。
+func (e *Engine) staleReleasedKey() string {
+	return e.cfg.Prefix + ":stats:stale_released:" + time.Now().Format("20060102")
+}
+
+func (e *Engine) recordStaleReleased(ctx context.Context) error {
+	key := e.staleReleasedKey()
+	if _, err := e.rds.IncrCtx(ctx, key); err != nil {
+		return err
+	}
+
+	return e.rds.ExpireCtx(ctx, key, int(e.cfg.StatsTTLSeconds))
+}
+
+// StaleReleasedToday 返回当日对账兜底释放的坐席数。
+func (e *Engine) StaleReleasedToday(ctx context.Context) int {
+	if e.available() != nil {
+		return 0
+	}
+	val, err := e.rds.GetCtx(ctx, e.staleReleasedKey())
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(val)
+
+	return n
 }
 
 // Health 探测 Redis 是否可用。
@@ -437,16 +557,17 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
 
 	key := e.agentKey(st.AgentNo)
 	fields := map[string]string{
-		"agent_no":     st.AgentNo,
-		"name":         st.Name,
-		"extension":    st.Extension,
-		"status":       strconv.FormatInt(st.Status, 10),
-		"reason":       st.Reason,
-		"queue_no":     st.QueueNo,
-		"updated_at":   strconv.FormatInt(st.UpdatedAt, 10),
-		"wrapup_until": strconv.FormatInt(st.WrapUpUntil, 10),
-		"skills":       encodeSkills(st.Skills),
-		"groups":       encodeGroups(st.Groups),
+		"agent_no":        st.AgentNo,
+		"name":            st.Name,
+		"extension":       st.Extension,
+		"status":          strconv.FormatInt(st.Status, 10),
+		"reason":          st.Reason,
+		"queue_no":        st.QueueNo,
+		"updated_at":      strconv.FormatInt(st.UpdatedAt, 10),
+		"wrapup_until":    strconv.FormatInt(st.WrapUpUntil, 10),
+		"call_started_at": strconv.FormatInt(st.CallStartedAt, 10),
+		"skills":          encodeSkills(st.Skills),
+		"groups":          encodeGroups(st.Groups),
 	}
 	for k, v := range fields {
 		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
@@ -477,18 +598,20 @@ func (e *Engine) GetAgentState(ctx context.Context, agentNo string) (*AgentState
 	status, _ := strconv.ParseInt(m["status"], 10, 64)
 	updatedAt, _ := strconv.ParseInt(m["updated_at"], 10, 64)
 	wrapUpUntil, _ := strconv.ParseInt(m["wrapup_until"], 10, 64)
+	callStartedAt, _ := strconv.ParseInt(m["call_started_at"], 10, 64)
 
 	return &AgentState{
-		AgentNo:     m["agent_no"],
-		Name:        m["name"],
-		Extension:   m["extension"],
-		Status:      status,
-		Reason:      m["reason"],
-		QueueNo:     m["queue_no"],
-		UpdatedAt:   updatedAt,
-		WrapUpUntil: wrapUpUntil,
-		Skills:      decodeSkills(m["skills"]),
-		Groups:      decodeGroups(m["groups"]),
+		AgentNo:       m["agent_no"],
+		Name:          m["name"],
+		Extension:     m["extension"],
+		Status:        status,
+		Reason:        m["reason"],
+		QueueNo:       m["queue_no"],
+		UpdatedAt:     updatedAt,
+		WrapUpUntil:   wrapUpUntil,
+		CallStartedAt: callStartedAt,
+		Skills:        decodeSkills(m["skills"]),
+		Groups:        decodeGroups(m["groups"]),
 	}, nil
 }
 
@@ -1037,6 +1160,14 @@ func (e *Engine) applyStatus(ctx context.Context, st *AgentState, status int64, 
 	st.Status = status
 	st.Reason = reason
 	st.UpdatedAt = nowMs()
+	// 通话计时：进入 busy 时记录开始时间，离开 busy 时清空（R2）
+	if status == StatusBusy {
+		if st.CallStartedAt == 0 {
+			st.CallStartedAt = st.UpdatedAt
+		}
+	} else {
+		st.CallStartedAt = 0
+	}
 
 	switch status {
 	case StatusWrapUp:
@@ -1225,6 +1356,12 @@ func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	now := nowMs()
 	out := &ReconcileResult{}
 
+	// 对账阈值：StaleBusySeconds 与 MaxCallSeconds 取较大值，并基于实际通话开始时间判断（R2）
+	threshold := e.cfg.StaleBusySeconds
+	if e.cfg.MaxCallSeconds > threshold {
+		threshold = e.cfg.MaxCallSeconds
+	}
+
 	states, err := e.AgentStates(ctx)
 	if err != nil {
 		return nil, err
@@ -1233,12 +1370,20 @@ func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 		if st.Status != StatusBusy {
 			continue
 		}
-		if now-st.UpdatedAt <= e.cfg.StaleBusySeconds*1000 {
+		startedAt := st.CallStartedAt
+		if startedAt == 0 {
+			// 兼容旧数据/手工置忙：回退到状态更新时间
+			startedAt = st.UpdatedAt
+		}
+		if now-startedAt <= threshold*1000 {
 			continue
 		}
 		released, err := e.ReleaseAgent(ctx, st.AgentNo)
 		if err != nil || released == nil {
 			continue
+		}
+		if err := e.recordStaleReleased(ctx); err != nil {
+			logx.Errorf("record stale released err=%v", err)
 		}
 		out.ReleasedAgents = append(out.ReleasedAgents, *released)
 	}
@@ -1492,6 +1637,9 @@ func (e *Engine) Overview(ctx context.Context) (*Overview, error) {
 	}
 	ov.Truncated = totalAgents > len(agentNos)
 	ov.OrphanParkToday = e.OrphanParkToday(ctx)
+	ov.StaleReleasedToday = e.StaleReleasedToday(ctx)
+	ov.IsLeader = e.IsLeader(ctx)
+	ov.LeaderInstance = e.LeaderInstance(ctx)
 	for _, agentNo := range agentNos {
 		st, err := e.GetAgentState(ctx, agentNo)
 		if err != nil || st == nil {
