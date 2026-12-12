@@ -110,5 +110,52 @@ npm run build (fspbx-app)                       → 退出码 0
 
 1. 撮合 Lua 会遍历队列全部可用坐席（`ZRANGE 0 -1`）逐个比对技能，坐席规模大（>500）时建议改为「技能 → ZSET」交集方案；
 2. 技能变更对离线坐席不实时生效，需下次登录；
-3. `round-robin` / `fewest-calls` 仍复用最长空闲算法（审计 009）；
-4. 未支持技能优先级加权（如 VIP 队列要求 `vip>=3` 且 `en>=2` 的复合打分），当前为「全部满足才分配」的硬约束。
+3. ~~`round-robin` / `fewest-calls` 仍复用最长空闲算法~~ → 已在审计 022 修复（`matchScript` 按 strategy 分支）；
+4. ~~未支持技能优先级加权~~ → 已提供可选的 `skill-weighted` 策略（见第八节），默认仍为「全部满足 + 最长空闲」，避免默认行为变化。
+
+---
+
+## 八、v1.16.0 增量：技能等级加权策略（skill-weighted，2026-12-13）
+
+### 背景
+
+P2 的撮合语义是「队列技能要求全部满足」的硬约束 + 最长空闲优先。当多个坐席都满足要求时，技能更强（等级更高）的坐席不会优先接听，运营只能通过拆队列规避。P2 文档「已知限制 4」遗留该项。
+
+### 设计
+
+在既有队列 `strategy` 枚举中新增 `skill-weighted`（无需 DDL，`pbx_queue.strategy` 为字符串列）：
+
+| strategy | 选择规则 |
+|---|---|
+| `longest-idle`（默认） | 合格者中 ZSET 分数最小（最长空闲） |
+| `round-robin` | 从上次分配坐席的下一位开始轮转 |
+| `fewest-calls` | 当日分配次数最少 |
+| `skill-weighted` | 合格者中 `Σ(坐席等级 − 队列最低要求)` 最高者；**同分回退最长空闲** |
+
+关键约束：
+
+- 仅在队列配置了技能要求（`skillCount > 0`）时生效；无技能要求时等价 `longest-idle`；
+- 技能路由（P3）优先级仍然优先：先按路由组筛候选，再在候选内按加权排序；组内无人可用才回退全体；
+- 同分保持 `eligible` 原顺序（ZSET 升序 = 最长空闲优先），避免高技能坐席被无限优先而饿死其他坐席；
+- 加权是**软偏好**，技能要求仍是硬约束，未达标者不进入候选。
+
+### 代码改动
+
+| 文件 | 内容 |
+|---|---|
+| `internal/acd/engine.go` | `matchScript` 新增 `skill-weighted` 分支（复用 `hashField(agentNo,'skills')` 解析） |
+| `internal/pbx/service/queue_service.go` | 新增 `StrategySkillWeighted` 枚举与校验，错误文案同步 |
+| `internal/acd/engine_lua_tmp_test.go` | 新增 `TestSkillWeightedStrategy`（a1 等级 5 但空闲更晚，仍应优先于等级 2 的 a2） |
+| 前端 `src/api/index.ts`、`src/views/queue/list.vue` | `QueueStrategy` 增加 `skill-weighted`，队列表单新增「技能等级加权优先」 |
+
+### 验证
+
+```
+go build ./...                                          → 退出码 0
+go test ./internal/acd ./internal/ws ./internal/acdbridge → 全部 ok（Redis 不可用时该用例自动 skip）
+go vet ./internal/... ./api/...                         → 无输出
+gofmt -l internal api pkg                               → 无输出
+npm run build (fspbx-app)                               → 退出码 0
+```
+
+> 本机 Redis 需 AUTH，`TestSkillWeightedStrategy` 被跳过；需在可用 Redis 环境执行，并建议真机验证：两坐席满足同一技能要求、等级 5 的坐席空闲更晚，配置 `strategy: skill-weighted` 后呼叫应分配给等级 5 的坐席。

@@ -12,19 +12,20 @@ import (
 // queueNoPattern 队列号允许的字符。
 var queueNoPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
-// 队列分配策略。当前 acd 引擎统一按"最长空闲优先"撮合，
-// 其余策略保留枚举，落库后由后续版本实现差异化调度。
+// 队列分配策略（差异化调度由 internal/acd/matchScript 实现）。
 const (
-	StrategyLongestIdle = "longest-idle"
-	StrategyRoundRobin  = "round-robin"
-	StrategyFewestCalls = "fewest-calls"
+	StrategyLongestIdle   = "longest-idle"
+	StrategyRoundRobin    = "round-robin"
+	StrategyFewestCalls   = "fewest-calls"
+	StrategySkillWeighted = "skill-weighted"
 )
 
 // validStrategies 允许的分配策略集合。
 var validStrategies = map[string]bool{
-	StrategyLongestIdle: true,
-	StrategyRoundRobin:  true,
-	StrategyFewestCalls: true,
+	StrategyLongestIdle:   true,
+	StrategyRoundRobin:    true,
+	StrategyFewestCalls:   true,
+	StrategySkillWeighted: true,
 }
 
 // QueueService 队列与队列坐席绑定管理。
@@ -222,7 +223,7 @@ func (s *QueueService) normalizeAndValidate(q *model.PbxQueue, where string) err
 		q.Strategy = StrategyLongestIdle
 	}
 	if !validStrategies[q.Strategy] {
-		return ErrParam(where, "strategy 只能是 longest-idle / round-robin / fewest-calls")
+		return ErrParam(where, "strategy 只能是 longest-idle / round-robin / fewest-calls / skill-weighted")
 	}
 	if q.MaxWaitSec < 0 || q.MaxWaitSec > 3600 {
 		return ErrParam(where, "maxWaitSec 取值范围 0~3600 秒")

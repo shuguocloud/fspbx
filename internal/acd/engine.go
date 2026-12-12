@@ -297,6 +297,25 @@ elseif strategy == 'fewest-calls' and callsKey ~= '' then
       chosen = agentNo
     end
   end
+elseif strategy == 'skill-weighted' and skillCount > 0 then
+  -- 技能等级加权：按「超出队列最低要求的等级总和」取最高者；
+  -- 同等得分保持 eligible 原顺序（ZSET 分数升序 = 最长空闲优先），避免高技能坐席被无限优先。
+  local bestScore = -1
+  for _, agentNo in ipairs(eligible) do
+    local levels = {}
+    for pair in string.gmatch(hashField(agentNo, 'skills'), '[^,]+') do
+      local k, v = string.match(pair, '^([^:]+):(%d+)$')
+      if k then levels[k] = tonumber(v) or 0 end
+    end
+    local total = 0
+    for _, need in ipairs(skills) do
+      total = total + ((levels[need[1]] or 0) - need[2])
+    end
+    if bestScore < 0 or total > bestScore then
+      bestScore = total
+      chosen = agentNo
+    end
+  end
 end
 
 -- 原子占位：脚本返回前先把坐席置为通话中(2)，

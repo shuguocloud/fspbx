@@ -346,3 +346,53 @@ func TestFewestCallsStrategy(t *testing.T) {
 		t.Fatalf("fewest-calls should pick the idle agent with 0 calls, got %s again", first.AgentNo)
 	}
 }
+
+// TestSkillWeightedStrategy 验证 skill-weighted 按等级加权选择，同级回退最长空闲（P2 增量）。
+func TestSkillWeightedStrategy(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	if err := e.SetQueueConfig(ctx, "600", QueueConfig{Enabled: 1, Strategy: "skill-weighted"}); err != nil {
+		t.Fatalf("set queue config: %v", err)
+	}
+	if err := e.SetQueueSkills(ctx, "600", []QueueSkill{{SkillKey: "support", MinLevel: 1}}); err != nil {
+		t.Fatalf("set queue skills: %v", err)
+	}
+
+	// a1 技能更高，但入队更晚；加权策略应优先 a1
+	cases := []struct {
+		agentNo string
+		level   int64
+	}{
+		{"a1", 5},
+		{"a2", 2},
+	}
+	for _, c := range cases {
+		if err := e.SetAgentState(ctx, AgentState{AgentNo: c.agentNo, Status: StatusIdle}); err != nil {
+			t.Fatalf("set agent %s: %v", c.agentNo, err)
+		}
+		if err := e.UpdateAgentSkills(ctx, c.agentNo, map[string]int64{"support": c.level}); err != nil {
+			t.Fatalf("set skills %s: %v", c.agentNo, err)
+		}
+		if err := e.AddAgentToQueue(ctx, "600", c.agentNo); err != nil {
+			t.Fatalf("add agent %s: %v", c.agentNo, err)
+		}
+	}
+	// 固定 ZSET 分数：a2 更早空闲（分数更小），确保用例验证的是技能得分而非空闲顺序
+	if _, err := e.rds.ZaddCtx(ctx, e.queueAgentsKey("600"), 1, "a2"); err != nil {
+		t.Fatalf("pin a2 score: %v", err)
+	}
+	if _, err := e.rds.ZaddCtx(ctx, e.queueAgentsKey("600"), 2, "a1"); err != nil {
+		t.Fatalf("pin a1 score: %v", err)
+	}
+
+	if _, err := e.Enqueue(ctx, "600", "call-weighted", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	res, err := e.Match(ctx, "600")
+	if err != nil || !res.Matched {
+		t.Fatalf("match: %+v err=%v", res, err)
+	}
+	if res.AgentNo != "a1" {
+		t.Fatalf("skill-weighted should pick a1(level=5), got %s", res.AgentNo)
+	}
+}
