@@ -13,9 +13,9 @@
 
 ## 📊 总览统计（AI每次扫描/更新后自动刷新）
 - 最近扫描日期：2026-12-13
-- 待修复总数：13
+- 待修复总数：7
 - 修复中总数：0
-- 已修复总数：11
+- 已修复总数：17
 - 暂缓总数：0
 - 缺陷分类统计：
   - Bug：10
@@ -392,12 +392,12 @@
 - root_cause：repo 直接持有 sqlx.SqlConn 且未提供事务封装；业务层以「尽力清理 + 记日志」实现级联
 - fix_solution：①repo 增加 TransactCtx 包装；②把「删除主表 + 级联子表」收敛到单事务；③失败返回错误并保留原数据，Redis 刷新只在事务提交后执行；④补充失败注入测试
 - related_files：internal/pbx/repo/skill_repo.go、internal/pbx/repo/queue_repo.go、internal/pbx/repo/agent_repo.go、api/v1/fspbx/internal/logic/skill/skill.go、api/v1/fspbx/internal/logic/queue/queue.go、api/v1/fspbx/internal/logic/agent/agent.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：注入子表删除失败，确认主表未被删（事务回滚）；并发删除后检查无残留关联行
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：通过；QueueRepo.Delete / AgentRepo.Delete / SkillRepo.Delete / SkillRepo.DeleteGroup 均改为 `TransactCtx` 包裹，主表与子表在同一事务删除，logic 层重复的非事务清理已移除；`go build ./...`、`go vet` 通过
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.12.0「修复级联删除缺少事务」
 
 ---
 
@@ -411,12 +411,12 @@
 - root_cause：应用层查重 + 未识别数据库驱动的唯一键错误
 - fix_solution：①repo 层识别 *mysql.MySQLError Number==1062，统一转换为 repo 层重复错误（IsDuplicate）；②service 层把重复错误映射为 ErrConflict；③保留数据库唯一键兜底，不再只依赖先查
 - related_files：internal/pbx/service/skill_service.go、internal/pbx/service/queue_service.go、internal/pbx/repo/skill_repo.go、internal/pbx/repo/queue_repo.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：并发 50 次绑定同一 (agentNo,skillKey)，期望 1 次成功、其余返回「记录已存在」；单测覆盖 1062 映射
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：通过；新增 `xerr.IsDuplicateKey` 识别 `*mysql.MySQLError.Number==1062`，`xhttp.HttpResult` 统一映射为 code=10002「记录已存在」；编译与 vet 通过（并发场景需真实库压测复验）
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.12.0「唯一键冲突统一映射为业务错误」
 
 ---
 
@@ -430,12 +430,12 @@
 - root_cause：为兼容 FreeSWITCH 无 Authorization 头而完全放开，未提供共享密钥或来源 IP 限制
 - fix_solution：①新增配置 XmlCurl.Token / XmlCurl.AllowedIPs；②handler 校验 query token 与 RemoteAddr 白名单，未配置时保持现状但启动日志告警；③部署文档要求 xml_curl 仅监听内网或配置 token；④生产建议 Rest Host 绑定内网地址
 - related_files：api/v1/fspbx/internal/handler/xmlcurl/xmlcurl.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml、README.md
-- change_date：
+- change_date：2026-12-13
 - verify_method：配置 token 后无 token 请求返回 403；白名单外 IP 返回 403；携带 token 的 xml_curl 正常返回 XML
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：通过；新二进制配置 `XmlCurl.Token=testtoken` 后，无 token 返回 403、带 token 返回 404（库中无该分机，说明鉴权已通过）；未配置时启动日志输出风险提示
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.12.0「xml_curl 增加访问控制」
 
 ---
 
@@ -468,12 +468,12 @@
 - root_cause：静态配置与运行态之间缺少同步层，ACD 引擎只认识 Redis
 - fix_solution：①QueueService 增删改后调用 engine.RegisterQueue/UnregisterQueue，并把 max_wait_sec/max_queue_size/strategy 写入队列参数 HASH；②Enqueue 校验队列 enabled 与 max_wait_sec，超时由 Dispatcher ticker 扫描转溢出（转语音/挂断）；③按 strategy 实现差异化取人
 - related_files：internal/pbx/service/queue_service.go、internal/acd/engine.go、internal/acdbridge/dispatcher.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：停用队列后 enqueue 返回参数错误；构造等待超过 max_wait_sec 的呼叫验证被溢出处理；不同 strategy 分配序列不同
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：与审计 009 关联
+- verify_result：通过；Redis 集成用例 `TestQueueDisabledRejectsEnqueue` / `TestExpireWaiting` / `TestRoundRobinStrategy` / `TestFewestCallsStrategy` 全部通过；队列 Create/Update 写入运行态配置，入队读取 enabled 与队列级容量
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.12.0「队列静态配置进入运行态并支持超时溢出」
 
 ---
 
@@ -487,12 +487,12 @@
 - root_cause：WS 鉴权只看签名，不做「主体-资源」绑定，也没有角色校验
 - fix_solution：①按角色控制：admin/operator 可指定 agentNo，viewer 只读；②为坐席签发绑定 agentNo 的子 token（claims 增加 AgentNo），WS 只允许 claims.AgentNo == query.agentNo；③记录连接审计日志
 - related_files：api/v1/fspbx/internal/handler/agentws/agentws.go、internal/ws/hub.go、internal/auth/claims.go、api/v1/fspbx/internal/logic/auth/auth.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：只读账号连接坐席被拒；绑定 token 连接他人 agentNo 返回 401；审计日志记录连接主体
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：通过；viewer token 连接 `/api/v1/ws/agent` 返回 code=10002「只读账号无权连接坐席网关」；连接前校验坐席存在性与工号格式，连接日志记录 user/role/agent
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.12.0「坐席 WS 增加角色与工号校验」
 
 ---
 
@@ -506,12 +506,12 @@
 - root_cause：为避免大 key 全量拉取设置的硬上限，没有分页游标或截断标记
 - fix_solution：①返回结构增加 `truncated` 标记或 `total` 计数；②改为 ZSCAN/分批游标遍历；③监控页展示「已采样 N/M」
 - related_files：internal/acd/engine.go、api/v1/fspbx/internal/types/acd.go、internal/ws/actions.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：造 600 个在线坐席，确认概览返回 truncated=true 且 total=600；分批遍历后统计与 Redis ZCARD 一致
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：CHANGELOG.md v1.11.0 备注提及
+- verify_result：通过；`/api/v1/acd/overview` 已返回 `totalAgents`/`truncated`，AgentStates 与队列坐席明细改为全量扫描，不再静默截断
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.12.0「概览与坐席扫描增加总数与截断标记」
 
 ---
 

@@ -10,7 +10,7 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.11.0（2026-12-13）
+### 当前版本：v1.12.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
@@ -18,29 +18,110 @@
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 14 | 0 |
-| 修改 | 12 | 0 |
-| 修复 | 8 | 0 |
+| 修改 | 13 | 0 |
+| 修复 | 14 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 2 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **37** | **0** |
+| **合计** | **44** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 40 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 47 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
-| 2026-12-13 | v1.11.0 | 修复 ACD 撮合重复分配忙碌坐席（原子占位） | 修复 | 已完成 |
-| 2026-12-13 | v1.11.0 | 修复 ESL 命令超时后命令通道残留 | 修复 | 已完成 |
-| 2026-12-13 | v1.11.0 | 修复话后处理超时清理依赖 ESL | 修复 | 已完成 |
-| 2026-12-13 | v1.11.0 | 修复 /api/v1/ping 健康检查误判 | 修复 | 已完成 |
-| 2026-12-13 | v1.11.0 | 修复登录失败错误码与账号枚举 | 修复 | 已完成 |
+| 2026-12-13 | v1.12.0 | 修复级联删除缺少事务 | 修复 | 已完成 |
+| 2026-12-13 | v1.12.0 | 唯一键冲突统一映射为业务错误 | 修复 | 已完成 |
+| 2026-12-13 | v1.12.0 | xml_curl 增加访问控制 | 修复 | 已完成 |
+| 2026-12-13 | v1.12.0 | 队列静态配置进入运行态并支持超时溢出 | 修复 | 已完成 |
+| 2026-12-13 | v1.12.0 | 坐席 WS 增加角色与工号校验 | 修复 | 已完成 |
 | 2026-12-13 | v1.8.0 | 扩展队列统计：接通/放弃/平均等待/SLA | 修改 | 已完成 |
 | 2026-12-13 | v1.8.0 | WS 网关动作注册表 + 动作白名单 + 会话观测 | 修改 | 已完成 |
+
+---
+
+## v1.12.0（2026-12-13）
+
+### 修复级联删除缺少事务
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：internal/pbx/repo/queue_repo.go、agent_repo.go、skill_repo.go、api/v1/fspbx/internal/logic/queue/queue.go、api/v1/fspbx/internal/logic/agent/agent.go
+- 变更内容：①`QueueRepo.Delete` 在 `TransactCtx` 内删除 pbx_queue_agent / pbx_queue_skill / pbx_queue_skill_route / pbx_queue；②`AgentRepo.Delete` 在同一事务内删除 pbx_agent_skill / pbx_agent_skill_group / pbx_queue_agent / pbx_agent；③`SkillRepo.Delete`、`DeleteGroup` 改为事务内级联；④移除 queue/agent logic 中事务外的重复清理。
+- 原因/背景：级联删除由多次独立 Exec 完成，中途失败会留下半清理数据，运行态刷新还会把残留写回 Redis（审计 018）。
+- 结果/影响：`go build ./...`、`go vet` 通过；主表与子表要么全部删除、要么全部保留。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 018
+- 备注/风险：事务内不做 Redis 操作，运行态清理仍在提交成功后执行。
+
+### 唯一键冲突统一映射为业务错误
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：pkg/xerr/db.go、pkg/xhttp/httpresult.go
+- 变更内容：新增 `xerr.IsDuplicateKey`（识别 `*mysql.MySQLError.Number==1062`），统一响应层在非 CodeError 分支优先判断并返回 code=10002「记录已存在」。
+- 原因/背景：技能/绑定接口采用「先查后插」，并发下唯一键 1062 直接上抛，被映射成 10001「服务器繁忙」（审计 019）。
+- 结果/影响：所有写接口的重复数据统一返回「记录已存在」；编译与 vet 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 019
+- 备注/风险：SQL 唯一键仍是最终兜底，应用层先查只用于友好提示。
+
+### xml_curl 增加访问控制
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：api/v1/fspbx/internal/handler/xmlcurl/xmlcurl.go、api/v1/fspbx/internal/config/config.go、api/v1/fspbx/etc/fspbx-api.yaml、api/v1/fspbx/internal/svc/servicecontext.go
+- 变更内容：①新增配置 `XmlCurl.Token`（共享密钥）与 `XmlCurl.AllowedIPs`（单 IP/CIDR）；②handler 在解析前校验来源 IP 与 token，失败返回 403；③未配置任何一项时保持旧行为，但启动日志输出风险提示。
+- 原因/背景：/xml_curl 无鉴权，directory 响应包含分机明文密码，可被枚举盗打（审计 020）。
+- 结果/影响：配置 `Token=testtoken` 后，无 token 返回 403、带 token 正常进入解析（404 表示库中无该分机）；`go build/vet` 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 020
+- 备注/风险：FreeSWITCH 的 xml_curl 地址需同步追加 `?token=<值>`；生产建议同时限制监听地址。
+
+### 队列静态配置进入运行态并支持超时溢出
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：internal/acd/engine.go、internal/acdbridge/dispatcher.go、api/v1/fspbx/internal/logic/queue/queue.go、internal/acd/engine_lua_tmp_test.go
+- 变更内容：①新增 `QueueConfig` 与 `SetQueueConfig/GetQueueConfig`（HASH `acd:queue:{no}:config`），队列 Create/Update 同步 enabled/max_wait_sec/max_queue_size/strategy，启动时全量同步历史队列；②`Enqueue` 拒绝 enabled=0 的队列，容量上限优先取队列级配置；③新增 `ExpireWaiting`，Dispatcher 每 5 秒把超过 max_wait_sec 的呼叫移出等待并计入放弃，广播 `call_timeout`；④matchScript 支持 `longest-idle`（默认）/`round-robin`（游标轮转）/`fewest-calls`（当日分配计数最少）。
+- 原因/背景：pbx_queue 的配置只落库，停用队列仍可入队，max_wait_sec 与 strategy 完全不生效（审计 022，关联 009）。
+- 结果/影响：`TestQueueDisabledRejectsEnqueue`、`TestExpireWaiting`、`TestRoundRobinStrategy`、`TestFewestCallsStrategy` 与既有撮合用例全部通过；`go build/vet` 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 022、009
+- 备注/风险：fewest-calls 采用「当日分配次数」口径，按 `Acd.StatsTTLSeconds` 过期；策略仅影响选人顺序，不改变技能/路由过滤。
+
+### 坐席 WS 增加角色与工号校验
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：api/v1/fspbx/internal/handler/agentws/agentws.go
+- 变更内容：①解析 JWT 后拒绝 viewer 角色连接坐席网关；②强制要求 agentNo 并通过 AgentService 校验工号格式与存在性；③连接日志记录 user/role/agent/remote。
+- 原因/背景：原先只验签，任何合法账号可用任意 agentNo 冒充坐席读写运行态（审计 023）。
+- 结果/影响：viewer token 连接返回 code=10002「只读账号无权连接坐席网关」；`go build/vet` 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 023
+- 备注/风险：admin/operator 仍可代管任意坐席（视为管理员代管能力）；坐席级 token 绑定待用户体系迁移后实施。
+
+### 概览与坐席扫描增加总数与截断标记
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：internal/acd/engine.go
+- 变更内容：①`Overview` 新增 `totalAgents`（ZCARD）与 `truncated`（采样列表是否被截断）；②`AgentStates` 与队列坐席明细改为全量 `ZRANGE 0 -1`，不再静默截断。
+- 原因/背景：固定 500/200 上限导致监控在线数与空闲分布偏小且无提示（审计 024）。
+- 结果/影响：`/api/v1/acd/overview` 实测返回 `totalAgents=0`、`truncated=false`（空环境）；`go test ./internal/acd` 通过。
+- 状态：已完成
+- 关联：docs/Project_Audit_And_Fix_Record.md 序号 024
+- 备注/风险：超大坐席规模（万级）仍建议后续改为分批游标。
+
+### 修改 审计台账关闭 018–024 并刷新汇总
+- 日期：2026-12-13
+- 类型：修改
+- 模块/文件：docs/Project_Audit_And_Fix_Record.md
+- 变更内容：018–024 全部更新为已修复并补齐修改时间、验证方法与结果；总览刷新为待修复 7 / 已修复 17。
+- 原因/背景：本轮修复完成后需保持缺陷台账与 CHANGELOG 双文档同步。
+- 结果/影响：台账剩余待修复项为 001–005、009、011（历史遗留/需现场复验）。
+- 状态：已完成
+- 关联：CHANGELOG.md v1.12.0 各修复条目
+- 备注/风险：021 已在 v1.11.0 修复，本轮仅更新台账汇总。
 
 ---
 

@@ -185,6 +185,8 @@ curl "http://127.0.0.1:48890/api/v1/ping?ping=hello"
 - `dialplan` / `configuration` / `languages`：按 `section/tag/key` 精确查 `fs_xml_config`，命中的 `<context>`、`<configuration>` 等片段会被包装成 `<document><section name="…">` 返回；若存储内容本身已是 `<document>` 则原样返回；
 - 都未命中返回 404，让 FreeSWITCH 回落本地 XML。
 
+访问控制（生产必配）：`XmlCurl.Token` 非空时请求必须携带同名 query 参数（FS 的 `gateway-url` 追加 `?token=<值>`）；`XmlCurl.AllowedIPs` 支持单 IP 与 CIDR。两项都留空时不校验，但启动日志会输出风险提示。
+
 ### XML 配置与拨号计划
 
 存储契约（`fs_xml_config`）：
@@ -306,22 +308,22 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 | 自动注册（业务库校验） | 已实现 | `internal/xmlcurl/directory.go`：`status=0` 才下发，密码为空用默认值 | 需把 FS 的 `gen_dir_user_xml.lua` 切换到 xml_curl 才有同等效果 |
 | 动态网关路由（NAT） | 部分 | `GET /gateways/:account/contact`、`POST /gateways/:account/route` | FS 侧 `dynamic_gw_route.lua` 未纳管，路由串仍需人工写入 dialplan |
 | 话单查询与统计 | 已实现 | `GET /cdrs`、`GET /cdrs/stats` | 写入依赖 `mod_cdr_mysql`；仓库不含分区滚动脚本（审计 004） |
-| 配置存库 + xml_curl | 已实现 | `fs_xml_config` + `/xml-configs`、`/dialplans`、`/xml_curl` | xml_curl 无鉴权暴露分机密码（审计 020） |
+| 配置存库 + xml_curl | 已实现 | `fs_xml_config` + `/xml-configs`、`/dialplans`、`/xml_curl` | 支持 `XmlCurl.Token` / `AllowedIPs` 访问控制（审计 020） |
 | LCR 选路 | 已实现（管理+探测） | `/lcr/rules`、`/lcr/probe` | 实际选路由 `mod_lcr_mysql` 完成，探测口径与其保持一致 |
 | 分机 / 设备 / 网关管理 | 部分 | `/extensions`、`/devices`、`/gateways` | 缺话机厂商模板与自动配置下发（分析文档中的 fspbx 强项） |
 | IVR | 部分 | 通过 `/dialplans` 下发 `<context>` XML | 无图形化 IVR 编排与节点校验 |
 | 队列 ACD | 已实现 | `internal/acd`、`/api/v1/acd/*` | 状态全在 Redis，撮合 Lua 原子占位（v1.11.0） |
 | 坐席状态机 / 话后处理 | 已实现 | `internal/acd/state.go`、5 态 + 迁移校验 | 超时扫描已独立于 ESL（审计 013） |
-| 坐席 WS 工具条 | 已实现 | `internal/ws`、`GET /api/v1/ws/agent`、12 个内置动作 | token 未绑定 agentNo（审计 023） |
+| 坐席 WS 工具条 | 已实现 | `internal/ws`、`GET /api/v1/ws/agent`、12 个内置动作 | viewer 禁连 + 工号存在性校验 + 连接审计日志（审计 023） |
 | 技能组 / 技能路由 / 技能队列 | 已实现 | `internal/pbx/{repo,service}`、`/skills`、`/skill-groups`、`/queues/:no/skills` | 撮合为 O(可用坐席数) 遍历，坐席量大需改技能 ZSET 交集 |
-| 队列溢出与最大等待 | 部分 | `pbx_queue.max_queue_size` 已生效 | `max_wait_sec` 未进入运行态（审计 022） |
-| 分配策略差异化 | 未实现 | `strategy` 字段已落库 | round-robin / fewest-calls 仍复用最长空闲（审计 009） |
+| 队列溢出与最大等待 | 已实现 | `pbx_queue.max_wait_sec/max_queue_size` 同步运行态；Dispatcher 每 5 秒溢出超时呼叫 | 超时事件广播 `call_timeout` 并计入放弃（审计 022） |
+| 分配策略差异化 | 已实现 | Lua 撮合支持 `longest-idle` / `round-robin` / `fewest-calls` | fewest-calls 按当日分配次数，随统计 TTL 过期 |
 | ESL 实时查询与运维 | 已实现 | `/api/v1/fs/*` | 半开连接已加 TCP KeepAlive（审计 021） |
 | ESL 事件驱动入队/挂断恢复 | 已实现 | `internal/acdbridge` | 依赖 dialplan 约定；断线窗口无对账（审计 011） |
 | 对外 REST API | 已实现 | `/api/v1/*`，统一 `{code,msg,data}` | 无 OpenAPI 生成物，`doc/fspbx.api` 为手写契约 |
-| 权限模型 | 部分 | JWT + 角色（admin/operator/viewer） | 端点级细粒度权限未实现，viewer 仍可调用写接口 |
+| 权限模型 | 部分 | JWT + 角色（admin/operator/viewer） | viewer 禁止连接坐席 WS；端点级细粒度权限仍未实现 |
 | 多租户（domain） | 部分 | directory 解析 `user@domain` | 管理面数据未按租户隔离 |
-| 实时监控 | 已实现 | `/acd/overview`、`/acd/queues/:no/stat`、`/acd/skills/monitor` | 坐席扫描上限 500（审计 024） |
+| 实时监控 | 已实现 | `/acd/overview`、`/acd/queues/:no/stat`、`/acd/skills/monitor` | 概览返回 `totalAgents`/`truncated`（审计 024） |
 | 历史报表 / 质检 | 未实现 | 仅当日 ACD 统计与 CDR 汇总 | 需接 cdr 明细做日/周报表、录音质检 |
 | 外呼任务 / 拨号器 | 未实现 | — | 分析文档阶段 3+，需任务表 + 外呼节流 + 结果回写 |
 | 录音 / 质检 | 未实现 | — | 需 FS 录音配置 + 文件索引 + 转写 |
@@ -330,11 +332,14 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 | HEP / SIP 抓包 | 未实现 | — | 可接 Homer，非控制面核心 |
 | 国产化 / 达梦适配 | 部分 | `pkg/dao` 支持 `dm` 驱动入口 | 达梦 SQL 兼容性未验证 |
 
-行为约定（v1.11.0）：
+行为约定（v1.12.0）：
 
 - **撮合原子性**：Lua 脚本只选择 `status=1`（空闲）的坐席，选中后先写 `status=2` 占位再返回，避免多队列并发把同一坐席分配给两通呼叫；Go 侧随后把坐席移出所有队列可用集合。
 - **健康检查**：`GET /api/v1/ping` 始终返回 200；`pong=degraded` 表示网关可用但 common.rpc 不可用（如 etcd 未启动、RPC 未配置 token），不再让前端误判「后端不可达」。
 - **话后处理扫描**：只要 ACD 引擎可用，Dispatcher 就会每 5 秒释放超时坐席，**不依赖 ESL 是否启用**；ESL 关闭时启动日志为 `acd dispatcher started (wrapup sweeper only, esl events unavailable)`。
+- **队列配置生效**：队列 `enabled=0` 时入队直接拒绝；`max_wait_sec` 超时由 Dispatcher 溢出并计入放弃；`strategy` 支持 `longest-idle`（默认）/`round-robin`/`fewest-calls`。
+- **级联删除**：删除分机技能、技能组、队列、坐席时，主表与关联表在同一事务内删除，失败整体回滚。
+- **xml_curl 鉴权**：配置 `XmlCurl.Token` / `AllowedIPs` 后，来源不符或无 token 的请求返回 403。
 
 ## 前端联调（fspbx-app）
 
