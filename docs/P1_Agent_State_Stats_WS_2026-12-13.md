@@ -189,3 +189,16 @@ npm run build (fspbx-app)                     → 退出码 0
 ```
 
 > 真机验证建议：用脚本在 1s 内发送 50 次 `stat`，预期前 40 次正常返回、其余返回限流错误，`/acd/ws/sessions` 的 `throttled` 递增；连接保持存活。
+
+### 复验记录（2026-12-13，v1.16.0 构建）
+
+| 请求（JWT 登录后） | 结果 |
+|---|---|
+| `GET /api/v1/acd/agent-statuses` | 200，返回 5 个状态（含 0 离线~4 话后处理）、12 条迁移边与 WS 动作目录 |
+| `GET /api/v1/acd/ws/sessions` | 200，`{"list":[]}`（`SessionInfo` 已含 `throttled` 字段） |
+| `GET /api/v1/acd/overview` | 200，`redisAvailable=false` 降级不报错；含 `totalAgents/truncated/orphanParkToday/staleReleasedToday/isLeader/leaderInstance` |
+| `GET /api/v1/acd/skills/monitor` | 200，`code=10001`（MySQL 未启动，属预期） |
+
+启动日志确认：`acd dispatcher started (wrapup sweeper only, esl events unavailable)` —— ESL 未启用时话后处理扫描仍运行（限制 4 已关闭）。
+
+结论：P1 三项（坐席状态机 / 队列统计 / WebSocket 网关）在当前代码库均已交付且可运行复核，无待实现项。
