@@ -267,6 +267,11 @@ func (h *Hub) login(ctx context.Context, c *Client, agentNo string, msg inbound)
 		Status:    acd.StatusIdle,
 		UpdatedAt: time.Now().UnixMilli(),
 	}
+	if h.skills != nil {
+		if skillMap, err := h.skills.AgentSkillMap(ctx, agentNo); err == nil {
+			state.Skills = skillMap
+		}
+	}
 	if len(queues) > 0 {
 		state.QueueNo = queues[0]
 	}

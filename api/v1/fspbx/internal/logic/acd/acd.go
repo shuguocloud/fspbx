@@ -72,6 +72,14 @@ func (l *AcdLogic) Login(req types.AcdAgentLoginReq) (*types.AcdAgentStateResp, 
 	if len(queues) > 0 {
 		state.QueueNo = queues[0]
 	}
+	// 技能路由：登录时加载坐席技能（技能组），否则该坐席无法满足任何技能队列要求
+	if l.svcCtx.SkillService != nil {
+		if skills, err := l.svcCtx.SkillService.AgentSkillMap(l.ctx, agent.AgentNo); err == nil {
+			state.Skills = skills
+		} else {
+			l.Errorf("load agent %s skills err=%s", agent.AgentNo, err.Error())
+		}
+	}
 	if err := eng.SetAgentState(l.ctx, state); err != nil {
 		return nil, service.ErrParam("AcdLogic.Login", "写入坐席状态失败："+err.Error())
 	}

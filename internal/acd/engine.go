@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,14 @@ type AgentState struct {
 	QueueNo     string `json:"queueNo"`
 	UpdatedAt   int64  `json:"updatedAt"`
 	WrapUpUntil int64  `json:"wrapUpUntil"`
+	// Skills 坐席技能（技能标识 → 等级），技能路由据此判断是否满足队列要求
+	Skills map[string]int64 `json:"skills,omitempty"`
+}
+
+// QueueSkill 队列技能要求（技能队列）：坐席技能等级必须不低于 MinLevel。
+type QueueSkill struct {
+	SkillKey string `json:"skillKey"`
+	MinLevel int64  `json:"minLevel"`
 }
 
 // WaitingCall 一条等待中的呼叫。
@@ -87,19 +96,20 @@ type CallInfo struct {
 
 // QueueStat 单个队列的运行态统计（含当日累计指标与服务水平）。
 type QueueStat struct {
-	QueueNo       string  `json:"queueNo"`
-	Waiting       int     `json:"waiting"`
-	LongestWaitMs int64   `json:"longestWaitMs"`
-	Agents        int     `json:"agents"`
-	ReadyAgents   int     `json:"readyAgents"`
-	BusyAgents    int     `json:"busyAgents"`
-	PausedAgents  int     `json:"pausedAgents"`
-	Offered       int64   `json:"offered"`
-	Answered      int64   `json:"answered"`
-	Abandoned     int64   `json:"abandoned"`
-	AvgWaitMs     int64   `json:"avgWaitMs"`
-	ServiceLevel  float64 `json:"serviceLevel"`
-	UpdatedAt     int64   `json:"updatedAt"`
+	QueueNo       string       `json:"queueNo"`
+	Waiting       int          `json:"waiting"`
+	LongestWaitMs int64        `json:"longestWaitMs"`
+	Agents        int          `json:"agents"`
+	ReadyAgents   int          `json:"readyAgents"`
+	BusyAgents    int          `json:"busyAgents"`
+	PausedAgents  int          `json:"pausedAgents"`
+	Offered       int64        `json:"offered"`
+	Answered      int64        `json:"answered"`
+	Abandoned     int64        `json:"abandoned"`
+	AvgWaitMs     int64        `json:"avgWaitMs"`
+	ServiceLevel  float64      `json:"serviceLevel"`
+	Skills        []QueueSkill `json:"skills,omitempty"`
+	UpdatedAt     int64        `json:"updatedAt"`
 }
 
 // Overview ACD 全局概览。
@@ -113,21 +123,52 @@ type Overview struct {
 	RedisAvailable bool         `json:"redisAvailable"`
 }
 
-// matchScript 原子撮合：取最早等待呼叫 + 取最长空闲坐席，并刷新该坐席的最近分配时间。
-// KEYS[1]=等待队列 ZSET，KEYS[2]=可用坐席 ZSET，ARGV[1]=当前毫秒时间戳。
-// 返回 {呼叫 member, 坐席号, 呼叫入队时间戳}；无呼叫/无坐席时返回空表并回填队列。
+// matchScript 原子撮合（技能感知）：取最早等待呼叫 + 按最长空闲顺序选满足技能要求的坐席。
+// KEYS[1]=等待队列 ZSET，KEYS[2]=可用坐席 ZSET。
+// ARGV[1]=当前毫秒时间戳，ARGV[2]=坐席状态 key 前缀，ARGV[3..]=技能标识/最低等级 成对出现。
+// 无呼叫、无坐席或无可满足技能的坐席时，把呼叫回填等待队列并返回空表。
 const matchScript = `
 local call = redis.call('ZPOPMIN', KEYS[1])
 if #call == 0 then
   return {}
 end
-local agents = redis.call('ZRANGE', KEYS[2], 0, 0)
+local agents = redis.call('ZRANGE', KEYS[2], 0, -1)
 if #agents == 0 then
   redis.call('ZADD', KEYS[1], call[2], call[1])
   return {}
 end
-redis.call('ZADD', KEYS[2], ARGV[1], agents[1])
-return {call[1], agents[1], call[2]}
+local chosen = ''
+local prefix = ARGV[2]
+local hasSkill = #ARGV >= 4
+for _, agentNo in ipairs(agents) do
+  local ok = true
+  if hasSkill then
+    local raw = redis.call('HGET', prefix .. agentNo, 'skills') or ''
+    local levels = {}
+    for pair in string.gmatch(raw, '[^,]+') do
+      local k, v = string.match(pair, '^([^:]+):(%d+)$')
+      if k then levels[k] = tonumber(v) or 0 end
+    end
+    local i = 3
+    while i + 1 <= #ARGV do
+      if (levels[ARGV[i]] or 0) < tonumber(ARGV[i + 1]) then
+        ok = false
+        break
+      end
+      i = i + 2
+    end
+  end
+  if ok then
+    chosen = agentNo
+    break
+  end
+end
+if chosen == '' then
+  redis.call('ZADD', KEYS[1], call[2], call[1])
+  return {}
+end
+redis.call('ZADD', KEYS[2], ARGV[1], chosen)
+return {call[1], chosen, call[2]}
 `
 
 // Engine ACD 撮合引擎。rds 为 nil 时所有操作返回 ErrDisabled。
@@ -213,6 +254,16 @@ func (e *Engine) wrapUpKey() string {
 	return e.cfg.Prefix + ":wrapup"
 }
 
+// queueSkillsKey 队列技能要求 HASH（field=skillKey，value=minLevel）。
+func (e *Engine) queueSkillsKey(queueNo string) string {
+	return e.cfg.Prefix + ":queue:" + queueNo + ":skills"
+}
+
+// agentKeyPrefix 坐席状态 key 前缀（技能感知撮合脚本内拼接 agentNo 用）。
+func (e *Engine) agentKeyPrefix() string {
+	return e.agentKey("")
+}
+
 // ---------- 坐席状态 ----------
 
 // SetAgentState 写入坐席状态（HASH + TTL）。status 与 login 的成员索引分开维护。
@@ -237,6 +288,7 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
 		"queue_no":     st.QueueNo,
 		"updated_at":   strconv.FormatInt(st.UpdatedAt, 10),
 		"wrapup_until": strconv.FormatInt(st.WrapUpUntil, 10),
+		"skills":       encodeSkills(st.Skills),
 	}
 	for k, v := range fields {
 		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
@@ -277,6 +329,7 @@ func (e *Engine) GetAgentState(ctx context.Context, agentNo string) (*AgentState
 		QueueNo:     m["queue_no"],
 		UpdatedAt:   updatedAt,
 		WrapUpUntil: wrapUpUntil,
+		Skills:      decodeSkills(m["skills"]),
 	}, nil
 }
 
@@ -340,7 +393,7 @@ func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
 	if _, err := e.rds.ZremCtx(ctx, e.queuesKey(), queueNo); err != nil {
 		return err
 	}
-	if _, err := e.rds.DelCtx(ctx, e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)); err != nil {
+	if _, err := e.rds.DelCtx(ctx, e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo), e.queueSkillsKey(queueNo)); err != nil {
 		return err
 	}
 
@@ -377,6 +430,66 @@ func (e *Engine) RemoveAgentFromQueue(ctx context.Context, queueNo, agentNo stri
 
 	_, err := e.rds.ZremCtx(ctx, e.queueAgentsKey(queueNo), agentNo)
 	return err
+}
+
+// ---------- 技能路由 / 技能队列 ----------
+
+// SetQueueSkills 覆盖式写入队列技能要求（空集合表示清除要求）。
+func (e *Engine) SetQueueSkills(ctx context.Context, queueNo string, skills []QueueSkill) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	key := e.queueSkillsKey(queueNo)
+	if _, err := e.rds.DelCtx(ctx, key); err != nil {
+		return err
+	}
+	for _, skill := range skills {
+		if skill.SkillKey == "" {
+			continue
+		}
+		if err := e.rds.HsetCtx(ctx, key, skill.SkillKey, strconv.FormatInt(skill.MinLevel, 10)); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// GetQueueSkills 读取队列技能要求（按技能标识升序）。
+func (e *Engine) GetQueueSkills(ctx context.Context, queueNo string) ([]QueueSkill, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	m, err := e.rds.HgetallCtx(ctx, e.queueSkillsKey(queueNo))
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]QueueSkill, 0, len(m))
+	for key, value := range m {
+		minLevel, _ := strconv.ParseInt(value, 10, 64)
+		out = append(out, QueueSkill{SkillKey: key, MinLevel: minLevel})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SkillKey < out[j].SkillKey })
+
+	return out, nil
+}
+
+// UpdateAgentSkills 更新在线坐席技能；离线坐席下次登录时由业务层重新加载。
+func (e *Engine) UpdateAgentSkills(ctx context.Context, agentNo string, skills map[string]int64) error {
+	st, err := e.GetAgentState(ctx, agentNo)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		return nil
+	}
+
+	st.Skills = skills
+
+	return e.SetAgentState(ctx, *st)
 }
 
 // ---------- 呼叫排队 ----------
@@ -722,8 +835,19 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 		return nil, err
 	}
 
+	// 技能路由：把队列要求的技能与最低等级作为脚本参数，只有满足全部技能的坐席才会被选中
+	skills, err := e.GetQueueSkills(ctx, queueNo)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]interface{}, 0, 2+len(skills)*2)
+	args = append(args, nowMs(), e.agentKeyPrefix())
+	for _, skill := range skills {
+		args = append(args, skill.SkillKey, skill.MinLevel)
+	}
+
 	raw, err := e.rds.EvalCtx(ctx, matchScript,
-		[]string{e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)}, nowMs())
+		[]string{e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)}, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -828,6 +952,10 @@ func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, err
 			stat.AvgWaitMs = counters.WaitMsSum / counters.Answered
 			stat.ServiceLevel = float64(counters.SLAHits) / float64(counters.Answered) * 100
 		}
+	}
+	// 技能要求（技能队列）
+	if skills, err := e.GetQueueSkills(ctx, queueNo); err == nil {
+		stat.Skills = skills
 	}
 
 	return stat, nil

@@ -108,6 +108,12 @@ func (l *QueueLogic) Delete(req types.DeleteQueueReq) (*types.DeleteResp, error)
 			l.Errorf("unregister queue %s from acd err=%s", req.QueueNo, err.Error())
 		}
 	}
+	// 清理队列技能要求（技能路由/技能队列）
+	if l.svcCtx.SkillRepo != nil {
+		if _, err := l.svcCtx.SkillRepo.DeleteQueueSkillsByQueue(l.ctx, req.QueueNo); err != nil {
+			l.Errorf("clean queue %s skills err=%s", req.QueueNo, err.Error())
+		}
+	}
 
 	return &types.DeleteResp{Affected: 1}, nil
 }

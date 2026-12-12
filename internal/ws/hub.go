@@ -23,6 +23,11 @@ type AgentResolver interface {
 	ListQueueNos(ctx context.Context, agentNo string) ([]string, error)
 }
 
+// SkillResolver 提供坐席技能查询能力（由 pbx/service.SkillService 实现，可选）。
+type SkillResolver interface {
+	AgentSkillMap(ctx context.Context, agentNo string) (map[string]int64, error)
+}
+
 // inbound 坐席上行信令。
 type inbound struct {
 	Action    string `json:"action"`
@@ -75,6 +80,7 @@ type Hub struct {
 	allowed  map[string]struct{} // 动作白名单，nil 表示全部允许
 	engine   *acd.Engine
 	resolver AgentResolver
+	skills   SkillResolver
 	actions  *actionRegistry
 }
 
@@ -107,6 +113,14 @@ func (h *Hub) SetAllowedActions(names []string) {
 		}
 	}
 	h.allowed = allowed
+}
+
+// SetSkillResolver 注入坐席技能查询能力（登录时把技能写入运行态，供技能路由使用）。
+func (h *Hub) SetSkillResolver(resolver SkillResolver) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.skills = resolver
 }
 
 // allowAction 判断动作是否在白名单内。

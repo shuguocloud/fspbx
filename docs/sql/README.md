@@ -12,6 +12,7 @@
 | `03_fs_lcr_rule.sql` | `fs_lcr_rule` | `mod_lcr_mysql` | 最低成本路由规则 |
 | `04_cdr.sql` | `cdr` | `mod_cdr_mysql` | 话单，按天 RANGE 分区 |
 | `05_pbx_acd.sql` | `pbx_device` / `pbx_agent` / `pbx_queue` / `pbx_queue_agent` | Go 控制面（P0） | 终端设备、坐席、ACD 队列与绑定关系 |
+| `06_pbx_skill.sql` | `pbx_skill` / `pbx_agent_skill` / `pbx_queue_skill` | Go 控制面（P2） | 技能定义、坐席技能（技能组）、队列技能要求（技能路由/技能队列） |
 
 ## 代码与表的对应关系
 
@@ -22,6 +23,7 @@
 - `internal/pbx/repo/device_repo.go` → `pbx_device`
 - `internal/pbx/repo/agent_repo.go` → `pbx_agent`
 - `internal/pbx/repo/queue_repo.go` → `pbx_queue` / `pbx_queue_agent`
+- `internal/pbx/repo/skill_repo.go` → `pbx_skill` / `pbx_agent_skill` / `pbx_queue_skill`
 - `internal/xmlcurl/directory.go` → `fs_xml_config`（directory 优先模板 + 其它 section 直接命中）+ `tb_sip_account`（directory 回落）
 
 ## 运行态存储（不入库）
@@ -35,6 +37,12 @@ ACD 的坐席状态、队列等待、可用坐席集合全部落 Redis（`intern
 | `acd:queues` | ZSET | 已注册队列索引 |
 | `acd:queue:{queueNo}:waiting` | ZSET | 等待呼叫，score=入队毫秒时间戳，member=`callUuid\|caller` |
 | `acd:queue:{queueNo}:agents` | ZSET | 队列可用坐席，score=最近分配时间（最长空闲优先） |
+| `acd:queue:{queueNo}:skills` | HASH | 队列技能要求，field=skillKey，value=minLevel（P2 技能路由） |
+| `acd:queue:{queueNo}:stats:{yyyymmdd}` | HASH | 当日统计（offered/answered/abandoned/wait_ms_sum/sla_hits），TTL 默认 3 天 |
+| `acd:call:{callUuid}` | HASH | 呼叫跟踪（callUuid/queueNo/agentNo/caller/enqueueAt），TTL 由 `Acd.CallTTLSeconds` 控制 |
+| `acd:wrapup` | ZSET | 话后处理超时索引，score=到期毫秒，member=agentNo |
+
+坐席技能存放在 `acd:agent:{agentNo}` 的 `skills` 字段，编码为 `k1:level1,k2:level2`（按 key 升序）；撮合 Lua 会读取该字段判断是否满足队列技能要求。
 
 撮合通过 Lua 脚本保证「取呼叫 + 选坐席」原子性；Redis 不可用时运行态接口降级（`/api/v1/acd/overview` 返回 `redisAvailable=false`），静态配置维护不受影响。
 

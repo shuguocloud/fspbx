@@ -38,6 +38,7 @@ type ServiceContext struct {
 	DeviceRepo    *repo.DeviceRepo
 	AgentRepo     *repo.AgentRepo
 	QueueRepo     *repo.QueueRepo
+	SkillRepo     *repo.SkillRepo
 
 	AuthService      *service.AuthService
 	ExtensionService *service.ExtensionService
@@ -49,6 +50,7 @@ type ServiceContext struct {
 	DeviceService    *service.DeviceService
 	AgentService     *service.AgentService
 	QueueService     *service.QueueService
+	SkillService     *service.SkillService
 	DirectoryService *xmlcurl.DirectoryService
 
 	// Acd ACD 撮合引擎（运行态 Redis），AgentHub 坐席 WS 网关，Dispatcher ESL 事件桥接
@@ -67,6 +69,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	deviceRepo := repo.NewDeviceRepo(store)
 	agentRepo := repo.NewAgentRepo(store)
 	queueRepo := repo.NewQueueRepo(store)
+	skillRepo := repo.NewSkillRepo(store)
 
 	eslClient := esl.NewClient(esl.Config{
 		Enabled:           c.ESL.Enabled,
@@ -77,6 +80,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	xmlConfigService := service.NewXmlConfigService(xmlConfigRepo)
 	agentService := service.NewAgentService(agentRepo, extensionRepo, queueRepo)
+	skillService := service.NewSkillService(skillRepo, agentRepo, queueRepo)
 
 	// ACD 运行态 Redis：未启用或初始化失败时引擎降级（静态配置维护不受影响）
 	var acdRedis *redis.Redis
@@ -100,6 +104,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
 	agentHub.SetAllowedActions(c.WS.Actions)
+	// 技能路由：登录时把坐席技能写入运行态
+	agentHub.SetSkillResolver(skillService)
 
 	// ESL 事件桥接仅在 ESL 启用时创建，避免无事件源时启动空循环
 	var dispatcher *acdbridge.Dispatcher
@@ -120,6 +126,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		DeviceRepo:    deviceRepo,
 		AgentRepo:     agentRepo,
 		QueueRepo:     queueRepo,
+		SkillRepo:     skillRepo,
 
 		AuthService:      service.NewAuthService(),
 		ExtensionService: service.NewExtensionService(extensionRepo),
@@ -131,6 +138,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		DeviceService:    service.NewDeviceService(deviceRepo, extensionRepo),
 		AgentService:     agentService,
 		QueueService:     service.NewQueueService(queueRepo, agentRepo),
+		SkillService:     skillService,
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 
 		Acd:        acdEngine,

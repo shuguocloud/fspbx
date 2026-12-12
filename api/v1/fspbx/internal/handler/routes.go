@@ -16,6 +16,7 @@ import (
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
+	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
 	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
@@ -352,6 +353,27 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 	engine.AddRoutes(
 		[]rest.Route{
 			{Method: http.MethodGet, Path: "/api/v1/ws/agent", Handler: agentws.AgentWSHandler(serverCtx)},
+		},
+	)
+
+	// P2：技能组 / 技能路由 / 技能队列
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/skills", Handler: skill.ListSkillsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/skills", Handler: skill.CreateSkillHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/skills/:skillKey", Handler: skill.GetSkillHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/skills/:skillKey", Handler: skill.UpdateSkillHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/skills/:skillKey", Handler: skill.DeleteSkillHandler(serverCtx)},
+
+			{Method: http.MethodGet, Path: "/api/v1/agents/:agentNo/skills", Handler: skill.ListAgentSkillsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/agents/:agentNo/skills", Handler: skill.BindAgentSkillHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/agents/:agentNo/skills/:skillKey", Handler: skill.UpdateAgentSkillHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/agents/:agentNo/skills/:skillKey", Handler: skill.UnbindAgentSkillHandler(serverCtx)},
+
+			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo/skills", Handler: skill.ListQueueSkillsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/queues/:queueNo/skills", Handler: skill.BindQueueSkillHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/queues/:queueNo/skills/:skillKey", Handler: skill.UpdateQueueSkillHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/queues/:queueNo/skills/:skillKey", Handler: skill.UnbindQueueSkillHandler(serverCtx)},
 		},
 	)
 }

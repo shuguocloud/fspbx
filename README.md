@@ -253,6 +253,23 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 
 **WS 网关**（`internal/ws`）：动作改为注册表 `ActionRegistry`，`Serve` 不再维护 switch；新增动作 `ready`（置闲）、`wrapup`（话后处理）、`status`（自身状态 + 可用动作）、`queues`（绑定队列运行态）、`waiting`（等待列表）、`overview`（全局概览）。`WS.Actions` 可收紧白名单（留空放行全部）。`GET /api/v1/acd/ws/sessions` 返回连接快照（工号、远端地址、登录态、动作数、连接/最后活跃时间）。
 
+### 技能组 / 技能路由 / 技能队列（P2）
+
+三层模型：`pbx_skill`（技能定义）、`pbx_agent_skill`（坐席技能与等级）、`pbx_queue_skill`（队列技能要求与最低等级）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/api/v1/skills` | 技能定义分页 / 新增 |
+| GET/PUT/DELETE | `/api/v1/skills/:skillKey` | 详情 / 更新 / 删除（级联清理绑定） |
+| GET/POST | `/api/v1/agents/:agentNo/skills` | 坐席技能列表 / 绑定（level 1~10） |
+| PUT/DELETE | `/api/v1/agents/:agentNo/skills/:skillKey` | 修改等级 / 解绑 |
+| GET/POST | `/api/v1/queues/:queueNo/skills` | 队列技能要求 / 绑定（minLevel 1~10） |
+| PUT/DELETE | `/api/v1/queues/:queueNo/skills/:skillKey` | 修改最低等级 / 解绑 |
+
+- 撮合规则：队列技能要求**全部满足**且坐席等级 ≥ `minLevel` 才会被分配；无人满足则呼叫继续排队。
+- 运行态：坐席技能写在 `acd:agent:{agentNo}` 的 `skills` 字段（`k1:2,k2:5`），队列要求写在 `acd:queue:{queueNo}:skills`（HASH）。
+- 生效时机：坐席登录时从 MySQL 加载；技能/队列要求变更实时同步在线坐席与队列。DDL 见 `docs/sql/06_pbx_skill.sql`。
+
 ## 前端联调（fspbx-app）
 
 - 前端仓库：`D:\work\go\src\github.com\shuguocloud\fs\fspbx-app`（Vue3 + Vite + TypeScript + Element Plus），开发端口 5173。
