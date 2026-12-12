@@ -158,7 +158,7 @@ gofmt -l internal api pkg                               → 无输出
 npm run build (fspbx-app)                               → 退出码 0
 ```
 
-> 本机 Redis 需 AUTH，`TestSkillWeightedStrategy` 被跳过；需在可用 Redis 环境执行，并建议真机验证：两坐席满足同一技能要求、等级 5 的坐席空闲更晚，配置 `strategy: skill-weighted` 后呼叫应分配给等级 5 的坐席。
+> 本机 Redis 已开启 `requirepass`，配置 `TEST_REDIS_PASS` 后实测通过（`TestSkillWeightedStrategy` / `TestRoundRobinStrategy` / `TestFewestCallsStrategy` 均 PASS）；真机验证建议：两坐席满足同一技能要求、等级 5 的坐席空闲更晚，配置 `strategy: skill-weighted` 后呼叫应分配给等级 5 的坐席。
 
 ---
 

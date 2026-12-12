@@ -17,7 +17,9 @@ JwtAuth:
 #redisService
 CacheRedis:
   - Host: 127.0.0.1:6379
-    Pass: ""
+    # 本机 Redis 开启了 requirepass（D:\soft\redis\redis.windows-service.conf）；
+    # 生产环境请改为环境变量/密钥管理注入，切勿把生产密码提交到仓库
+    Pass: "zNrPv1pX0xVCWyk2"
     Type: node
 
 #commonService

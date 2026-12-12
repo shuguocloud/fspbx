@@ -10,7 +10,7 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.19.0（2026-12-13）
+### 当前版本：v1.19.1（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
@@ -19,26 +19,52 @@
 |---|---|---|
 | 新增 | 24 | 0 |
 | 修改 | 18 | 0 |
-| 修复 | 17 | 0 |
+| 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
-| 配置 | 4 | 0 |
+| 配置 | 5 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **64** | **0** |
+| **合计** | **66** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 67 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 69 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.19.1 | 修复状态变更历史重复记录（set 与真实来源双写） | 修复 | 已完成 |
+| 2026-12-13 | v1.19.1 | 配置 CacheRedis.Pass 修复 Redis NOAUTH | 配置 | 已完成 |
 | 2026-12-13 | v1.19.0 | 新增队列技能要求覆盖自检接口 | 新增 | 已完成 |
 | 2026-12-13 | v1.18.0 | 新增管理员强制置闲/下线（跳过状态机 + 审计） | 新增 | 已完成 |
 | 2026-12-13 | v1.17.0 | 新增坐席状态变更审计历史（Redis List + 查询接口） | 新增 | 已完成 |
-| 2026-12-13 | v1.17.0 | 新增 Acd.HistoryMaxEntries / HistoryTTLSeconds 配置 | 配置 | 已完成 |
-| 2026-12-13 | v1.16.0 | 新增 skill-weighted 技能等级加权分配策略 | 新增 | 已完成 |
+
+---
+
+## v1.19.1（2026-12-13）
+
+### 修复状态变更历史重复记录（set 与真实来源双写）
+- 日期：2026-12-13
+- 类型：修复
+- 模块/文件：internal/acd/engine.go、internal/acd/history_test.go、docs/P1_Agent_State_Stats_WS_2026-12-13.md
+- 变更内容：拆分 `writeAgentState`（只写运行态 HASH 与索引，不写历史）与 `SetAgentState`（写状态 + 审计）；`applyStatus` 改调 `writeAgentState`，避免 `SetAgentState` 再按 Redis 旧状态写一条来源为 `set` 的记录。
+- 原因/背景：Redis 可用后运行 `TestAgentHistory` 失败——单次迁移产生两条历史（真实来源 `pause` + `set`），运维排查会被噪声干扰。
+- 结果/影响：`TestAgentHistory` 期望 3 条记录通过；`TestForceAgentStatus`、`TestAgentHistoryTrim` 通过；`go test ./internal/acd ./internal/ws ./internal/acdbridge` 全部 ok。
+- 状态：已完成
+- 关联：docs/P1_Agent_State_Stats_WS_2026-12-13.md 第十节「修复记录」
+- 备注/风险：无；对外接口与历史数据结构不变。
+
+### 配置 CacheRedis.Pass 修复 Redis NOAUTH
+- 日期：2026-12-13
+- 类型：配置
+- 模块/文件：api/v1/fspbx/etc/fspbx-api.yaml
+- 变更内容：本机 Redis 开启 `requirepass`（`D:\soft\redis\redis.windows-service.conf`），原 `CacheRedis.Pass` 为空导致全部运行态降级；填入本机密码并注明「生产环境请改为环境变量/密钥管理注入」。
+- 原因/背景：启动日志持续 `NOAUTH Authentication required`，ACD 撮合、队列同步、leader 选举全部不可用。
+- 结果/影响：`GET /api/v1/acd/overview` 返回 `redisAvailable=true`、`isLeader=true`；历史/覆盖自检接口由 10002 变为 200；`internal/acd` 中依赖 Redis 的用例（等待超时、策略、历史）由 skip 转为实际执行并通过。
+- 状态：已完成
+- 关联：docs/P1_Agent_State_Stats_WS_2026-12-13.md 第十节「修复记录」
+- 备注/风险：密码进入本地仓库历史，仅供本机开发；生产环境务必使用环境变量或密钥管理，勿沿用该配置。
 
 ---
 

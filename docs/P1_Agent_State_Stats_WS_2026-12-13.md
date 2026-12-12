@@ -344,3 +344,12 @@ POST /api/v1/acd/agents/1001/force-status                 → 路由已注册（
 ```
 
 > 真机验证建议：坐席登录后断开网络制造「通话中」卡死，管理员在监控页点「强制置闲」，确认队列可用坐席 +1、状态历史出现 `admin-force` 记录，且撮合可再次分配该坐席。
+
+### 修复记录（v1.19.1，2026-12-13）
+
+联调中发现两处问题，均已修复：
+
+1. **Redis NOAUTH**：本机 Redis 开启 `requirepass`，`etc/fspbx-api.yaml` 的 `CacheRedis.Pass` 为空，导致运行态全部降级。已填入本机密码并注明「生产请用环境变量/密钥管理注入」。修复后 `GET /api/v1/acd/overview` 返回 `redisAvailable=true`、`isLeader=true`。
+2. **状态历史重复**：`applyStatus` 调用 `SetAgentState` 时，后者按 Redis 中的旧状态又记一条来源为 `set` 的记录，导致每次迁移出现两条（真实来源 + `set`）。已拆出 `writeAgentState`（只写 HASH/索引、不写历史），`applyStatus` 改调它，导出 `SetAgentState` 仍负责通用写入与审计。修复后 `TestAgentHistory` 期望 3 条记录通过。
+
+附带收益：本机 Redis 可用后，`internal/acd` 的 `TestExpireWaiting`、`TestRoundRobinStrategy`、`TestFewestCallsStrategy`、`TestSkillWeightedStrategy` 等此前被 skip 的用例全部实际执行并通过。

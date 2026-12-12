@@ -591,6 +591,30 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState, sources ...st
 		from = prev.Status
 	}
 
+	if err := e.writeAgentState(ctx, st); err != nil {
+		return err
+	}
+	// 审计历史失败不阻断状态写入
+	_ = e.recordHistory(ctx, st.AgentNo, from, st.Status, st.Reason, pickSource(sources, "set"), st.QueueNo)
+
+	return nil
+}
+
+// writeAgentState 仅写入运行态 HASH 与索引，不写审计历史。
+//
+// applyStatus 负责统一记录迁移历史，因此内部必须调用本方法，
+// 避免 SetAgentState 的通用来源（set）与真实来源（pause/resume 等）重复入库。
+func (e *Engine) writeAgentState(ctx context.Context, st AgentState) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if st.AgentNo == "" {
+		return errors.New("agentNo is empty")
+	}
+	if st.UpdatedAt == 0 {
+		st.UpdatedAt = nowMs()
+	}
+
 	key := e.agentKey(st.AgentNo)
 	fields := map[string]string{
 		"agent_no":        st.AgentNo,
@@ -613,8 +637,6 @@ func (e *Engine) SetAgentState(ctx context.Context, st AgentState, sources ...st
 	if _, err := e.rds.ZaddCtx(ctx, e.agentsIndexKey(), st.UpdatedAt, st.AgentNo); err != nil {
 		return err
 	}
-	// 审计历史失败不阻断状态写入
-	_ = e.recordHistory(ctx, st.AgentNo, from, st.Status, st.Reason, pickSource(sources, "set"), st.QueueNo)
 
 	return e.rds.ExpireCtx(ctx, key, int(e.cfg.AgentTTLSeconds))
 }
@@ -1234,7 +1256,7 @@ func (e *Engine) applyStatus(ctx context.Context, st *AgentState, status int64, 
 		}
 	}
 
-	if err := e.SetAgentState(ctx, *st); err != nil {
+	if err := e.writeAgentState(ctx, *st); err != nil {
 		return err
 	}
 	// 状态审计：applyStatus 已把 st.Status 改为目标值，需用迁移前状态补记
