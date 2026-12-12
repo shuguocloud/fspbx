@@ -307,7 +307,7 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 | SIP 注册与呼叫 | 已实现（依赖 FS） | `xml_curl` directory + `tb_sip_account` | 软交换能力由 freeswitch_src 提供，控制面只负责配置下发 |
 | 自动注册（业务库校验） | 已实现 | `internal/xmlcurl/directory.go`：`status=0` 才下发，密码为空用默认值 | 需把 FS 的 `gen_dir_user_xml.lua` 切换到 xml_curl 才有同等效果 |
 | 动态网关路由（NAT） | 部分 | `GET /gateways/:account/contact`、`POST /gateways/:account/route` | FS 侧 `dynamic_gw_route.lua` 未纳管，路由串仍需人工写入 dialplan |
-| 话单查询与统计 | 已实现 | `GET /cdrs`、`GET /cdrs/stats` | 写入依赖 `mod_cdr_mysql`；仓库不含分区滚动脚本（审计 004） |
+| 话单查询与统计 | 已实现 | `GET /cdrs`、`GET /cdrs/stats` | 写入依赖 `mod_cdr_mysql`；分区滚动见 `docs/sql/08_cdr_partition_roll.sql`（审计 004） |
 | 配置存库 + xml_curl | 已实现 | `fs_xml_config` + `/xml-configs`、`/dialplans`、`/xml_curl` | 支持 `XmlCurl.Token` / `AllowedIPs` 访问控制（审计 020） |
 | LCR 选路 | 已实现（管理+探测） | `/lcr/rules`、`/lcr/probe` | 实际选路由 `mod_lcr_mysql` 完成，探测口径与其保持一致 |
 | 分机 / 设备 / 网关管理 | 部分 | `/extensions`、`/devices`、`/gateways` | 缺话机厂商模板与自动配置下发（分析文档中的 fspbx 强项） |
@@ -332,7 +332,7 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 | HEP / SIP 抓包 | 未实现 | — | 可接 Homer，非控制面核心 |
 | 国产化 / 达梦适配 | 部分 | `pkg/dao` 支持 `dm` 驱动入口 | 达梦 SQL 兼容性未验证 |
 
-行为约定（v1.12.0）：
+行为约定（v1.13.0）：
 
 - **撮合原子性**：Lua 脚本只选择 `status=1`（空闲）的坐席，选中后先写 `status=2` 占位再返回，避免多队列并发把同一坐席分配给两通呼叫；Go 侧随后把坐席移出所有队列可用集合。
 - **健康检查**：`GET /api/v1/ping` 始终返回 200；`pong=degraded` 表示网关可用但 common.rpc 不可用（如 etcd 未启动、RPC 未配置 token），不再让前端误判「后端不可达」。
@@ -340,6 +340,7 @@ dialplan 契约（`pbx_queue_no` 必须是已存在的队列号）：
 - **队列配置生效**：队列 `enabled=0` 时入队直接拒绝；`max_wait_sec` 超时由 Dispatcher 溢出并计入放弃；`strategy` 支持 `longest-idle`（默认）/`round-robin`/`fewest-calls`。
 - **级联删除**：删除分机技能、技能组、队列、坐席时，主表与关联表在同一事务内删除，失败整体回滚。
 - **xml_curl 鉴权**：配置 `XmlCurl.Token` / `AllowedIPs` 后，来源不符或无 token 的请求返回 403。
+- **ESL 断线对账**：Dispatcher 每 60 秒对账一次，释放超过 `Acd.StaleBusySeconds`（默认 7200）仍 busy 的坐席、清理跟踪过期的等待呼叫；挂断按 `unique-id → variable_bridge_uuid → variable_signal_bond` 反查，覆盖桥接/多腿；缺少 `pbx_queue_no` 的 park 计入 `orphanParkToday`。
 
 ## 前端联调（fspbx-app）
 

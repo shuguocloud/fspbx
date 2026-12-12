@@ -38,11 +38,9 @@ PARTITION BY RANGE (TO_DAYS(end_stamp)) (
 );
 
 -- ---------------------------------------------------------------------
--- 每日滚动（必须由定时任务执行，仓库内暂无脚本 → 见 docs/sql/README.md 风险 2）
--- 提前创建未来 2 天分区：
---   ALTER TABLE cdr ADD PARTITION (
---     PARTITION pYYYYMMDD VALUES LESS THAN (TO_DAYS('YYYY-MM-DD'))
---   );
+-- 每日滚动：见 docs/sql/08_cdr_partition_roll.sql（审计 004）
+--   部署后先手动执行：CALL cdr_roll_partitions(2);
+--   再配置 MySQL Event Scheduler 或操作系统定时任务每日执行。
 -- ---------------------------------------------------------------------
 
 -- 巡检

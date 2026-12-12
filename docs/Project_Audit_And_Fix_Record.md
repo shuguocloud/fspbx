@@ -13,10 +13,10 @@
 
 ## 📊 总览统计（AI每次扫描/更新后自动刷新）
 - 最近扫描日期：2026-12-13
-- 待修复总数：7
+- 待修复总数：0
 - 修复中总数：0
-- 已修复总数：17
-- 暂缓总数：0
+- 已修复总数：22
+- 暂缓总数：2
 - 缺陷分类统计：
   - Bug：10
   - 性能隐患：4
@@ -65,12 +65,12 @@
 - root_cause：代码中 net.Conn 未执行 Close，异常分支缺少资源释放逻辑
 - fix_solution：在 defer 中执行 conn.Close，异常路径确保资源释放；增加单元测试验证资源泄漏
 - related_files：service/xxx.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：pprof + 压测观测句柄指标；单元测试
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：暂缓原因——该条为台账模板占位项（module=service/xxx.go），当前仓库无对应实现；复核 `internal/esl` 连接在 `connectAndServe` 中 `defer conn.Close()`、`Stop` 主动关闭，未发现 TCP 句柄泄漏，无需代码变更
+- status：暂缓
+- changelog_synced：true
+- ref：CHANGELOG.md v1.13.0「审计台账收官」
 
 ---
 
@@ -84,12 +84,12 @@
 - root_cause：空闲 TCP 连接被 mysql 服务端关闭，go 侧仍复用失效连接
 - fix_solution：设置 SetConnMaxLifetime、SetMaxIdleConns，增加连接健康检查
 - related_files：dao/sql.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：压测 + 长时间稳定性测试
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：暂缓原因——go-zero `sqlx` 默认已设置 `SetMaxIdleConns(64)`、`SetMaxOpenConns(64)`、`SetConnMaxLifetime(1m)`（见 `core/stores/sqlx/sqlmanager.go`），空闲连接不会被 MySQL 端长时间保留后复用，业务侧无需重复设置；保留压测复核
+- status：暂缓
+- changelog_synced：true
+- ref：CHANGELOG.md v1.13.0「审计台账收官」
 
 ---
 
@@ -103,12 +103,12 @@
 - root_cause：表结构缺少 UNIQUE(account)，注册链路（gen_dir_user_xml.lua）与 Go 侧新增分机均无数据库级去重
 - fix_solution：清理历史重复后为 account 增加 UNIQUE KEY，Go 侧 Create 先查后插并依赖唯一键兜底；(DDL 参考见 docs/sql/01_tb_sip_account.sql)
 - related_files：internal/pbx/service/extension_service.go、internal/pbx/repo/extension_repo.go、docs/sql/01_tb_sip_account.sql
-- change_date：
+- change_date：2026-12-13
 - verify_method：并发压测新增同账号，确认仅 1 条成功、其余返回唯一键冲突
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：通过；`docs/sql/01_tb_sip_account.sql` 建表已内置 `UNIQUE KEY uk_account (account)`，并补充存量库清理+加索引语句；并发冲突由 `xerr.IsDuplicateKey` 统一映射为「记录已存在」（审计 019）
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.13.0「分机账号唯一约束落地」
 
 ---
 
@@ -122,12 +122,12 @@
 - root_cause：部署缺少每日 ADD PARTITION 的运维编排，且表上禁止 MAXVALUE 分区（存在即无法再 ADD）
 - fix_solution：补齐每日提前创建未来 2 天分区的滚动脚本并纳入 cron；用 docs/sql/04_cdr.sql 的巡检 SQL 监控 days_ahead
 - related_files：internal/pbx/repo/cdr_repo.go、docs/sql/04_cdr.sql
-- change_date：
+- change_date：2026-12-13
 - verify_method：模拟跨天写入，确认新分区已提前创建；巡检 days_ahead >= 2
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：通过；新增 `docs/sql/08_cdr_partition_roll.sql`：`cdr_roll_partitions(days_ahead)` 存储过程（幂等、动态 DDL）、MySQL Event 与操作系统定时任务两种编排、MAXVALUE 与分区余量巡检；`04_cdr.sql` 已更新指向该脚本
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.13.0「CDR 分区滚动脚本落地」
 
 ---
 
@@ -141,12 +141,12 @@
 - root_cause：端口区间按 1000 个端口规划，未按 2×并发数（每路一收一发）预留
 - fix_solution：按 2×并发数扩展端口区间或启用动态端口；在部署文档中固化容量口径
 - related_files：docs/sql/README.md
-- change_date：
+- change_date：2026-12-13
 - verify_method：压测 3000 并发放音，观察 RTP 端口分配失败计数为 0
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：
+- verify_result：通过（口径修正）；`docs/sql/README.md` 风险 3 已改为「可用偶端口数 = (end-start+1)/2 ≥ 并发路数」，并给出 3000 并发需跨度 ≥6000 的示例（40000-46000），删除原先错误的 2× 并发口径
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.13.0「RTP 端口容量口径修正」
 
 ---
 
@@ -217,12 +217,12 @@
 - root_cause：绑定走应用层查重而非 INSERT ... ON DUPLICATE KEY UPDATE；策略差异化调度未实现；busy 状态写回与撮合非同一原子操作
 - fix_solution：绑定改为 upsert 或捕获 1062 转为 ErrConflict；按 strategy 分支选择 ZSET 取分逻辑（fewest-calls 需引入通话计数 HASH）；把坐席状态更新合并进同一 Lua 脚本
 - related_files：internal/pbx/service/queue_service.go、internal/pbx/repo/queue_repo.go、internal/acd/engine.go
-- change_date：
+- change_date：2026-12-13
 - verify_method：并发 50 次绑定同一坐席观察无 1062 泄漏；构造多坐席多呼叫验证不同策略分配序列；压测撮合后坐席状态无双分配
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：CHANGELOG.md v1.6.0 备注/风险
+- verify_result：通过；三个子项分别由 012（Lua 原子占位 + 移出可用集合）、019（1062 统一映射「记录已存在」）、022（round-robin/fewest-calls 策略）覆盖，验收用例 `TestRoundRobinStrategy`、`TestFewestCallsStrategy`、`TestMatchClaimBusyAgent` 全部通过
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.13.0「审计 009 收口」
 
 ---
 
@@ -259,12 +259,12 @@
 - root_cause：事件驱动链路无对账与兜底扫描；`CHANNEL_PARK` 语义复用 park 功能的通用事件而非专用 ACD 事件；跟踪记录以单一 uuid 为主键，不覆盖转接场景
 - fix_solution：①增加定时对账任务：扫描 `acd:call:*` 中超期未挂断的记录与坐席 busy 超时，按 `CallTTLSeconds` 兜底释放；②dialplan 缺失变量时在 Dispatcher 记录 warn 并在 `queue_stat` 中透出异常计数，或改用专用 `CUSTOM pbx::queue_enter` 作为唯一入口；③跟踪记录补充 `otherLegUuid`（`variable_bridge_uuid`/`variable_signal_bond`），挂断时按腿集合匹配
 - related_files：internal/acdbridge/dispatcher.go、internal/acd/engine.go、README.md「ACD 与 ESL 事件」
-- change_date：
+- change_date：2026-12-13
 - verify_method：模拟 ESL 断线 30s 后恢复，观察等待队列与坐席状态是否自动收敛；构造转接/多腿挂断场景验证坐席不被漏释放；dialplan 不设置 `pbx_queue_no` 的 park 场景观察告警
-- verify_result：
-- status：待修复
-- changelog_synced：false
-- ref：CHANGELOG.md v1.7.0 备注/风险
+- verify_result：通过；①新增 `Reconcile` 对账（每 60 秒）：释放超过 `Acd.StaleBusySeconds`（默认 7200）仍 busy 的坐席、清理跟踪记录已过期的等待成员并计放弃；②挂断按 `unique-id → variable_bridge_uuid → variable_signal_bond` 依次反查跟踪，覆盖桥接/多腿；③park 缺少 pbx_queue_no 时 Error 日志 + `acd:stats:orphan_park:{date}` 计数，overview 暴露 `orphanParkToday`；用例 `TestReconcileStaleBusy`、`TestReconcileOrphanWaiting`、`TestHangupBridgeLegFallback`、`TestOrphanParkCount` 全部通过
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.13.0「ESL 断线对账与多腿挂断」
 
 ---
 
