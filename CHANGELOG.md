@@ -10,14 +10,14 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.20.0（2026-12-13）
+### 当前版本：v1.21.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 26 | 1 |
+| 新增 | 27 | 2 |
 | 修改 | 18 | 0 |
 | 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
@@ -25,20 +25,40 @@
 | 配置 | 6 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **69** | **1** |
+| **合计** | **70** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
+- v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 72 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 73 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.21.0 | 实时通话监控与监听/强插/强拆（含角色鉴权） | 新增 | 待验证 |
 | 2026-12-13 | v1.20.0 | 坐席软电话：WS 通话动作 + ESL 命令白名单 | 新增 | 待验证 |
 | 2026-12-13 | v1.19.3 | 话单统计新增按天/context/被叫 TOP 聚合 | 新增 | 已完成 |
 | 2026-12-13 | v1.19.2 | 配置本机 MySQL 数据源，恢复 /skills 等接口 | 配置 | 已完成 |
 | 2026-12-13 | v1.19.1 | 修复状态变更历史重复记录（set 与真实来源双写） | 修复 | 已完成 |
-| 2026-12-13 | v1.19.1 | 配置 CacheRedis.Pass 修复 Redis NOAUTH | 配置 | 已完成 |
+
+---
+
+## v1.21.0（2026-12-13）
+
+### 新增实时通话监控与监听/强插/强拆
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/callctl/callctl.go、internal/callctl/callctl_test.go、api/v1/fspbx/internal/types/call.go、api/v1/fspbx/internal/logic/acd/calls.go、api/v1/fspbx/internal/logic/auth/auth.go、api/v1/fspbx/internal/handler/acd/calls.go、api/v1/fspbx/internal/handler/routes.go、api/v1/fspbx/internal/svc/servicecontext.go
+- 变更内容：
+  - `callctl` 扩展三个能力：`ActiveChannels`（全部通道，监控用）、`Monitor`（`bgapi originate user/<督导分机> &eavesdrop(<目标通道>)`，mode=listen/whisper/barge 对应固定通道变量 `eavesdrop_whisper_bleg` / `eavesdrop_bridge_aleg+bleg`）、`ForceHangup`（`uuid_kill`，不校验归属，由调用方做管理员鉴权）。
+  - 通道结构补充 `createdEpoch`（兼容 `show channels as json` 的数字/字符串两种输出），用于前端计算已持续时长。
+  - 新增 3 个督导接口：`GET /api/v1/acd/calls`（列表，按 presence_id/主叫/被叫/通道名匹配坐席运行态补 `agentNo/agentName/queueNo`，并用 `GetCall` 补等待呼叫的队列）、`POST /api/v1/acd/calls/:callUuid/monitor`、`POST /api/v1/acd/calls/:callUuid/kill`。
+  - 角色鉴权：`logic/auth.ClaimsFromContext` 导出；`roleRank`（admin>operator>viewer）在 logic 层拦截，列表/监听要求 operator+，强拆要求 admin。
+- 原因/背景：P1-2 要求实时通话监控与监听/强插/强拆；这些是督导越权操作，目标通道不属于操作者，必须在 REST 层按角色控制，且不能把 `fs/api` 直接暴露给前端。
+- 结果/影响：`go build ./...`、`go vet` 通过；`go test ./internal/callctl ./internal/ws -count=1` 通过（新增 ActiveChannels/三种监听命令/监听拒绝/强拆共 4 组）；重启新二进制后运行时验证：admin 查列表进入业务逻辑（报 ESL 未连接）、viewer 被角色拦截、operator 可发起 monitor 但不能 kill、非法 mode 被拒。
+- 状态：已完成（运行时待验证）
+- 关联：前端 v0.9.1 ACD 监控页「实时通话」卡片
+- 备注/风险：真实 `eavesdrop` 音路未验证；督导分机需已注册（`originate user/<分机>` 依赖 directory）；耳语方向固定 b-leg，A/B 腿约定相反时需在 `monitorVars` 调整；未开启 `eavesdrop_enable_dtmf`。
 
 ---
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"fspbx/internal/esl"
@@ -51,6 +52,30 @@ var hangupCauses = map[string]struct{}{
 	"NETWORK_OUT_OF_ORDER": {},
 }
 
+// 监听模式（对应 REST/前端 monitor 的 mode 取值）。
+const (
+	// MonitorListen 监听：只听不说
+	MonitorListen = "listen"
+	// MonitorWhisper 耳语：督导只对坐席（b-leg）说话
+	MonitorWhisper = "whisper"
+	// MonitorBarge 强插：三方通话
+	MonitorBarge = "barge"
+)
+
+// monitorVars 按监听模式返回 eavesdrop 通道变量（固定值，前端无法传任意变量）。
+func monitorVars(mode string) ([]string, error) {
+	switch mode {
+	case MonitorListen:
+		return nil, nil
+	case MonitorWhisper:
+		return []string{"eavesdrop_whisper_bleg=true"}, nil
+	case MonitorBarge:
+		return []string{"eavesdrop_bridge_aleg=true", "eavesdrop_bridge_bleg=true"}, nil
+	default:
+		return nil, fmt.Errorf("%w：mode 仅支持 listen/whisper/barge", ErrParam)
+	}
+}
+
 // ESL 本包依赖的 FreeSWITCH 命令能力（由 esl.Client 实现）。
 type ESL interface {
 	Api(ctx context.Context, command string) (string, error)
@@ -77,20 +102,39 @@ type Channel struct {
 	Direction   string `json:"direction,omitempty"`
 	PresenceID  string `json:"presenceId,omitempty"`
 	BridgeUUID  string `json:"bridgeUuid,omitempty"`
+	// CreatedEpoch 通道创建时间（Unix 秒），用于计算通话时长；0 表示未知
+	CreatedEpoch int64 `json:"createdEpoch,omitempty"`
 	// Peer 桥接对端号码（尽力而为，可能为空）
 	Peer string `json:"peer,omitempty"`
 }
 
 // channelRow show channels as json 的行结构（只取用到的列）。
 type channelRow struct {
-	UUID       string `json:"uuid"`
-	Name       string `json:"name"`
-	CIDNum     string `json:"cid_num"`
-	Dest       string `json:"dest"`
-	State      string `json:"state"`
-	Direction  string `json:"direction"`
-	PresenceID string `json:"presence_id"`
-	CallUUID   string `json:"call_uuid"`
+	UUID         string  `json:"uuid"`
+	Name         string  `json:"name"`
+	CIDNum       string  `json:"cid_num"`
+	Dest         string  `json:"dest"`
+	State        string  `json:"state"`
+	Direction    string  `json:"direction"`
+	PresenceID   string  `json:"presence_id"`
+	CallUUID     string  `json:"call_uuid"`
+	CreatedEpoch flexInt `json:"created_epoch"`
+}
+
+// flexInt 兼容 show as json 的「数字」与「字符串数字」两种输出。
+type flexInt int64
+
+// UnmarshalJSON 容错解析：非法值按 0 处理，不影响整条通道解析。
+func (f *flexInt) UnmarshalJSON(data []byte) error {
+	s := strings.Trim(string(data), `"`)
+	if s == "" || s == "null" {
+		return nil
+	}
+	if v, err := strconv.ParseInt(s, 10, 64); err == nil {
+		*f = flexInt(v)
+	}
+
+	return nil
 }
 
 // Channels 查询坐席（按绑定分机关联）当前相关的通道列表。
@@ -102,6 +146,121 @@ func (c *Controller) Channels(ctx context.Context, _, extension string) ([]Chann
 		return nil, fmt.Errorf("%w：坐席未绑定分机", ErrParam)
 	}
 
+	rows, err := c.fetchChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	owned := ownedSet(rows, extension)
+	list := make([]Channel, 0, len(owned))
+	for _, row := range rows {
+		if _, ok := owned[row.UUID]; !ok {
+			continue
+		}
+		list = append(list, toChannel(rows, owned, row))
+	}
+
+	return list, nil
+}
+
+// ActiveChannels 返回全部通道（实时通话监控用，不做归属过滤）。
+// 调用方需自行完成角色鉴权，本方法只负责读取与解析。
+func (c *Controller) ActiveChannels(ctx context.Context) ([]Channel, error) {
+	rows, err := c.fetchChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	all := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if row.UUID != "" {
+			all[row.UUID] = struct{}{}
+		}
+	}
+	list := make([]Channel, 0, len(rows))
+	for _, row := range rows {
+		if row.UUID == "" {
+			continue
+		}
+		list = append(list, toChannel(rows, all, row))
+	}
+
+	return list, nil
+}
+
+// Monitor 监听/耳语/强插：先呼叫督导分机，接通后对被叫通道执行 eavesdrop。
+//
+//	mode=listen  只听（不加通道变量）
+//	mode=whisper 耳语：督导只对坐席（b-leg）说话
+//	mode=barge   强插：三方通话（apeg/bleg 双向）
+//
+// 命令固定为 bgapi originate {...}user/<督导分机> &eavesdrop(<目标通道>)，
+// 目标通道必须存在，避免对已结束的通话发起监听。
+func (c *Controller) Monitor(ctx context.Context, targetUuid, supervisorExtension, mode string) (string, error) {
+	targetUuid = strings.TrimSpace(targetUuid)
+	supervisorExtension = strings.TrimSpace(supervisorExtension)
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = MonitorListen
+	}
+	if !uuidPattern.MatchString(targetUuid) {
+		return "", fmt.Errorf("%w：callUuid 非法", ErrParam)
+	}
+	if !extensionPattern.MatchString(supervisorExtension) {
+		return "", fmt.Errorf("%w：督导分机号非法", ErrParam)
+	}
+	vars, err := monitorVars(mode)
+	if err != nil {
+		return "", err
+	}
+
+	rows, err := c.fetchChannels(ctx)
+	if err != nil {
+		return "", err
+	}
+	found := false
+	for _, row := range rows {
+		if row.UUID == targetUuid {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "", ErrNoCall
+	}
+
+	prefix := ""
+	if len(vars) > 0 {
+		prefix = "{" + strings.Join(vars, ",") + "}"
+	}
+	if c == nil || c.esl == nil {
+		return "", ErrDisabled
+	}
+	reply, err := c.esl.Bgapi(ctx, fmt.Sprintf("originate %suser/%s &eavesdrop(%s)", prefix, supervisorExtension, targetUuid))
+	if err != nil {
+		return "", mapErr(err)
+	}
+
+	return strings.TrimSpace(reply), nil
+}
+
+// ForceHangup 强拆：对任意通道执行 uuid_kill，不做归属校验。
+// 仅允许在调用方完成管理员鉴权后使用（REST 层按角色拦截）。
+func (c *Controller) ForceHangup(ctx context.Context, uuid, cause string) (string, error) {
+	uuid = strings.TrimSpace(uuid)
+	if !uuidPattern.MatchString(uuid) {
+		return "", fmt.Errorf("%w：callUuid 非法", ErrParam)
+	}
+	cause, err := normalizeCause(cause)
+	if err != nil {
+		return "", err
+	}
+
+	return c.api(ctx, "uuid_kill "+uuid+" "+cause)
+}
+
+// fetchChannels 执行 show channels as json 并解析。
+func (c *Controller) fetchChannels(ctx context.Context) ([]channelRow, error) {
 	out, err := c.api(ctx, "show channels as json")
 	if err != nil {
 		return nil, err
@@ -114,26 +273,23 @@ func (c *Controller) Channels(ctx context.Context, _, extension string) ([]Chann
 		return nil, fmt.Errorf("%w：解析 show channels 失败", ErrParam)
 	}
 
-	owned := ownedSet(payload.Rows, extension)
-	list := make([]Channel, 0, len(owned))
-	for _, row := range payload.Rows {
-		if _, ok := owned[row.UUID]; !ok {
-			continue
-		}
-		list = append(list, Channel{
-			UUID:        row.UUID,
-			Name:        row.Name,
-			CallerID:    row.CIDNum,
-			Destination: row.Dest,
-			State:       row.State,
-			Direction:   row.Direction,
-			PresenceID:  row.PresenceID,
-			BridgeUUID:  row.CallUUID,
-			Peer:        peerOf(payload.Rows, owned, row),
-		})
-	}
+	return payload.Rows, nil
+}
 
-	return list, nil
+// toChannel 把通道行转为对外结构。
+func toChannel(rows []channelRow, scope map[string]struct{}, row channelRow) Channel {
+	return Channel{
+		UUID:         row.UUID,
+		Name:         row.Name,
+		CallerID:     row.CIDNum,
+		Destination:  row.Dest,
+		State:        row.State,
+		Direction:    row.Direction,
+		PresenceID:   row.PresenceID,
+		BridgeUUID:   row.CallUUID,
+		CreatedEpoch: int64(row.CreatedEpoch),
+		Peer:         peerOf(rows, scope, row),
+	}
 }
 
 // Answer 接听坐席通道（uuid_answer）。

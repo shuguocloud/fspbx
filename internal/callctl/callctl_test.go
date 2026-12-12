@@ -212,3 +212,89 @@ func TestDisabledWithoutESL(t *testing.T) {
 		t.Fatalf("expect ErrDisabled, got %v", err)
 	}
 }
+
+// TestActiveChannelsReturnsAll 实时通话监控不做归属过滤，全部通道都要返回。
+func TestActiveChannelsReturnsAll(t *testing.T) {
+	c, _ := newFake()
+
+	list, err := c.ActiveChannels(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("expect 3 channels, got %d: %+v", len(list), list)
+	}
+	if list[0].UUID != "uuid-agent-1001" || list[0].Peer == "" {
+		t.Fatalf("expect agent channel with peer, got %+v", list[0])
+	}
+}
+
+// TestMonitorCommands 监听/耳语/强插的通道变量固定，前端无法传任意变量。
+func TestMonitorCommands(t *testing.T) {
+	cases := []struct {
+		mode string
+		want string
+	}{
+		{"listen", "originate user/8001 &eavesdrop(uuid-agent-1001)"},
+		{"whisper", "originate {eavesdrop_whisper_bleg=true}user/8001 &eavesdrop(uuid-agent-1001)"},
+		{"barge", "originate {eavesdrop_bridge_aleg=true,eavesdrop_bridge_bleg=true}user/8001 &eavesdrop(uuid-agent-1001)"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			c, f := newFake()
+			reply, err := c.Monitor(context.Background(), "uuid-agent-1001", "8001", tc.mode)
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if !strings.HasPrefix(reply, "Job-UUID:") {
+				t.Fatalf("expect job uuid reply, got %q", reply)
+			}
+			if len(f.bgCmds) != 1 || f.bgCmds[0] != tc.want {
+				t.Fatalf("expect %q, got %v", tc.want, f.bgCmds)
+			}
+		})
+	}
+}
+
+// TestMonitorRejects 非法模式 / 目标通道不存在 / 分机注入都被拦截，不下发命令。
+func TestMonitorRejects(t *testing.T) {
+	c, f := newFake()
+	ctx := context.Background()
+
+	if _, err := c.Monitor(ctx, "uuid-agent-1001", "8001", "spy"); !errors.Is(err, ErrParam) {
+		t.Fatalf("expect ErrParam for unknown mode, got %v", err)
+	}
+	if _, err := c.Monitor(ctx, "uuid-missing-9999", "8001", "listen"); !errors.Is(err, ErrNoCall) {
+		t.Fatalf("expect ErrNoCall for missing target, got %v", err)
+	}
+	if _, err := c.Monitor(ctx, "uuid-agent-1001", "8001;uuid_kill all", "listen"); !errors.Is(err, ErrParam) {
+		t.Fatalf("expect ErrParam for extension injection, got %v", err)
+	}
+	if len(f.bgCmds) != 0 {
+		t.Fatalf("no originate should be sent, got %v", f.bgCmds)
+	}
+}
+
+// TestForceHangup 强拆不校验通道归属，但仍校验 uuid 与 cause 白名单。
+func TestForceHangup(t *testing.T) {
+	c, f := newFake()
+
+	out, err := c.ForceHangup(context.Background(), "uuid-other-2001", "CALL_REJECTED")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if out != "+OK" {
+		t.Fatalf("expect +OK, got %q", out)
+	}
+	if len(f.apiCmds) != 1 || f.apiCmds[0] != "uuid_kill uuid-other-2001 CALL_REJECTED" {
+		t.Fatalf("unexpected commands: %v", f.apiCmds)
+	}
+
+	if _, err := c.ForceHangup(context.Background(), "bad uuid", ""); !errors.Is(err, ErrParam) {
+		t.Fatalf("expect ErrParam for invalid uuid, got %v", err)
+	}
+	if _, err := c.ForceHangup(context.Background(), "uuid-other-2001", "ALL_GOOD"); !errors.Is(err, ErrParam) {
+		t.Fatalf("expect ErrParam for unknown cause, got %v", err)
+	}
+}

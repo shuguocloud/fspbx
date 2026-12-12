@@ -98,3 +98,10 @@ var authCtxKey = authCtxKeyType{}
 func ContextWithClaims(ctx context.Context, c *auth.Claims) context.Context {
 	return context.WithValue(ctx, authCtxKey, c)
 }
+
+// ClaimsFromContext 读取 JWT 中间件注入的 Claims（未登录或白名单路径返回 false）。
+func ClaimsFromContext(ctx context.Context) (*auth.Claims, bool) {
+	c, ok := ctx.Value(authCtxKey).(*auth.Claims)
+
+	return c, ok && c != nil
+}

@@ -349,6 +349,11 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodGet, Path: "/api/v1/acd/queues/:queueNo/waiting", Handler: acd.AcdWaitingHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/queues/:queueNo/enqueue", Handler: acd.AcdEnqueueHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/queues/:queueNo/match", Handler: acd.AcdMatchHandler(serverCtx)},
+
+			// P1-2：实时通话监控 / 监听 / 强插 / 强拆
+			{Method: http.MethodGet, Path: "/api/v1/acd/calls", Handler: acd.AcdCallsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/calls/:callUuid/monitor", Handler: acd.AcdCallMonitorHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/calls/:callUuid/kill", Handler: acd.AcdCallKillHandler(serverCtx)},
 		},
 	)
 

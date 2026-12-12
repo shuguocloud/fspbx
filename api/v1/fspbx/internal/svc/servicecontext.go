@@ -33,6 +33,8 @@ type ServiceContext struct {
 
 	Store sqlx.SqlConn
 	Esl   *esl.Client
+	// CallCtl 通话控制（ESL 命令白名单）：软电话动作与实时通话监控/监听/强拆共用
+	CallCtl *callctl.Controller
 
 	ExtensionRepo *repo.ExtensionRepo
 	XmlConfigRepo *repo.XmlConfigRepo
@@ -121,7 +123,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	// P1 软电话：坐席通话控制（接听/挂断/保持/静音/转接/外呼）。
 	// 前端只能触发 callctl 的语义动作，无法下发任意 ESL 命令；
 	// ESL 未启用（或未连接）时动作返回「通话控制未启用」。
-	agentHub.SetCallControl(callctl.New(eslClient))
+	callController := callctl.New(eslClient)
+	agentHub.SetCallControl(callController)
 
 	// ESL 事件桥接：ACD 引擎可用时始终创建。
 	// ESL 未启用时事件源为 nil，Dispatcher 只运行「话后处理超时扫描」，
@@ -148,6 +151,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		CommonRpc: newCommonRpc(c.CommonRpc),
 		Store:     store,
 		Esl:       eslClient,
+		CallCtl:   callController,
 
 		ExtensionRepo: extensionRepo,
 		XmlConfigRepo: xmlConfigRepo,
