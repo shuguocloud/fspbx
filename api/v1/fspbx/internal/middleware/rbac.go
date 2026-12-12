@@ -1,0 +1,89 @@
+package middleware
+
+import (
+	"net/http"
+	"regexp"
+	"strings"
+
+	authlogic "fspbx/api/v1/fspbx/internal/logic/auth"
+	"fspbx/pkg/xerr"
+	"fspbx/pkg/xhttp"
+
+	"github.com/shuguocloud/go-zero/rest/httpx"
+)
+
+// 角色等级（与 service/auth_service.go 的 role 常量一致）。
+const (
+	rankViewer   = 1
+	rankOperator = 2
+	rankAdmin    = 3
+)
+
+// 仅管理员可执行的路径/动作。
+var callKillPattern = regexp.MustCompile(`^/api/v1/acd/calls/[^/]+/kill$`)
+
+// RbacMiddleware 接口级角色鉴权（在 JWT 之后、业务 handler 之前执行）。
+//
+// 规则：
+//   - 用户管理与审计日志：仅 admin
+//   - 强拆通话（POST /acd/calls/:uuid/kill）：仅 admin
+//   - 其余写操作（非 GET）：operator 及以上
+//   - 读操作（GET）：viewer 及以上
+//
+// 白名单路径与 JWT 中间件一致（登录、ping、xml_curl、坐席 WS），直接放行。
+func RbacMiddleware() func(next http.HandlerFunc) http.HandlerFunc {
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if isWhitelisted(r.URL.Path) {
+				next(w, r)
+				return
+			}
+
+			claims, ok := authlogic.ClaimsFromContext(r.Context())
+			if !ok || claims == nil {
+				xhttp.ParamAuthorizeErrorResult("RbacMiddleware", r, w, errMissingAuth)
+				return
+			}
+
+			if roleRank(claims.Role) < requiredRank(r.Method, r.URL.Path) {
+				httpx.WriteJson(w, http.StatusForbidden,
+					xhttp.Error("RbacMiddleware", xerr.REUQES_PARAM_ERROR, "当前角色无权执行该操作", ""))
+				return
+			}
+
+			next(w, r)
+		}
+	}
+}
+
+// requiredRank 计算接口要求的最低角色等级。
+func requiredRank(method, path string) int {
+	if path == "/api/v1/users" || strings.HasPrefix(path, "/api/v1/users/") {
+		return rankAdmin
+	}
+	if strings.HasPrefix(path, "/api/v1/audit-logs") {
+		return rankAdmin
+	}
+	if method == http.MethodPost && callKillPattern.MatchString(path) {
+		return rankAdmin
+	}
+
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return rankViewer
+	default:
+		return rankOperator
+	}
+}
+
+// roleRank 角色 → 等级，未知角色按只读处理。
+func roleRank(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "admin":
+		return rankAdmin
+	case "operator":
+		return rankOperator
+	default:
+		return rankViewer
+	}
+}

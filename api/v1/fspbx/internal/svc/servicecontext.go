@@ -44,8 +44,12 @@ type ServiceContext struct {
 	AgentRepo     *repo.AgentRepo
 	QueueRepo     *repo.QueueRepo
 	SkillRepo     *repo.SkillRepo
+	// P1-3：平台用户与审计日志
+	UserRepo  *repo.UserRepo
+	AuditRepo *repo.AuditRepo
 
 	AuthService      *service.AuthService
+	UserService      *service.UserService
 	ExtensionService *service.ExtensionService
 	GatewayService   *service.GatewayService
 	LcrService       *service.LcrService
@@ -78,6 +82,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	agentRepo := repo.NewAgentRepo(store)
 	queueRepo := repo.NewQueueRepo(store)
 	skillRepo := repo.NewSkillRepo(store)
+	userRepo := repo.NewUserRepo(store)
+	auditRepo := repo.NewAuditRepo(store)
 
 	eslClient := esl.NewClient(esl.Config{
 		Enabled:           c.ESL.Enabled,
@@ -161,8 +167,11 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		AgentRepo:     agentRepo,
 		QueueRepo:     queueRepo,
 		SkillRepo:     skillRepo,
+		UserRepo:      userRepo,
+		AuditRepo:     auditRepo,
 
-		AuthService:      service.NewAuthService(),
+		AuthService:      service.NewAuthService(userRepo),
+		UserService:      service.NewUserService(userRepo),
 		ExtensionService: service.NewExtensionService(extensionRepo),
 		GatewayService:   service.NewGatewayService(extensionRepo, eslClient),
 		LcrService:       service.NewLcrService(lcrRepo),

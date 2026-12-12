@@ -1,9 +1,15 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"time"
+
+	"fspbx/internal/pbx/model"
+	"fspbx/internal/pbx/repo"
+
+	"github.com/shuguocloud/go-zero/core/logx"
 )
 
 // 用户角色常量，前端权限控制用。
@@ -13,71 +19,103 @@ const (
 	RoleViewer   = "viewer"
 )
 
-// 内置用户，启动时注入，后续可替换为 DB 表。
-// 后续迁移到 DB 时，把 checkPassword 换成 bcrypt 校验。
-var defaultUsers = []StoredUser{
-	{Username: "admin", PasswordHash: "admin123", Name: "系统管理员", Role: RoleAdmin},
-	{Username: "operator", PasswordHash: "operator123", Name: "坐席管理员", Role: RoleOperator},
-	{Username: "viewer", PasswordHash: "viewer123", Name: "只读用户", Role: RoleViewer},
-}
+// defaultAdminPassword 初始化管理员密码，首次部署后应尽快在「用户管理」中修改。
+const defaultAdminPassword = "admin123"
 
-// StoredUser 是用户存储结构，字段保持简洁，便于未来替换成 tbl_user 表。
+// StoredUser 登录成功后返回给逻辑层的用户视图（不含密码摘要）。
 type StoredUser struct {
-	Username     string
-	PasswordHash string
-	Name         string
-	Role         string
-	Enabled      bool
+	Username string
+	Name     string
+	Role     string
+	Enabled  bool
 }
 
-// AuthService 提供登录/登出/用户查询。
-// - Login: 校验账号密码，命中则返回用户信息（token 由调用方生成）
-// - Logout: 预留 revoke 接口（当前 JWT 无状态，可忽略；后续可加 Redis 黑名单）
+// AuthService 提供登录/用户查询，用户数据落 pbx_user（P1-3 由内存内置用户迁移）。
+// - Login: 校验账号密码并刷新 last_login_at
 // - GetUser: 供 /auth/info 查询当前登录用户
+// - SeedDefaultAdmin: 表为空时初始化 admin/admin123，避免升级后无法登录
 type AuthService struct {
-	mu    sync.RWMutex
-	users map[string]StoredUser // key = username
+	repo *repo.UserRepo
 }
 
-// NewAuthService 构造并加载内置用户。
-func NewAuthService() *AuthService {
-	svc := &AuthService{users: make(map[string]StoredUser, len(defaultUsers))}
-	for _, u := range defaultUsers {
-		u.Enabled = true
-		svc.users[u.Username] = u
-	}
+// NewAuthService 构造 AuthService，并在用户表为空时初始化默认管理员。
+func NewAuthService(userRepo *repo.UserRepo) *AuthService {
+	svc := &AuthService{repo: userRepo}
+	svc.seedDefaultAdmin()
+
 	return svc
 }
 
-// Login 校验账号密码，返回用户信息。密码明文比对，后续换成 bcrypt。
+// Login 校验账号密码，成功时刷新最近登录时间。
 func (s *AuthService) Login(username, password string) (*StoredUser, error) {
 	if username == "" || password == "" {
 		return nil, errors.New("username and password are required")
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 
-	u, ok := s.users[username]
-	if !ok {
-		return nil, fmt.Errorf("user %q not found", username)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	u, err := s.repo.FindByUsername(ctx, username)
+	if err != nil {
+		return nil, fmt.Errorf("user %q not found: %w", username, err)
 	}
-	if !u.Enabled {
+	if u.Enabled != 1 {
 		return nil, fmt.Errorf("user %q is disabled", username)
 	}
-	if u.PasswordHash != password {
+	if !VerifyPassword(u.PasswordHash, password) {
 		return nil, errors.New("invalid password")
 	}
-	return &u, nil
+	if err := s.repo.UpdateLastLogin(ctx, username); err != nil {
+		// 登录时间只用于审计展示，失败不影响登录
+		logx.Errorf("update last login failed username=%s err=%v", username, err)
+	}
+
+	return &StoredUser{Username: u.Username, Name: u.Name, Role: u.Role, Enabled: true}, nil
 }
 
 // GetUser 按 username 查询用户，供 /auth/info 使用。
 func (s *AuthService) GetUser(username string) (*StoredUser, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	u, ok := s.users[username]
-	if !ok {
-		return nil, fmt.Errorf("user %q not found", username)
+	u, err := s.repo.FindByUsername(ctx, username)
+	if err != nil {
+		return nil, fmt.Errorf("user %q not found: %w", username, err)
 	}
-	return &u, nil
+
+	return &StoredUser{Username: u.Username, Name: u.Name, Role: u.Role, Enabled: u.Enabled == 1}, nil
+}
+
+// seedDefaultAdmin 用户表为空时初始化管理员账号。
+// 仅首次部署生效，后续升级不会覆盖已有账号。
+func (s *AuthService) seedDefaultAdmin() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	total, err := s.repo.Count(ctx)
+	if err != nil {
+		logx.Errorf("init pbx_user failed (count): %v", err)
+		return
+	}
+	if total > 0 {
+		return
+	}
+
+	hash, err := HashPassword(defaultAdminPassword)
+	if err != nil {
+		logx.Errorf("init pbx_user failed (hash): %v", err)
+		return
+	}
+	if _, err := s.repo.Insert(ctx, &model.PbxUser{
+		Username:     "admin",
+		PasswordHash: hash,
+		Name:         "系统管理员",
+		Role:         RoleAdmin,
+		Enabled:      1,
+		Remark:       "初始化账号，请尽快修改密码",
+	}); err != nil {
+		logx.Errorf("init pbx_user failed (insert admin): %v", err)
+		return
+	}
+	logx.Info("pbx_user 为空，已初始化管理员账号 admin/admin123")
 }

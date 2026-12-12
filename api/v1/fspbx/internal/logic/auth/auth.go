@@ -8,6 +8,7 @@ import (
 	"fspbx/api/v1/fspbx/internal/svc"
 	"fspbx/api/v1/fspbx/internal/types"
 	"fspbx/internal/auth"
+	"fspbx/internal/pbx/service"
 	"fspbx/pkg/xerr"
 
 	"github.com/shuguocloud/go-zero/core/logx"
@@ -86,6 +87,20 @@ func (l *AuthLogic) Info() (*types.GetUserInfoResp, error) {
 			Name:     u.Name,
 			Role:     u.Role,
 		},
+	}, nil
+}
+
+// Permissions 返回当前登录角色的权限点，供前端渲染菜单与按钮。
+// 角色来自 JWT Claims；接口级鉴权由 middleware/rbac.go 负责。
+func (l *AuthLogic) Permissions() (*types.GetPermissionsResp, error) {
+	claims, ok := ClaimsFromContext(l.ctx)
+	if !ok {
+		return nil, errors.New("no auth context")
+	}
+
+	return &types.GetPermissionsResp{
+		Role:        claims.Role,
+		Permissions: service.PermissionsForRole(claims.Role),
 	}, nil
 }
 

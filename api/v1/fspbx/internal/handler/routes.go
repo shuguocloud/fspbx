@@ -7,6 +7,7 @@ import (
 	acd "fspbx/api/v1/fspbx/internal/handler/acd"
 	agent "fspbx/api/v1/fspbx/internal/handler/agent"
 	agentws "fspbx/api/v1/fspbx/internal/handler/agentws"
+	audit "fspbx/api/v1/fspbx/internal/handler/audit"
 	auth "fspbx/api/v1/fspbx/internal/handler/auth"
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
@@ -18,6 +19,7 @@ import (
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
+	user "fspbx/api/v1/fspbx/internal/handler/user"
 	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
 	"fspbx/api/v1/fspbx/internal/svc"
@@ -44,6 +46,30 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Path:    "/api/v1/auth/info",
 				Handler: auth.InfoHandler(serverCtx),
 			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/auth/permissions",
+				Handler: auth.PermissionsHandler(serverCtx),
+			},
+		},
+	)
+
+	// P1-3：平台用户管理（仅 admin，middleware/rbac.go 拦截）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/users", Handler: user.ListUsersHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/users", Handler: user.CreateUserHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/users/:username", Handler: user.GetUserHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/users/:username", Handler: user.UpdateUserHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/users/:username", Handler: user.DeleteUserHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/users/:username/reset-password", Handler: user.ResetPasswordHandler(serverCtx)},
+		},
+	)
+
+	// P1-3：审计日志（仅 admin）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/audit-logs", Handler: audit.ListAuditLogsHandler(serverCtx)},
 		},
 	)
 

@@ -13,7 +13,7 @@
 汇总区（AI 维护时自动刷新）
 ====================================================================
 
-当前版本：v1.21.0（2026-12-13）
+当前版本：v1.22.0（2026-12-13）
 
 本月统计（2026-12）
 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
@@ -21,7 +21,7 @@
 
 类型        数量    其中进行中
 --------------------------------
-新增        27      2
+新增        28      2
 修改        18      0
 修复        18      0
 重构        0       0
@@ -30,7 +30,7 @@
 回滚        0       0
 升级        0       0
 --------------------------------
-合计        70      2
+合计        71      2
 
 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，
@@ -41,14 +41,62 @@
   但 eavesdrop 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 最近 5 条变更
-当前累计变更 73 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+当前累计变更 74 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 日期          版本      标题                                    类型    状态
 --------------------------------------------------------------------------
+2026-12-13    v1.22.0   用户/角色/审计日志（DB 化 + RBAC + 审计） 新增  已完成
 2026-12-13    v1.21.0   实时通话监控与监听/强插/强拆（RBAC）  新增    待验证
 2026-12-13    v1.20.0   坐席软电话 WS 通话动作 + ESL 白名单    新增    待验证
 2026-12-13    v1.19.3   话单统计新增按天/context/TOP 聚合      新增    已完成
 2026-12-13    v1.19.2   配置本机 MySQL 数据源恢复 /skills 接口  配置    已完成
-2026-12-13    v1.19.1   修复状态变更历史重复记录（set 双写）  修复    已完成
+
+====================================================================
+
+v1.22.0（2026-12-13）
+
+新增用户/角色/审计日志（账号 DB 化 + 接口级 RBAC + 审计落库）
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：docs/sql/09_pbx_user.sql、internal/pbx/model/user.go、
+  internal/pbx/repo/user_repo.go、internal/pbx/repo/audit_repo.go、
+  internal/pbx/service/{auth_service,user_service,password,permission}.go、
+  api/v1/fspbx/internal/{types/user.go,types/auth.go,logic/user,logic/audit,
+  logic/auth,handler/user,handler/audit,handler/auth,handler/routes.go,
+  svc/servicecontext.go,middleware/rbac.go,middleware/audit.go}、
+  api/v1/fspbx/fspbx.go、docs/sql/README.md、
+  docs/P1_User_Role_Audit_2026-12-13.md
+- 变更内容：
+  - 新增 pbx_user（PBKDF2-HMAC-SHA256 摘要、角色、启停、最近登录）与
+    pbx_audit_log（写操作与登录）两张表；AuthService 由进程内内置明文用户
+    改为 DB 校验，表为空时自动初始化 admin/admin123。
+  - 新增用户管理接口（仅 admin）：GET/POST /api/v1/users、
+    GET/PUT/DELETE /api/v1/users/:username、
+    POST /api/v1/users/:username/reset-password；禁止停用/删除当前登录用户，
+    password_hash 不返回前端。
+  - 新增 GET /api/v1/auth/permissions：按角色下发权限点（admin=*、
+    operator/viewer 为只读/运维集合），前端菜单与按钮据此渲染。
+  - 新增 middleware/rbac.go：用户管理/审计日志/强拆通话要求 admin，
+    其余写操作要求 operator+，GET 要求 viewer+；越权返回 HTTP 403 + code=10002。
+  - 新增 middleware/audit.go：仅包装写操作与登录，记录操作者、角色、方法、
+    路径、动作、状态码、业务码、IP、UA、query；不记录请求体（避免密码入库），
+    写库失败不影响业务响应。
+  - 中间件注册顺序为 JWT → Audit → RBAC → handler，使被 RBAC 拒绝的写操作
+    同样进入审计。
+- 原因/背景：P1-3 要求把内置 admin 账号改为 DB 化、接口级 RBAC 与审计日志落库；
+  原实现密码明文、账号不可维护且无操作留痕，不满足管理台基线。
+- 结果/影响：go build ./...、go vet ./internal/... ./api/... 通过；
+  go test ./internal/callctl ./internal/ws -count=1 通过。运行时验证：
+  admin 登录/权限点/用户列表/创建用户均 200；operator 39 个权限点且
+  GET /users 返回 403；operator 写接口进入业务逻辑；viewer 写接口与审计接口
+  均 403；审计表可见 login/create/update 与 403 越权记录，错误密码登录返回
+  10002 并留痕。
+- 状态：已完成
+- 关联：前端 v0.10.0「系统管理 → 用户管理 / 审计日志」；
+  docs/P1_User_Role_Audit_2026-12-13.md
+- 备注/风险：升级后不再预置 operator/operator123、viewer/viewer123，
+  需要 admin 重建账号；PBKDF2 迭代 12 万次为安全性与登录延迟的折中；
+  多实例同时首次启动时 seed 采用「先 COUNT 再 INSERT」，极端并发下可能触发
+  唯一键冲突（仅影响初始化日志，不影响登录）。
 
 ====================================================================
 

@@ -76,6 +76,10 @@ func main() {
 
 	// 全局 JWT 鉴权中间件。白名单路径（login/logout/ping/xml_curl）在 middleware 内部放行。
 	server.Use(middleware.JwtMiddleware(ctx))
+	// P1-3 审计：紧跟 JWT，记录写操作与登录（含被 RBAC 拒绝的越权尝试）
+	server.Use(middleware.AuditMiddleware(ctx))
+	// P1-3 接口级 RBAC：按角色等级拦截越权请求
+	server.Use(middleware.RbacMiddleware())
 
 	handler.RegisterHandlers(server, ctx)
 

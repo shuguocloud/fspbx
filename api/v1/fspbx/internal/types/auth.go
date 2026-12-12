@@ -38,3 +38,12 @@ type GetUserInfoReq struct{}
 type GetUserInfoResp struct {
 	User UserInfo `json:"user"`
 }
+
+// GetPermissionsReq / GetPermissionsResp 返回当前登录角色的权限点。
+// 前端登录后据此渲染菜单与按钮，避免在前端硬编码角色映射。
+type GetPermissionsReq struct{}
+
+type GetPermissionsResp struct {
+	Role        string   `json:"role"`
+	Permissions []string `json:"permissions"`
+}

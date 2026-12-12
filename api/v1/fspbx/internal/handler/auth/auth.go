@@ -43,3 +43,12 @@ func InfoHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		xhttp.HttpResult(r, w, resp, err)
 	}
 }
+
+// PermissionsHandler 返回当前登录角色的权限点（前端菜单/按钮渲染依据）。
+func PermissionsHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := logic.NewAuthLogic(r.Context(), ctx)
+		resp, err := l.Permissions()
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
