@@ -11,6 +11,7 @@
 | `02_fs_xml_config.sql` | `fs_xml_config` | `mod_xml_mysql` | XML 配置模板（directory/dialplan 等） |
 | `03_fs_lcr_rule.sql` | `fs_lcr_rule` | `mod_lcr_mysql` | 最低成本路由规则 |
 | `04_cdr.sql` | `cdr` | `mod_cdr_mysql` | 话单，按天 RANGE 分区 |
+| `05_pbx_acd.sql` | `pbx_device` / `pbx_agent` / `pbx_queue` / `pbx_queue_agent` | Go 控制面（P0） | 终端设备、坐席、ACD 队列与绑定关系 |
 
 ## 代码与表的对应关系
 
@@ -18,7 +19,24 @@
 - `internal/pbx/repo/xmlconfig_repo.go` → `fs_xml_config`
 - `internal/pbx/repo/lcr_repo.go` → `fs_lcr_rule`
 - `internal/pbx/repo/cdr_repo.go` → `cdr`
+- `internal/pbx/repo/device_repo.go` → `pbx_device`
+- `internal/pbx/repo/agent_repo.go` → `pbx_agent`
+- `internal/pbx/repo/queue_repo.go` → `pbx_queue` / `pbx_queue_agent`
 - `internal/xmlcurl/directory.go` → `fs_xml_config`（directory 优先模板 + 其它 section 直接命中）+ `tb_sip_account`（directory 回落）
+
+## 运行态存储（不入库）
+
+ACD 的坐席状态、队列等待、可用坐席集合全部落 Redis（`internal/acd/engine.go`），key 约定：
+
+| Key | 类型 | 说明 |
+|---|---|---|
+| `acd:agent:{agentNo}` | HASH | 坐席运行态（status/extension/queue_no/reason/updated_at），TTL 默认 300s |
+| `acd:agents` | ZSET | 已登录坐席索引，score=更新时间 |
+| `acd:queues` | ZSET | 已注册队列索引 |
+| `acd:queue:{queueNo}:waiting` | ZSET | 等待呼叫，score=入队毫秒时间戳，member=`callUuid\|caller` |
+| `acd:queue:{queueNo}:agents` | ZSET | 队列可用坐席，score=最近分配时间（最长空闲优先） |
+
+撮合通过 Lua 脚本保证「取呼叫 + 选坐席」原子性；Redis 不可用时运行态接口降级（`/api/v1/acd/overview` 返回 `redisAvailable=false`），静态配置维护不受影响。
 
 ## 已知风险（部署前必须确认）
 

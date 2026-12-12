@@ -38,6 +38,13 @@ Store:
   DriverName: mysql
   DataSource: <user>:<password>@tcp(127.0.0.1:3306)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai
 
+# ACD 撮合引擎（运行态存 CacheRedis，多实例共享）
+Acd:
+  Enabled: true
+  KeyPrefix: acd
+  AgentTTLSeconds: 300
+  MaxQueueSize: 200
+
 # FreeSWITCH Event Socket（注册态查询与运维命令）
 ESL:
   Enabled: false

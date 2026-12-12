@@ -1,0 +1,268 @@
+package acd
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"fspbx/api/v1/fspbx/internal/svc"
+	"fspbx/api/v1/fspbx/internal/types"
+	"fspbx/internal/acd"
+	"fspbx/internal/pbx/service"
+
+	"github.com/shuguocloud/go-zero/core/logx"
+)
+
+// AcdLogic ACD 运行态操作（坐席上下线 / 小休 / 队列排队 / 撮合 / 概览）。
+type AcdLogic struct {
+	logx.Logger
+	ctx    context.Context
+	svcCtx *svc.ServiceContext
+}
+
+func NewAcdLogic(ctx context.Context, svcCtx *svc.ServiceContext) *AcdLogic {
+	return &AcdLogic{Logger: logx.WithContext(ctx), ctx: ctx, svcCtx: svcCtx}
+}
+
+// engine 返回 ACD 引擎，未启用时返回降级错误。
+func (l *AcdLogic) engine() (*acd.Engine, error) {
+	if l.svcCtx.Acd == nil {
+		return nil, service.ErrParam("AcdLogic", "ACD 引擎未启用（请配置 CacheRedis）")
+	}
+
+	return l.svcCtx.Acd, nil
+}
+
+// Login 坐席登录：写运行态 + 加入已绑定队列。
+func (l *AcdLogic) Login(req types.AcdAgentLoginReq) (*types.AcdAgentStateResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	agent, err := l.svcCtx.AgentService.Get(l.ctx, req.AgentNo)
+	if err != nil {
+		return nil, err
+	}
+	if agent.Enabled != 1 {
+		return nil, service.ErrParam("AcdLogic.Login", "坐席已停用")
+	}
+
+	extension := strings.TrimSpace(req.Extension)
+	if extension == "" {
+		extension = agent.Extension
+	}
+
+	queues, err := l.svcCtx.AgentService.ListQueueNos(l.ctx, agent.AgentNo)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.QueueNo) != "" {
+		queues = []string{strings.TrimSpace(req.QueueNo)}
+	}
+
+	state := acd.AgentState{
+		AgentNo:   agent.AgentNo,
+		Name:      agent.Name,
+		Extension: extension,
+		Status:    acd.StatusIdle,
+		UpdatedAt: time.Now().UnixMilli(),
+	}
+	if len(queues) > 0 {
+		state.QueueNo = queues[0]
+	}
+	if err := eng.SetAgentState(l.ctx, state); err != nil {
+		return nil, service.ErrParam("AcdLogic.Login", "写入坐席状态失败："+err.Error())
+	}
+	for _, queueNo := range queues {
+		if err := eng.AddAgentToQueue(l.ctx, queueNo, agent.AgentNo); err != nil {
+			l.Errorf("add agent %s to queue %s err=%s", agent.AgentNo, queueNo, err.Error())
+		}
+	}
+
+	l.notify(state)
+
+	return &types.AcdAgentStateResp{State: &state}, nil
+}
+
+// Logout 坐席下线。
+func (l *AcdLogic) Logout(req types.AcdAgentLogoutReq) (*types.AcdAgentStateResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := eng.RemoveAgentState(l.ctx, req.AgentNo); err != nil {
+		return nil, err
+	}
+
+	state := acd.AgentState{AgentNo: req.AgentNo, Status: acd.StatusOffline, UpdatedAt: time.Now().UnixMilli()}
+	l.notify(state)
+
+	return &types.AcdAgentStateResp{State: &state}, nil
+}
+
+// Pause 坐席小休，自动移出所有队列可用集合。
+func (l *AcdLogic) Pause(req types.AcdAgentPauseReq) (*types.AcdAgentStateResp, error) {
+	return l.setStatus(req.AgentNo, acd.StatusPaused, req.Reason)
+}
+
+// Resume 坐席恢复空闲，重新加入已绑定队列。
+func (l *AcdLogic) Resume(req types.AcdAgentResumeReq) (*types.AcdAgentStateResp, error) {
+	return l.setStatus(req.AgentNo, acd.StatusIdle, "")
+}
+
+// State 查询坐席运行态，未登录返回 status=0。
+func (l *AcdLogic) State(req types.AcdAgentStateReq) (*types.AcdAgentStateResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	state, err := eng.GetAgentState(l.ctx, req.AgentNo)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		state = &acd.AgentState{AgentNo: req.AgentNo, Status: acd.StatusOffline}
+	}
+
+	return &types.AcdAgentStateResp{State: state}, nil
+}
+
+// QueueStat 队列运行态。
+func (l *AcdLogic) QueueStat(req types.AcdQueueStatReq) (*types.AcdQueueStatResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	stat, err := eng.QueueStat(l.ctx, req.QueueNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &types.AcdQueueStatResp{Stat: stat}, nil
+}
+
+// Enqueue 呼叫入队。
+func (l *AcdLogic) Enqueue(req types.AcdEnqueueReq) (*types.AcdEnqueueResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.CallUuid) == "" {
+		return nil, service.ErrParam("AcdLogic.Enqueue", "callUuid 不能为空")
+	}
+
+	position, err := eng.Enqueue(l.ctx, req.QueueNo, req.CallUuid, strings.TrimSpace(req.Caller))
+	if err != nil {
+		if err == acd.ErrQueueFull {
+			return nil, service.ErrParam("AcdLogic.Enqueue", "队列已满")
+		}
+		return nil, err
+	}
+
+	return &types.AcdEnqueueResp{Position: position, Waiting: position}, nil
+}
+
+// Match 触发一次撮合。
+func (l *AcdLogic) Match(req types.AcdMatchReq) (*types.AcdMatchResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := eng.Match(l.ctx, req.QueueNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &types.AcdMatchResp{Match: result}, nil
+}
+
+// Waiting 等待呼叫列表。
+func (l *AcdLogic) Waiting(req types.AcdWaitingReq) (*types.AcdWaitingResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	list, err := eng.WaitingCalls(l.ctx, req.QueueNo, req.Limit)
+	if err != nil {
+		return nil, err
+	}
+
+	return &types.AcdWaitingResp{List: list}, nil
+}
+
+// Overview 全局概览。
+func (l *AcdLogic) Overview(_ types.AcdOverviewReq) (*types.AcdOverviewResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	ov, err := eng.Overview(l.ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	wsOnline := 0
+	if l.svcCtx.AgentHub != nil {
+		wsOnline = l.svcCtx.AgentHub.Count()
+	}
+
+	return &types.AcdOverviewResp{Overview: ov, WsOnline: wsOnline}, nil
+}
+
+// Queues 已注册到 ACD 运行态的队列号。
+func (l *AcdLogic) Queues(_ types.AcdQueuesReq) (*types.AcdQueuesResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	queues, err := eng.ListQueues(l.ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &types.AcdQueuesResp{Queues: queues}, nil
+}
+
+// setStatus 修改坐席状态并同步队列成员关系。
+func (l *AcdLogic) setStatus(agentNo string, status int64, reason string) (*types.AcdAgentStateResp, error) {
+	eng, err := l.engine()
+	if err != nil {
+		return nil, err
+	}
+
+	state, err := eng.SetAgentStatus(l.ctx, agentNo, status, reason)
+	if err != nil {
+		return nil, service.ErrParam("AcdLogic.setStatus", err.Error())
+	}
+
+	if status == acd.StatusIdle {
+		queues, err := l.svcCtx.AgentService.ListQueueNos(l.ctx, agentNo)
+		if err != nil {
+			return nil, err
+		}
+		for _, queueNo := range queues {
+			if err := eng.AddAgentToQueue(l.ctx, queueNo, agentNo); err != nil {
+				l.Errorf("add agent %s to queue %s err=%s", agentNo, queueNo, err.Error())
+			}
+		}
+	}
+
+	l.notify(*state)
+
+	return &types.AcdAgentStateResp{State: state}, nil
+}
+
+// notify 通过 WS 广播坐席状态变化。
+func (l *AcdLogic) notify(state acd.AgentState) {
+	if l.svcCtx.AgentHub != nil {
+		l.svcCtx.AgentHub.NotifyAgentState(state)
+	}
+}

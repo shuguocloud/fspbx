@@ -25,6 +25,18 @@ type Config struct {
 		DataSource string
 	}
 
+	// Acd ACD 撮合引擎配置，运行态存 CacheRedis。
+	Acd struct {
+		// Enabled 是否启用 ACD 引擎（关闭时运行态接口降级返回错误，静态配置仍可维护）
+		Enabled bool `json:",default=true"`
+		// KeyPrefix Redis key 前缀，默认 acd
+		KeyPrefix string `json:",default=acd"`
+		// AgentTTLSeconds 坐席状态过期时间（秒），默认 300
+		AgentTTLSeconds int64 `json:",default=300"`
+		// MaxQueueSize 单队列等待上限，0 表示不限制
+		MaxQueueSize int64 `json:",default=200"`
+	}
+
 	// ESL FreeSWITCH Event Socket 连接配置，用于注册态查询与运维命令。
 	ESL struct {
 		Enabled          bool   `json:",default=false"`

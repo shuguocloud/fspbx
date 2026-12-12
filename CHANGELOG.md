@@ -10,35 +10,105 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.5.0（2026-12-11）
+### 当前版本：v1.6.0（2026-12-12）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 6 | 0 |
-| 修改 | 5 | 0 |
-| 修复 | 1 | 0 |
+| 新增 | 9 | 0 |
+| 修改 | 6 | 0 |
+| 修复 | 2 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 0 | 0 |
-| 配置 | 1 | 0 |
+| 配置 | 2 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **13** | **0** |
+| **合计** | **19** | **0** |
 
 ### 进行中 / 待验证清单
 > 无
 
 ### 最近 5 条变更
-> 当前累计变更 15 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 21 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
-| 2026-12-11 | v1.5.0 | 接入 JWT 登录鉴权 | 新增 | 已完成 |
-| 2026-12-11 | v1.5.0 | 对齐 XML 配置与拨号计划请求字段命名 | 修改 | 已完成 |
-| 2026-12-11 | v1.5.0 | 修复 FreeSWITCH 实时查询接口未注册路由 | 修复 | 已完成 |
-| 2026-12-11 | v1.5.0 | 补全 README 接口说明与前端联调约定 | 修改 | 已完成 |
-| 2026-12-11 | v1.5.0 | 新增 XML 配置与拨号计划管理接口 | 新增 | 已完成 |
+| 2026-12-12 | v1.6.0 | 新增设备/坐席/队列管理与绑定接口 | 新增 | 已完成 |
+| 2026-12-12 | v1.6.0 | 新增 ACD 撮合引擎（Redis + Lua） | 新增 | 已完成 |
+| 2026-12-12 | v1.6.0 | 新增坐席工具条 WS 网关 | 新增 | 已完成 |
+| 2026-12-12 | v1.6.0 | 修复 etcd 不可用导致进程启动 panic | 修复 | 已完成 |
+| 2026-12-12 | v1.6.0 | ACD Overview 在 Redis 不可用时降级 | 修改 | 已完成 |
+
+---
+
+## v1.6.0（2026-12-12）
+
+### 新增设备/坐席/队列管理与绑定接口
+- 日期：2026-12-12
+- 类型：新增
+- 模块/文件：internal/pbx/model/acd.go、internal/pbx/repo/{device_repo.go,agent_repo.go,queue_repo.go}、internal/pbx/service/{device_service.go,agent_service.go,queue_service.go}、api/v1/fspbx/internal/{types/acd.go,handler/device/**,handler/agent/**,handler/queue/**,logic/device/**,logic/agent/**,logic/queue/**,handler/routes.go,svc/servicecontext.go}
+- 变更内容：①新增四张静态配置表的数据层与校验：device_key 唯一、agent_no 唯一且必须绑定有效分机、queue_no 唯一且 strategy 白名单（longest-idle/round-robin/fewest-calls）；②队列与坐席绑定支持 tier_level/tier_position 与启用开关，删除队列/坐席时级联清理绑定；③网关注册 /api/v1/devices、/api/v1/agents、/api/v1/queues（含 /queues/:queueNo/agents 绑定子资源）共 19 条路由；④队列/绑定写操作实时同步 ACD 运行态（注册队列、在线空闲坐席加入/移出可用集合）。
+- 原因/背景：选型差距表 P0 要求补齐 Device / Agent / Queue 及绑定关系，前端原先只能维护分机与网关。
+- 结果/影响：go build ./...、go vet ./...、gofmt -l 无输出；建表脚本见 docs/sql/05_pbx_acd.sql。
+- 状态：已完成
+- 关联：docs/sql/05_pbx_acd.sql；前端 fspbx-app v0.3.0
+- 备注/风险：extension 外键为弱关联（同 account 字符串），删除分机不会级联删除坐席/设备，需运维按台账清理。
+
+### 新增 ACD 撮合引擎（Redis + Lua）
+- 日期：2026-12-12
+- 类型：新增
+- 模块/文件：internal/acd/engine.go、internal/acd/engine_test.go、api/v1/fspbx/internal/{logic/acd/**,handler/acd/**,handler/routes.go,types/acd.go}、api/v1/fspbx/etc/fspbx-api.yaml、api/v1/fspbx/internal/config/config.go
+- 变更内容：①坐席状态存 HASH（TTL 默认 300s），等待队列与可用坐席存 ZSET（score=时间戳，天然实现先到先服务与最长空闲优先）；②Match 用 Lua 脚本原子完成「弹出最早呼叫 + 取最长空闲坐席 + 刷新分配时间」，无坐席时把呼叫回填队列；③提供 overview/queues/agent state/login/logout/pause/resume/queue stat/waiting/enqueue/match 共 11 个运行态接口；④新增 Acd 配置块（Enabled/KeyPrefix/AgentTTLSeconds/MaxQueueSize）。
+- 原因/背景：选型结论明确「ACD 状态必须进 Redis，不能存进程内存」，需支持多实例水平扩容。
+- 结果/影响：Redis 未配置/不可用时运行态接口降级返回明确错误，静态配置维护不受影响；单元测试覆盖降级路径（go test ./internal/acd/ 通过）。
+- 状态：已完成
+- 关联：docs/sql/README.md「运行态存储」章节；CHANGELOG v1.6.0
+- 备注/风险：round-robin / fewest-calls 策略当前复用最长空闲算法，差异化调度留待后续版本；匹配后坐席状态在 Go 侧置为 busy（与 Lua 分两步，极小概率并发窗口）。
+
+### 新增坐席工具条 WS 网关
+- 日期：2026-12-12
+- 类型：新增
+- 模块/文件：internal/ws/websocket.go、internal/ws/hub.go、internal/ws/websocket_test.go、api/v1/fspbx/internal/{handler/agentws/agentws.go,middleware/jwt.go,handler/routes.go}
+- 变更内容：①零第三方依赖实现 RFC 6455 服务端（握手校验、文本帧、ping/pong、close、长度三档编码、掩码解帧）；②Hub 维护 agentNo→连接集合，支持 login/logout/pause/resume/stat/ping 上行信令与 agent_state/queue_stat/welcome/error 下行事件，广播慢客户端丢帧不阻塞；③GET /api/v1/ws/agent?token=&agentNo= 接入，token 走 query 并在 handler 内校验 JWT（浏览器 WS 无法设置 Authorization 头），该路径加入 JWT 白名单。
+- 原因/背景：选型要求坐席工具条用 WS 实时推送坐席状态与队列统计。
+- 结果/影响：go test ./internal/ws/ 通过（握手 + 掩码帧收发 + 非 Upgrade 拒绝）；连接断开自动下线并广播 offline。
+- 状态：已完成
+- 关联：前端 fspbx-app「坐席与工具条」页面
+- 备注/风险：不支持跨帧分片与扩展协商（浏览器单条信令不会分片）；读空闲 90s 超时视为掉线。
+
+### 修复 etcd 不可用导致进程启动 panic
+- 日期：2026-12-12
+- 类型：修复
+- 模块/文件：api/v1/fspbx/internal/svc/servicecontext.go
+- 变更内容：`zrpc.MustNewClient` 改为 `zrpc.NewClient`，失败时降级为 stubCommon（Ping 返回「common rpc unavailable: etcd 未连接」）并打 error 日志，不再让进程 panic 退出。
+- 原因/背景：本地/边缘环境未启 etcd 时整个服务无法启动，业务接口（不依赖 RPC）全部不可用。
+- 结果/影响：无 etcd 环境可正常启动并提供除 /api/v1/ping 之外的接口；/api/v1/ping 返回明确的 RPC 不可用错误。
+- 状态：已完成
+- 关联：CHANGELOG v1.6.0
+- 备注/风险：生产环境仍应保证 etcd 与 common.rpc 可用，stub 仅为降级兜底。
+
+### ACD Overview 在 Redis 不可用时降级
+- 日期：2026-12-12
+- 类型：修改
+- 模块/文件：internal/acd/engine.go、api/v1/fspbx/internal/logic/acd/acd.go
+- 变更内容：Overview 先探测 Redis 健康度，不可用时直接返回 `redisAvailable=false` 的空快照且不返回错误。
+- 原因/背景：本地 Redis 需 AUTH 或未启动时，监控页拿到 10001 服务器繁忙，无法呈现降级提示。
+- 结果/影响：curl 验证 /api/v1/acd/overview 在 Redis NOAUTH 环境下返回 code=200 + redisAvailable=false。
+- 状态：已完成
+- 关联：前端 ACD 监控页降级横幅
+- 备注/风险：单队列 stat/match/enqueue 等操作型接口仍返回错误，需运维先修复 Redis。
+
+### 新增 Acd 配置块与 05_pbx_acd.sql
+- 日期：2026-12-12
+- 类型：配置
+- 模块/文件：api/v1/fspbx/etc/fspbx-api.yaml、api/v1/fspbx/internal/config/config.go、docs/sql/05_pbx_acd.sql、docs/sql/README.md
+- 变更内容：新增 Acd（Enabled/KeyPrefix/AgentTTLSeconds/MaxQueueSize）配置；补齐四张 P0 表 DDL（pbx_device/pbx_agent/pbx_queue/pbx_queue_agent，含唯一键与索引）；docs/sql/README.md 增加文件清单、代码映射与 Redis key 约定。
+- 原因/背景：P0 模块需要建表脚本与运行参数可配置。
+- 结果/影响：Acd.Enabled=false 时不初始化 Redis 客户端，运行态接口返回「ACD 引擎未启用」。
+- 状态：已完成
+- 关联：docs/sql/05_pbx_acd.sql
+- 备注/风险：DDL 使用 utf8mb4_bin 与现有表保持一致；pbx_queue_agent 建唯一键 (queue_no, agent_no) 依赖绑定前查重，并发绑定可能触发 1062。
 
 ---
 

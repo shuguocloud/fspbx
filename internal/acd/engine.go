@@ -1,0 +1,588 @@
+// Package acd 提供 ACD（自动呼叫分配）撮合引擎。
+//
+// 设计依据（freeswitch/项目分析/10_选型决策与实施路线.md）：
+//   - 坐席状态与队列状态一律进 Redis，绝不放在进程内存（支持多实例水平扩容）
+//   - 等待队列用 ZSET（score=入队毫秒时间戳，天然实现先到先服务）
+//   - 队列可用坐席用 ZSET（score=最近一次分配时间，取最小分即"最长空闲优先"）
+//   - 撮合通过 Lua 脚本保证"取呼叫 + 选坐席"的原子性
+package acd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/shuguocloud/go-zero/core/stores/redis"
+)
+
+// 坐席运行态。0 离线 / 1 空闲 / 2 通话中 / 3 小休。
+const (
+	StatusOffline int64 = 0
+	StatusIdle    int64 = 1
+	StatusBusy    int64 = 2
+	StatusPaused  int64 = 3
+)
+
+// ErrDisabled Redis 未配置或不可用，ACD 引擎降级。
+var ErrDisabled = errors.New("acd engine disabled: redis unavailable")
+
+// ErrQueueFull 队列等待数已达上限。
+var ErrQueueFull = errors.New("acd queue is full")
+
+// ErrNoCallWaiting 队列当前没有等待呼叫。
+var ErrNoCallWaiting = errors.New("acd no call waiting")
+
+// Config ACD 引擎配置。
+type Config struct {
+	// Prefix Redis key 前缀，默认 acd
+	Prefix string
+	// AgentTTLSeconds 坐席状态过期时间，默认 300 秒
+	AgentTTLSeconds int64
+	// MaxQueueSize 单队列等待上限，0 表示不限制
+	MaxQueueSize int64
+}
+
+// AgentState 坐席运行态快照（存 Redis HASH）。
+type AgentState struct {
+	AgentNo   string `json:"agentNo"`
+	Name      string `json:"name"`
+	Extension string `json:"extension"`
+	Status    int64  `json:"status"`
+	Reason    string `json:"reason"`
+	QueueNo   string `json:"queueNo"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// WaitingCall 一条等待中的呼叫。
+type WaitingCall struct {
+	CallUuid  string `json:"callUuid"`
+	Caller    string `json:"caller"`
+	QueueNo   string `json:"queueNo"`
+	EnqueueAt int64  `json:"enqueueAt"`
+	WaitedMs  int64  `json:"waitedMs"`
+}
+
+// MatchResult 一次撮合结果。
+type MatchResult struct {
+	Matched  bool   `json:"matched"`
+	CallUuid string `json:"callUuid"`
+	AgentNo  string `json:"agentNo"`
+	QueueNo  string `json:"queueNo"`
+}
+
+// QueueStat 单个队列的运行态统计。
+type QueueStat struct {
+	QueueNo     string `json:"queueNo"`
+	Waiting     int    `json:"waiting"`
+	Agents      int    `json:"agents"`
+	ReadyAgents int    `json:"readyAgents"`
+}
+
+// Overview ACD 全局概览。
+type Overview struct {
+	Queues         []QueueStat  `json:"queues"`
+	Agents         []AgentState `json:"agents"`
+	OnlineAgents   int          `json:"onlineAgents"`
+	IdleAgents     int          `json:"idleAgents"`
+	PausedAgents   int          `json:"pausedAgents"`
+	WaitingTotal   int          `json:"waitingTotal"`
+	RedisAvailable bool         `json:"redisAvailable"`
+}
+
+// matchScript 原子撮合：取最早等待呼叫 + 取最长空闲坐席，并刷新该坐席的最近分配时间。
+// KEYS[1]=等待队列 ZSET，KEYS[2]=可用坐席 ZSET，ARGV[1]=当前毫秒时间戳。
+const matchScript = `
+local call = redis.call('ZPOPMIN', KEYS[1])
+if #call == 0 then
+  return {}
+end
+local agents = redis.call('ZRANGE', KEYS[2], 0, 0)
+if #agents == 0 then
+  redis.call('ZADD', KEYS[1], call[2], call[1])
+  return {}
+end
+redis.call('ZADD', KEYS[2], ARGV[1], agents[1])
+return {call[1], agents[1]}
+`
+
+// Engine ACD 撮合引擎。rds 为 nil 时所有操作返回 ErrDisabled。
+type Engine struct {
+	rds *redis.Redis
+	cfg Config
+}
+
+// NewEngine 创建引擎。rds 可以为 nil（Redis 未配置时降级）。
+func NewEngine(rds *redis.Redis, cfg Config) *Engine {
+	if cfg.Prefix == "" {
+		cfg.Prefix = "acd"
+	}
+	if cfg.AgentTTLSeconds <= 0 {
+		cfg.AgentTTLSeconds = 300
+	}
+
+	return &Engine{rds: rds, cfg: cfg}
+}
+
+// KeyPrefix 返回当前 key 前缀，便于运维排查。
+func (e *Engine) KeyPrefix() string {
+	return e.cfg.Prefix
+}
+
+// Health 探测 Redis 是否可用。
+func (e *Engine) Health() bool {
+	if e == nil || e.rds == nil {
+		return false
+	}
+
+	return e.rds.Ping()
+}
+
+func (e *Engine) available() error {
+	if e == nil || e.rds == nil {
+		return ErrDisabled
+	}
+
+	return nil
+}
+
+func (e *Engine) agentKey(agentNo string) string {
+	return e.cfg.Prefix + ":agent:" + agentNo
+}
+
+func (e *Engine) agentsIndexKey() string {
+	return e.cfg.Prefix + ":agents"
+}
+
+func (e *Engine) queuesKey() string {
+	return e.cfg.Prefix + ":queues"
+}
+
+func (e *Engine) queueWaitingKey(queueNo string) string {
+	return e.cfg.Prefix + ":queue:" + queueNo + ":waiting"
+}
+
+func (e *Engine) queueAgentsKey(queueNo string) string {
+	return e.cfg.Prefix + ":queue:" + queueNo + ":agents"
+}
+
+// ---------- 坐席状态 ----------
+
+// SetAgentState 写入坐席状态（HASH + TTL）。status 与 login 的成员索引分开维护。
+func (e *Engine) SetAgentState(ctx context.Context, st AgentState) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if st.AgentNo == "" {
+		return errors.New("agentNo is empty")
+	}
+	if st.UpdatedAt == 0 {
+		st.UpdatedAt = nowMs()
+	}
+
+	key := e.agentKey(st.AgentNo)
+	fields := map[string]string{
+		"agent_no":   st.AgentNo,
+		"name":       st.Name,
+		"extension":  st.Extension,
+		"status":     strconv.FormatInt(st.Status, 10),
+		"reason":     st.Reason,
+		"queue_no":   st.QueueNo,
+		"updated_at": strconv.FormatInt(st.UpdatedAt, 10),
+	}
+	for k, v := range fields {
+		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
+			return err
+		}
+	}
+	if _, err := e.rds.ZaddCtx(ctx, e.agentsIndexKey(), st.UpdatedAt, st.AgentNo); err != nil {
+		return err
+	}
+
+	return e.rds.ExpireCtx(ctx, key, int(e.cfg.AgentTTLSeconds))
+}
+
+// GetAgentState 读取坐席状态，不存在返回 (nil, nil)。
+func (e *Engine) GetAgentState(ctx context.Context, agentNo string) (*AgentState, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	m, err := e.rds.HgetallCtx(ctx, e.agentKey(agentNo))
+	if err != nil {
+		return nil, err
+	}
+	if len(m) == 0 {
+		return nil, nil
+	}
+
+	status, _ := strconv.ParseInt(m["status"], 10, 64)
+	updatedAt, _ := strconv.ParseInt(m["updated_at"], 10, 64)
+
+	return &AgentState{
+		AgentNo:   m["agent_no"],
+		Name:      m["name"],
+		Extension: m["extension"],
+		Status:    status,
+		Reason:    m["reason"],
+		QueueNo:   m["queue_no"],
+		UpdatedAt: updatedAt,
+	}, nil
+}
+
+// TouchAgent 续期坐席状态 TTL（WS 心跳时调用）。
+func (e *Engine) TouchAgent(ctx context.Context, agentNo string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	return e.rds.ExpireCtx(ctx, e.agentKey(agentNo), int(e.cfg.AgentTTLSeconds))
+}
+
+// RemoveAgentState 移除坐席状态（下线）。
+func (e *Engine) RemoveAgentState(ctx context.Context, agentNo string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if _, err := e.rds.DelCtx(ctx, e.agentKey(agentNo)); err != nil {
+		return err
+	}
+	if _, err := e.rds.ZremCtx(ctx, e.agentsIndexKey(), agentNo); err != nil {
+		return err
+	}
+
+	return e.removeAgentFromAllQueues(ctx, agentNo)
+}
+
+// removeAgentFromAllQueues 从所有队列的可用坐席集合中移除。
+func (e *Engine) removeAgentFromAllQueues(ctx context.Context, agentNo string) error {
+	queues, err := e.ListQueues(ctx)
+	if err != nil {
+		return err
+	}
+	for _, queueNo := range queues {
+		if _, err := e.rds.ZremCtx(ctx, e.queueAgentsKey(queueNo), agentNo); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// ---------- 队列注册 ----------
+
+// RegisterQueue 把队列注册到运行态（幂等）。
+func (e *Engine) RegisterQueue(ctx context.Context, queueNo string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	_, err := e.rds.ZaddCtx(ctx, e.queuesKey(), 0, queueNo)
+	return err
+}
+
+// UnregisterQueue 从运行态移除队列，并清理等待与坐席集合。
+func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	if _, err := e.rds.ZremCtx(ctx, e.queuesKey(), queueNo); err != nil {
+		return err
+	}
+	if _, err := e.rds.DelCtx(ctx, e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// ListQueues 返回已注册的队列号。
+func (e *Engine) ListQueues(ctx context.Context) ([]string, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	return e.rds.ZrangeCtx(ctx, e.queuesKey(), 0, -1)
+}
+
+// AddAgentToQueue 把坐席加入队列可用集合（score=当前时间，最长空闲优先）。
+func (e *Engine) AddAgentToQueue(ctx context.Context, queueNo, agentNo string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if err := e.RegisterQueue(ctx, queueNo); err != nil {
+		return err
+	}
+
+	_, err := e.rds.ZaddCtx(ctx, e.queueAgentsKey(queueNo), nowMs(), agentNo)
+	return err
+}
+
+// RemoveAgentFromQueue 把坐席从队列可用集合移除。
+func (e *Engine) RemoveAgentFromQueue(ctx context.Context, queueNo, agentNo string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	_, err := e.rds.ZremCtx(ctx, e.queueAgentsKey(queueNo), agentNo)
+	return err
+}
+
+// ---------- 呼叫排队 ----------
+
+// Enqueue 呼叫入队，返回当前排位（1 表示队首）。
+func (e *Engine) Enqueue(ctx context.Context, queueNo, callUuid, caller string) (int, error) {
+	if err := e.available(); err != nil {
+		return 0, err
+	}
+	if callUuid == "" {
+		return 0, errors.New("callUuid is empty")
+	}
+	if err := e.RegisterQueue(ctx, queueNo); err != nil {
+		return 0, err
+	}
+
+	key := e.queueWaitingKey(queueNo)
+	if e.cfg.MaxQueueSize > 0 {
+		waiting, err := e.rds.ZcardCtx(ctx, key)
+		if err != nil {
+			return 0, err
+		}
+		if int64(waiting) >= e.cfg.MaxQueueSize {
+			return 0, ErrQueueFull
+		}
+	}
+
+	// member 使用 callUuid|caller，便于等待列表直接展示主叫。
+	member := callUuid + "|" + caller
+	if _, err := e.rds.ZaddCtx(ctx, key, nowMs(), member); err != nil {
+		return 0, err
+	}
+
+	waiting, err := e.rds.ZcardCtx(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+
+	return waiting, nil
+}
+
+// Dequeue 把指定呼叫移出等待队列。
+func (e *Engine) Dequeue(ctx context.Context, queueNo, callUuid string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	members, err := e.rds.ZrangeCtx(ctx, e.queueWaitingKey(queueNo), 0, -1)
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		if strings.HasPrefix(member, callUuid+"|") || member == callUuid {
+			if _, err := e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), member); err != nil {
+				return err
+			}
+			return nil
+		}
+	}
+
+	return nil
+}
+
+// WaitingCalls 返回等待中的呼叫列表（按入队时间升序）。
+func (e *Engine) WaitingCalls(ctx context.Context, queueNo string, limit int64) ([]WaitingCall, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	pairs, err := e.rds.ZrangeWithScoresCtx(ctx, e.queueWaitingKey(queueNo), 0, limit-1)
+	if err != nil {
+		return nil, err
+	}
+
+	now := nowMs()
+	out := make([]WaitingCall, 0, len(pairs))
+	for _, p := range pairs {
+		callUuid, caller := p.Key, ""
+		if idx := strings.Index(p.Key, "|"); idx > 0 {
+			callUuid, caller = p.Key[:idx], p.Key[idx+1:]
+		}
+		out = append(out, WaitingCall{
+			CallUuid:  callUuid,
+			Caller:    caller,
+			QueueNo:   queueNo,
+			EnqueueAt: p.Score,
+			WaitedMs:  now - p.Score,
+		})
+	}
+
+	return out, nil
+}
+
+// Match 执行一次原子撮合。无等待呼叫或无可分配坐席时 Matched=false。
+func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	raw, err := e.rds.EvalCtx(ctx, matchScript,
+		[]string{e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)}, nowMs())
+	if err != nil {
+		return nil, err
+	}
+
+	items, ok := raw.([]interface{})
+	if !ok || len(items) < 2 {
+		return &MatchResult{Matched: false, QueueNo: queueNo}, nil
+	}
+
+	callUuid := asString(items[0])
+	agentNo := asString(items[1])
+	if callUuid == "" || agentNo == "" {
+		return &MatchResult{Matched: false, QueueNo: queueNo}, nil
+	}
+	if idx := strings.Index(callUuid, "|"); idx > 0 {
+		callUuid = callUuid[:idx]
+	}
+
+	// 命中后把坐席状态置为通话中（TTL 续期），避免重复分配。
+	if st, err := e.GetAgentState(ctx, agentNo); err == nil && st != nil {
+		st.Status = StatusBusy
+		st.QueueNo = queueNo
+		st.UpdatedAt = nowMs()
+		_ = e.SetAgentState(ctx, *st)
+	}
+
+	return &MatchResult{Matched: true, CallUuid: callUuid, AgentNo: agentNo, QueueNo: queueNo}, nil
+}
+
+// SetAgentStatus 修改坐席运行态（小休/恢复/通话结束置空闲）。
+func (e *Engine) SetAgentStatus(ctx context.Context, agentNo string, status int64, reason string) (*AgentState, error) {
+	st, err := e.GetAgentState(ctx, agentNo)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, fmt.Errorf("坐席 %s 未登录", agentNo)
+	}
+
+	st.Status = status
+	st.Reason = reason
+	st.UpdatedAt = nowMs()
+	if status == StatusPaused || status == StatusOffline {
+		// 小休/下线时从队列可用集合移除，恢复时由调用方重新加入
+		if err := e.removeAgentFromAllQueues(ctx, agentNo); err != nil {
+			return nil, err
+		}
+	}
+	if err := e.SetAgentState(ctx, *st); err != nil {
+		return nil, err
+	}
+
+	return st, nil
+}
+
+// QueueStat 统计单个队列。
+func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	waiting, err := e.rds.ZcardCtx(ctx, e.queueWaitingKey(queueNo))
+	if err != nil {
+		return nil, err
+	}
+	agents, err := e.rds.ZcardCtx(ctx, e.queueAgentsKey(queueNo))
+	if err != nil {
+		return nil, err
+	}
+
+	ready := 0
+	members, err := e.rds.ZrangeCtx(ctx, e.queueAgentsKey(queueNo), 0, 199)
+	if err == nil {
+		for _, agentNo := range members {
+			st, err := e.GetAgentState(ctx, agentNo)
+			if err != nil || st == nil {
+				continue
+			}
+			if st.Status == StatusIdle {
+				ready++
+			}
+		}
+	}
+
+	return &QueueStat{QueueNo: queueNo, Waiting: waiting, Agents: agents, ReadyAgents: ready}, nil
+}
+
+// Overview 汇总全局运行态。Redis 不可用时返回 redisAvailable=false 的降级快照，
+// 不向调用方抛错，保证监控页可正常渲染并提示降级。
+func (e *Engine) Overview(ctx context.Context) (*Overview, error) {
+	ov := &Overview{RedisAvailable: e.Health()}
+	if err := e.available(); err != nil || !ov.RedisAvailable {
+		return ov, nil
+	}
+
+	queues, err := e.ListQueues(ctx)
+	if err != nil {
+		return ov, err
+	}
+	for _, queueNo := range queues {
+		stat, err := e.QueueStat(ctx, queueNo)
+		if err != nil {
+			return ov, err
+		}
+		ov.Queues = append(ov.Queues, *stat)
+		ov.WaitingTotal += stat.Waiting
+	}
+
+	agentNos, err := e.rds.ZrangeCtx(ctx, e.agentsIndexKey(), 0, 499)
+	if err != nil {
+		return ov, err
+	}
+	for _, agentNo := range agentNos {
+		st, err := e.GetAgentState(ctx, agentNo)
+		if err != nil || st == nil {
+			continue
+		}
+		ov.Agents = append(ov.Agents, *st)
+		switch st.Status {
+		case StatusIdle:
+			ov.OnlineAgents++
+			ov.IdleAgents++
+		case StatusBusy:
+			ov.OnlineAgents++
+		case StatusPaused:
+			ov.OnlineAgents++
+			ov.PausedAgents++
+		}
+	}
+
+	return ov, nil
+}
+
+// nowMs 当前毫秒时间戳。
+func nowMs() int64 {
+	return time.Now().UnixMilli()
+}
+
+// asString 把 Redis Lua 返回值转成字符串。
+func asString(v interface{}) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case []byte:
+		return string(val)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case float64:
+		return strconv.FormatInt(int64(val), 10)
+	default:
+		return fmt.Sprint(val)
+	}
+}

@@ -4,13 +4,18 @@ package handler
 import (
 	"net/http"
 
+	acd "fspbx/api/v1/fspbx/internal/handler/acd"
+	agent "fspbx/api/v1/fspbx/internal/handler/agent"
+	agentws "fspbx/api/v1/fspbx/internal/handler/agentws"
 	auth "fspbx/api/v1/fspbx/internal/handler/auth"
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
+	device "fspbx/api/v1/fspbx/internal/handler/device"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
 	fs "fspbx/api/v1/fspbx/internal/handler/fs"
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
+	queue "fspbx/api/v1/fspbx/internal/handler/queue"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
 	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
@@ -283,6 +288,67 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Path:    "/xml_curl",
 				Handler: xmlcurl.XmlCurlHandler(serverCtx),
 			},
+		},
+	)
+
+	// 终端设备（pbx_device）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/devices", Handler: device.ListDevicesHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/devices/:deviceKey", Handler: device.GetDeviceHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/devices", Handler: device.CreateDeviceHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/devices/:deviceKey", Handler: device.UpdateDeviceHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/devices/:deviceKey", Handler: device.DeleteDeviceHandler(serverCtx)},
+		},
+	)
+
+	// 坐席（pbx_agent，运行态在 Redis）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/agents", Handler: agent.ListAgentsHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/agents/:agentNo", Handler: agent.GetAgentHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/agents", Handler: agent.CreateAgentHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/agents/:agentNo", Handler: agent.UpdateAgentHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/agents/:agentNo", Handler: agent.DeleteAgentHandler(serverCtx)},
+		},
+	)
+
+	// 队列与队列坐席绑定（pbx_queue / pbx_queue_agent）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/queues", Handler: queue.ListQueuesHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo", Handler: queue.GetQueueHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/queues", Handler: queue.CreateQueueHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/queues/:queueNo", Handler: queue.UpdateQueueHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/queues/:queueNo", Handler: queue.DeleteQueueHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo/agents", Handler: queue.ListQueueAgentsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/queues/:queueNo/agents", Handler: queue.BindQueueAgentHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/queues/:queueNo/agents/:agentNo", Handler: queue.UpdateQueueAgentHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/queues/:queueNo/agents/:agentNo", Handler: queue.UnbindQueueAgentHandler(serverCtx)},
+		},
+	)
+
+	// ACD 运行态（Redis）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/acd/overview", Handler: acd.AcdOverviewHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/acd/queues", Handler: acd.AcdQueuesHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/acd/agents/:agentNo/state", Handler: acd.AcdAgentStateHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/login", Handler: acd.AcdLoginHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/logout", Handler: acd.AcdLogoutHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/pause", Handler: acd.AcdPauseHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/agents/:agentNo/resume", Handler: acd.AcdResumeHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/acd/queues/:queueNo/stat", Handler: acd.AcdQueueStatHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/acd/queues/:queueNo/waiting", Handler: acd.AcdWaitingHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/queues/:queueNo/enqueue", Handler: acd.AcdEnqueueHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/acd/queues/:queueNo/match", Handler: acd.AcdMatchHandler(serverCtx)},
+		},
+	)
+
+	// 坐席工具条 WebSocket 网关（token 走 query，handler 内自行校验 JWT）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/ws/agent", Handler: agentws.AgentWSHandler(serverCtx)},
 		},
 	)
 }

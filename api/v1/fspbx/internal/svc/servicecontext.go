@@ -1,18 +1,26 @@
 package svc
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"fspbx/api/v1/fspbx/internal/config"
+	"fspbx/internal/acd"
 	"fspbx/internal/esl"
 	"fspbx/internal/pbx/repo"
 	"fspbx/internal/pbx/service"
+	"fspbx/internal/ws"
 	"fspbx/internal/xmlcurl"
 	"fspbx/pkg/dao"
+	"fspbx/rpc/common/common"
 	"fspbx/rpc/common/commonclient"
 
+	"github.com/shuguocloud/go-zero/core/logx"
+	"github.com/shuguocloud/go-zero/core/stores/redis"
 	"github.com/shuguocloud/go-zero/core/stores/sqlx"
 	"github.com/shuguocloud/go-zero/zrpc"
+	"google.golang.org/grpc"
 )
 
 type ServiceContext struct {
@@ -26,6 +34,9 @@ type ServiceContext struct {
 	XmlConfigRepo *repo.XmlConfigRepo
 	LcrRepo       *repo.LcrRepo
 	CdrRepo       *repo.CdrRepo
+	DeviceRepo    *repo.DeviceRepo
+	AgentRepo     *repo.AgentRepo
+	QueueRepo     *repo.QueueRepo
 
 	AuthService      *service.AuthService
 	ExtensionService *service.ExtensionService
@@ -34,7 +45,14 @@ type ServiceContext struct {
 	CdrService       *service.CdrService
 	XmlConfigService *service.XmlConfigService
 	DialplanService  *service.DialplanService
+	DeviceService    *service.DeviceService
+	AgentService     *service.AgentService
+	QueueService     *service.QueueService
 	DirectoryService *xmlcurl.DirectoryService
+
+	// Acd ACD 撮合引擎（运行态 Redis），AgentHub 坐席 WS 网关
+	Acd      *acd.Engine
+	AgentHub *ws.Hub
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
@@ -44,6 +62,9 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	xmlConfigRepo := repo.NewXmlConfigRepo(store)
 	lcrRepo := repo.NewLcrRepo(store)
 	cdrRepo := repo.NewCdrRepo(store)
+	deviceRepo := repo.NewDeviceRepo(store)
+	agentRepo := repo.NewAgentRepo(store)
+	queueRepo := repo.NewQueueRepo(store)
 
 	eslClient := esl.NewClient(esl.Config{
 		Enabled:           c.ESL.Enabled,
@@ -53,10 +74,27 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	})
 
 	xmlConfigService := service.NewXmlConfigService(xmlConfigRepo)
+	agentService := service.NewAgentService(agentRepo, extensionRepo, queueRepo)
+
+	// ACD 运行态 Redis：未启用或初始化失败时引擎降级（静态配置维护不受影响）
+	var acdRedis *redis.Redis
+	if c.Acd.Enabled && len(c.CacheRedis) > 0 {
+		rds, err := redis.NewRedis(c.CacheRedis[0].RedisConf)
+		if err != nil {
+			logx.Errorf("init acd redis failed: %v", err)
+		} else {
+			acdRedis = rds
+		}
+	}
+	acdEngine := acd.NewEngine(acdRedis, acd.Config{
+		Prefix:          c.Acd.KeyPrefix,
+		AgentTTLSeconds: c.Acd.AgentTTLSeconds,
+		MaxQueueSize:    c.Acd.MaxQueueSize,
+	})
 
 	return &ServiceContext{
 		Config:    c,
-		CommonRpc: commonclient.NewCommon(zrpc.MustNewClient(c.CommonRpc)),
+		CommonRpc: newCommonRpc(c.CommonRpc),
 		Store:     store,
 		Esl:       eslClient,
 
@@ -64,6 +102,9 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		XmlConfigRepo: xmlConfigRepo,
 		LcrRepo:       lcrRepo,
 		CdrRepo:       cdrRepo,
+		DeviceRepo:    deviceRepo,
+		AgentRepo:     agentRepo,
+		QueueRepo:     queueRepo,
 
 		AuthService:      service.NewAuthService(),
 		ExtensionService: service.NewExtensionService(extensionRepo),
@@ -72,6 +113,32 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		CdrService:       service.NewCdrService(cdrRepo),
 		XmlConfigService: xmlConfigService,
 		DialplanService:  service.NewDialplanService(xmlConfigService),
+		DeviceService:    service.NewDeviceService(deviceRepo, extensionRepo),
+		AgentService:     agentService,
+		QueueService:     service.NewQueueService(queueRepo, agentRepo),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
+
+		Acd:      acdEngine,
+		AgentHub: ws.NewHub(acdEngine, agentService),
 	}
+}
+
+// newCommonRpc 创建 common RPC 客户端。
+// etcd 未启动时降级为 stub：业务接口（不依赖 RPC）仍可正常启动，
+// ping 返回明确错误而不是让进程直接 panic 退出。
+func newCommonRpc(conf zrpc.RpcClientConf) commonclient.Common {
+	cli, err := zrpc.NewClient(conf)
+	if err != nil {
+		logx.Errorf("init common rpc failed, degraded to stub: %v", err)
+		return stubCommon{}
+	}
+
+	return commonclient.NewCommon(cli)
+}
+
+// stubCommon common RPC 降级实现。
+type stubCommon struct{}
+
+func (stubCommon) Ping(_ context.Context, _ *common.Request, _ ...grpc.CallOption) (*common.Response, error) {
+	return nil, errors.New("common rpc unavailable: etcd 未连接")
 }

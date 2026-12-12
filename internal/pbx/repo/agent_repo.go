@@ -1,0 +1,120 @@
+package repo
+
+import (
+	"context"
+	"strings"
+
+	"fspbx/internal/pbx/model"
+
+	"github.com/shuguocloud/go-zero/core/stores/sqlx"
+)
+
+// AgentQuery 坐席列表查询条件，零值不参与过滤。
+type AgentQuery struct {
+	AgentNo   string
+	Name      string
+	Extension string
+	Enabled   *int64
+	Offset    int64
+	Limit     int64
+}
+
+// AgentRepo 坐席数据访问（pbx_agent）。运行态在 Redis，本表只存静态配置。
+type AgentRepo struct {
+	conn sqlx.SqlConn
+}
+
+func NewAgentRepo(conn sqlx.SqlConn) *AgentRepo {
+	return &AgentRepo{conn: conn}
+}
+
+const agentColumns = "id, agent_no, name, extension, max_concurrent, enabled, remark, updated_at"
+
+// FindByAgentNo 按坐席工号查询。
+func (r *AgentRepo) FindByAgentNo(ctx context.Context, agentNo string) (*model.PbxAgent, error) {
+	var row model.PbxAgent
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+agentColumns+" FROM pbx_agent WHERE agent_no = ? LIMIT 1", agentNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// List 分页查询坐席。
+func (r *AgentRepo) List(ctx context.Context, q AgentQuery) ([]model.PbxAgent, int64, error) {
+	var (
+		where []string
+		args  []interface{}
+	)
+	if q.AgentNo != "" {
+		where = append(where, "agent_no LIKE ?")
+		args = append(args, "%"+q.AgentNo+"%")
+	}
+	if q.Name != "" {
+		where = append(where, "name LIKE ?")
+		args = append(args, "%"+q.Name+"%")
+	}
+	if q.Extension != "" {
+		where = append(where, "extension = ?")
+		args = append(args, q.Extension)
+	}
+	if q.Enabled != nil {
+		where = append(where, "enabled = ?")
+		args = append(args, *q.Enabled)
+	}
+
+	cond := ""
+	if len(where) > 0 {
+		cond = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int64
+	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM pbx_agent"+cond, args...); err != nil {
+		return nil, 0, err
+	}
+
+	var rows []model.PbxAgent
+	listSQL := "SELECT " + agentColumns + " FROM pbx_agent" + cond + " ORDER BY id ASC LIMIT ? OFFSET ?"
+	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
+	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
+		return nil, 0, err
+	}
+
+	return rows, total, nil
+}
+
+// Insert 新增坐席。
+func (r *AgentRepo) Insert(ctx context.Context, a *model.PbxAgent) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO pbx_agent (agent_no, name, extension, max_concurrent, enabled, remark) VALUES (?, ?, ?, ?, ?, ?)",
+		a.AgentNo, a.Name, a.Extension, a.MaxConcurrent, a.Enabled, a.Remark)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// Update 按坐席工号更新。
+func (r *AgentRepo) Update(ctx context.Context, a *model.PbxAgent) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE pbx_agent SET name = ?, extension = ?, max_concurrent = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE agent_no = ?",
+		a.Name, a.Extension, a.MaxConcurrent, a.Enabled, a.Remark, a.AgentNo)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// Delete 按坐席工号删除。
+func (r *AgentRepo) Delete(ctx context.Context, agentNo string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM pbx_agent WHERE agent_no = ?", agentNo)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}

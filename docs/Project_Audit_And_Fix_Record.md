@@ -169,6 +169,63 @@
 
 ---
 
+### 序号：007
+- scan_date：2026-12-12
+- module：api/v1/fspbx/internal/svc/servicecontext.go
+- priority：P0
+- introduced_version：v1.0.0（历史遗留）
+- original_problem：etcd 未启动或 common.rpc 未注册时，`zrpc.MustNewClient` 直接 panic，进程退出，导致所有业务接口（不依赖 RPC）完全不可用
+- problem_type：Bug / 可用性
+- root_cause：使用 MustNewClient 把可选依赖当作强依赖，且启动路径无降级分支
+- fix_solution：改用 `zrpc.NewClient`，失败时记录 error 日志并注入 stubCommon（Ping 返回「common rpc unavailable: etcd 未连接」）
+- related_files：api/v1/fspbx/internal/svc/servicecontext.go
+- change_date：2026-12-12
+- verify_method：在无 etcd 环境启动 fspbx-bin.exe，curl /api/v1/ping 与 /api/v1/devices
+- verify_result：通过；服务正常监听 48890，/api/v1/ping 返回 RPC 不可用错误，其它接口正常响应（数据库未启动时为 DB 连接错误）
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.6.0「修复 etcd 不可用导致进程启动 panic」
+
+---
+
+### 序号：008
+- scan_date：2026-12-12
+- module：internal/acd/engine.go
+- priority：P1
+- introduced_version：v1.6.0
+- original_problem：Redis 需 AUTH 或未启动时，`/api/v1/acd/overview` 直接返回 code=10001「服务器繁忙」，监控页无法呈现降级状态
+- problem_type：Bug / 可观测性
+- root_cause：Overview 只在引擎为 nil 时降级，未处理「引擎存在但 Redis 探测失败」的分支，后续 ZRANGE 抛错直接上抛
+- fix_solution：Overview 先探测 `Health()`，不可用直接返回 `redisAvailable=false` 的空快照且不返回 error
+- related_files：internal/acd/engine.go、api/v1/fspbx/internal/logic/acd/acd.go
+- change_date：2026-12-12
+- verify_method：本机 Redis 开启 AUTH、配置未填 Pass 的环境下 curl /api/v1/acd/overview
+- verify_result：通过；返回 `{"code":200,...,"redisAvailable":false}`
+- status：已修复
+- changelog_synced：true
+- ref：CHANGELOG.md v1.6.0「ACD Overview 在 Redis 不可用时降级」
+
+---
+
+### 序号：009
+- scan_date：2026-12-12
+- module：internal/pbx/service/queue_service.go、internal/acd/engine.go
+- priority：P2
+- introduced_version：v1.6.0
+- original_problem：①队列坐席绑定采用「先查后插」，并发绑定同一 (queue_no, agent_no) 可能触发唯一键 1062；②round-robin / fewest-calls 策略当前与 longest-idle 复用同一算法，配置值未产生差异化调度；③Match 在 Lua 内完成撮合，但坐席置 busy 在 Go 侧，存在极小并发窗口
+- problem_type：并发风险 / 功能未完成
+- root_cause：绑定走应用层查重而非 INSERT ... ON DUPLICATE KEY UPDATE；策略差异化调度未实现；busy 状态写回与撮合非同一原子操作
+- fix_solution：绑定改为 upsert 或捕获 1062 转为 ErrConflict；按 strategy 分支选择 ZSET 取分逻辑（fewest-calls 需引入通话计数 HASH）；把坐席状态更新合并进同一 Lua 脚本
+- related_files：internal/pbx/service/queue_service.go、internal/pbx/repo/queue_repo.go、internal/acd/engine.go
+- change_date：
+- verify_method：并发 50 次绑定同一坐席观察无 1062 泄漏；构造多坐席多呼叫验证不同策略分配序列；压测撮合后坐席状态无双分配
+- verify_result：
+- status：待修复
+- changelog_synced：false
+- ref：CHANGELOG.md v1.6.0 备注/风险
+
+---
+
 > 新增条目继续往下追加
 
 ---
