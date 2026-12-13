@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	acd "fspbx/api/v1/fspbx/internal/handler/acd"
+	acdops "fspbx/api/v1/fspbx/internal/handler/acdops"
 	agent "fspbx/api/v1/fspbx/internal/handler/agent"
 	agentdetail "fspbx/api/v1/fspbx/internal/handler/agentdetail"
 	agentws "fspbx/api/v1/fspbx/internal/handler/agentws"
@@ -491,6 +492,8 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodGet, Path: "/api/v1/acd/calls", Handler: acd.AcdCallsHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/calls/:callUuid/monitor", Handler: acd.AcdCallMonitorHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/acd/calls/:callUuid/kill", Handler: acd.AcdCallKillHandler(serverCtx)},
+			// 运维工具：从 DB 全量重建 Engine Redis 运行态
+			{Method: http.MethodPost, Path: "/api/v1/acd/resync", Handler: acdops.ResyncRuntimeHandler(serverCtx)},
 		},
 	)
 

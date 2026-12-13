@@ -1901,3 +1901,155 @@ func (e *Engine) GetQueueOverflows(ctx context.Context, queueNo string) ([]Queue
 
 	return out, nil
 }
+
+// ---------- 运维工具：全量重建 ----------
+
+// ResyncResult 单个目标的重建结果。
+type ResyncResult struct {
+	Target  string `json:"target"`
+	Kind    string `json:"kind"` // "queue_skills" / "queue_routes" / "queue_config" / "queue_overflows" / "agent"
+	Count   int    `json:"count"`
+	Skipped bool   `json:"skipped,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// ResyncReport 一次 ResyncAll 的汇总。
+type ResyncReport struct {
+	StartedAt  int64          `json:"startedAt"`
+	DurationMs int64          `json:"durationMs"`
+	Failed     int            `json:"failed"`
+	Results    []ResyncResult `json:"results"`
+}
+
+// ResyncAll 从 DB 全量重建 Redis 运行态副本（队列 skills/routes/config/overflows + 在线坐席 skills/groups）。
+//
+// 作用：Redis 重启后运行态丢失时，用它一键恢复；或者怀疑 Redis 与 DB 不一致时对账刷新。
+// 不影响运行中的撮合/呼叫 — 只是覆盖式刷新副本键。
+//
+// 参数：
+//   - queues: 需要重建的队列号列表（nil 表示跳过 queue 侧）
+//   - agents: 需要重建的坐席工号列表（nil 表示跳过 agent 侧）
+//   - skillsGetter / routesGetter / configGetter / overflowsGetter: 从 DB 取队列配置的回调（避免 Engine 层依赖 repo）
+//   - agentSkillsGetter / agentGroupsGetter: 从 DB 取坐席 skills/groups 的回调
+//
+// 返回 ResyncReport，逐项报告成功/跳过/失败。
+func (e *Engine) ResyncAll(
+	ctx context.Context,
+	queues []string,
+	agents []string,
+	skillsGetter func(ctx context.Context, queueNo string) ([]QueueSkill, error),
+	routesGetter func(ctx context.Context, queueNo string) ([]QueueRoute, error),
+	configGetter func(ctx context.Context, queueNo string) (*QueueConfig, error),
+	overflowsGetter func(ctx context.Context, queueNo string) ([]QueueOverflow, error),
+	agentSkillsGetter func(ctx context.Context, agentNo string) (map[string]int64, error),
+	agentGroupsGetter func(ctx context.Context, agentNo string) ([]string, error),
+) (*ResyncReport, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	report := &ResyncReport{
+		StartedAt: nowMs(),
+		Results:   make([]ResyncResult, 0, len(queues)*4+len(agents)*2),
+	}
+
+	// --- Queue 侧 ---
+	for _, queueNo := range queues {
+		// skills
+		if skillsGetter != nil {
+			if skills, err := skillsGetter(ctx, queueNo); err == nil {
+				if err := e.SetQueueSkills(ctx, queueNo, skills); err != nil {
+					report.Failed++
+					report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_skills", Error: err.Error()})
+				} else {
+					report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_skills", Count: len(skills)})
+				}
+			} else {
+				report.Failed++
+				report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_skills", Error: err.Error()})
+			}
+		}
+		// routes
+		if routesGetter != nil {
+			if routes, err := routesGetter(ctx, queueNo); err == nil {
+				if err := e.SetQueueRoutes(ctx, queueNo, routes); err != nil {
+					report.Failed++
+					report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_routes", Error: err.Error()})
+				} else {
+					report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_routes", Count: len(routes)})
+				}
+			} else {
+				report.Failed++
+				report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_routes", Error: err.Error()})
+			}
+		}
+		// config
+		if configGetter != nil {
+			if cfg, err := configGetter(ctx, queueNo); err == nil {
+				if cfg != nil {
+					if err := e.SetQueueConfig(ctx, queueNo, *cfg); err != nil {
+						report.Failed++
+						report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_config", Error: err.Error()})
+					} else {
+						report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_config", Count: 1})
+					}
+				}
+			} else {
+				report.Failed++
+				report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_config", Error: err.Error()})
+			}
+		}
+		// overflows
+		if overflowsGetter != nil {
+			if rules, err := overflowsGetter(ctx, queueNo); err == nil {
+				if err := e.SetQueueOverflows(ctx, queueNo, rules); err != nil {
+					report.Failed++
+					report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_overflows", Error: err.Error()})
+				} else {
+					report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_overflows", Count: len(rules)})
+				}
+			} else {
+				report.Failed++
+				report.Results = append(report.Results, ResyncResult{Target: queueNo, Kind: "queue_overflows", Error: err.Error()})
+			}
+		}
+		// 加入运行态索引
+		_, _ = e.rds.ZaddCtx(ctx, e.queuesKey(), 0, queueNo)
+	}
+
+	// --- Agent 侧 ---
+	for _, agentNo := range agents {
+		st, _ := e.GetAgentState(ctx, agentNo)
+		if st == nil {
+			report.Results = append(report.Results, ResyncResult{Target: agentNo, Kind: "agent", Skipped: true})
+			continue
+		}
+		if agentSkillsGetter != nil {
+			if skills, err := agentSkillsGetter(ctx, agentNo); err == nil {
+				st.Skills = skills
+			} else {
+				report.Failed++
+				report.Results = append(report.Results, ResyncResult{Target: agentNo, Kind: "agent_skills", Error: err.Error()})
+				continue
+			}
+		}
+		if agentGroupsGetter != nil {
+			if groups, err := agentGroupsGetter(ctx, agentNo); err == nil {
+				st.Groups = groups
+			} else {
+				report.Failed++
+				report.Results = append(report.Results, ResyncResult{Target: agentNo, Kind: "agent_groups", Error: err.Error()})
+				continue
+			}
+		}
+		if err := e.SetAgentState(ctx, *st, "resync"); err != nil {
+			report.Failed++
+			report.Results = append(report.Results, ResyncResult{Target: agentNo, Kind: "agent", Error: err.Error()})
+		} else {
+			report.Results = append(report.Results, ResyncResult{Target: agentNo, Kind: "agent", Count: 1})
+		}
+	}
+
+	report.DurationMs = nowMs() - report.StartedAt
+	return report, nil
+}

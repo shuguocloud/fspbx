@@ -146,7 +146,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	})
 	// P3-4：Service 层注入 Engine 用于技能/坐席变更后同步运行态
 	agentService := service.NewAgentService(agentRepo, extensionRepo, queueRepo, acdEngine)
-	skillService := service.NewSkillService(skillRepo, agentRepo, queueRepo, acdEngine)
+	skillService := service.NewSkillService(skillRepo, agentRepo, queueRepo, queueOverflowRepo, acdEngine)
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
 	agentHub.SetAllowedActions(c.WS.Actions)

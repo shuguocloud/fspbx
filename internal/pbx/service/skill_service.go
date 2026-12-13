@@ -28,15 +28,16 @@ const (
 //   - pbx_agent_skill 坐席具备的技能与等级（技能组）
 //   - pbx_queue_skill 队列要求的技能与最低等级（技能路由 / 技能队列）
 type SkillService struct {
-	skillRepo *repo.SkillRepo
-	agentRepo *repo.AgentRepo
-	queueRepo *repo.QueueRepo
-	acd       *acd.Engine
+	skillRepo        *repo.SkillRepo
+	agentRepo        *repo.AgentRepo
+	queueRepo        *repo.QueueRepo
+	queueOverflowRepo *repo.QueueOverflowRepo
+	acd              *acd.Engine
 }
 
 // NewSkillService 创建 SkillService。acdEngine 可传 nil（离线时静默跳过 Engine 同步）。
-func NewSkillService(skillRepo *repo.SkillRepo, agentRepo *repo.AgentRepo, queueRepo *repo.QueueRepo, acdEngine *acd.Engine) *SkillService {
-	return &SkillService{skillRepo: skillRepo, agentRepo: agentRepo, queueRepo: queueRepo, acd: acdEngine}
+func NewSkillService(skillRepo *repo.SkillRepo, agentRepo *repo.AgentRepo, queueRepo *repo.QueueRepo, overflowRepo *repo.QueueOverflowRepo, acdEngine *acd.Engine) *SkillService {
+	return &SkillService{skillRepo: skillRepo, agentRepo: agentRepo, queueRepo: queueRepo, queueOverflowRepo: overflowRepo, acd: acdEngine}
 }
 
 // syncAgentAll 刷新坐席的 Engine 运行态：Skills + Groups（离线时静默跳过）。
@@ -102,6 +103,100 @@ func (s *SkillService) syncQueueRoutes(ctx context.Context, queueNo string) {
 		engineRoutes = append(engineRoutes, acd.QueueRoute{GroupKey: r.GroupKey, Priority: r.Priority})
 	}
 	_ = s.acd.SetQueueRoutes(ctx, queueNo, engineRoutes)
+}
+
+// ResyncRuntime 从 DB 全量重建 ACD Engine Redis 运行态（运维工具）。
+// 重建内容：队列 skills/routes/config/overflows + 在线坐席 skills/groups。
+// queues / agents 为空表示全量；传 nil 表示跳过该侧。
+func (s *SkillService) ResyncRuntime(ctx context.Context, queueNos []string, agentNos []string) (*acd.ResyncReport, error) {
+	if s.acd == nil || !s.acd.Enabled() {
+		return nil, ErrParam("SkillService.ResyncRuntime", "ACD Engine 未启用或离线")
+	}
+
+	// 全量：如果没指定队列/坐席，自动从 DB 取全部
+	if len(queueNos) == 0 {
+		q, err := s.queueRepo.ListAllQueueNos(ctx)
+		if err != nil {
+			return nil, err
+		}
+		queueNos = q
+	}
+	if len(agentNos) == 0 {
+		a, err := s.agentRepo.ListAllAgentNos(ctx)
+		if err != nil {
+			return nil, err
+		}
+		agentNos = a
+	}
+
+	return s.acd.ResyncAll(
+		ctx, queueNos, agentNos,
+		// skillsGetter
+		func(ctx context.Context, queueNo string) ([]acd.QueueSkill, error) {
+			skills, err := s.skillRepo.ListQueueSkills(ctx, queueNo)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]acd.QueueSkill, len(skills))
+			for i, sk := range skills {
+				out[i] = acd.QueueSkill{SkillKey: sk.SkillKey, MinLevel: sk.MinLevel}
+			}
+			return out, nil
+		},
+		// routesGetter
+		func(ctx context.Context, queueNo string) ([]acd.QueueRoute, error) {
+			routes, err := s.skillRepo.ListQueueRoutes(ctx, queueNo)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]acd.QueueRoute, len(routes))
+			for i, r := range routes {
+				out[i] = acd.QueueRoute{GroupKey: r.GroupKey, Priority: r.Priority}
+			}
+			return out, nil
+		},
+		// configGetter
+		func(ctx context.Context, queueNo string) (*acd.QueueConfig, error) {
+			q, err := s.queueRepo.FindByQueueNo(ctx, queueNo)
+			if err != nil {
+				return nil, err
+			}
+			return &acd.QueueConfig{
+				Enabled:      q.Enabled,
+				MaxWaitSec:   q.MaxWaitSec,
+				MaxQueueSize: q.MaxQueueSize,
+				Strategy:     q.Strategy,
+			}, nil
+		},
+		// overflowsGetter
+		func(ctx context.Context, queueNo string) ([]acd.QueueOverflow, error) {
+			rules, err := s.queueOverflowRepo.ListEnabledByQueue(ctx, queueNo)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]acd.QueueOverflow, len(rules))
+			for i, r := range rules {
+				out[i] = acd.QueueOverflow{
+					Id:           r.Id,
+					OverflowType: r.OverflowType,
+					ThresholdSec: r.ThresholdSec,
+					TargetType:   r.TargetType,
+					TargetNo:     r.TargetNo,
+					Action:       r.Action,
+					Priority:     r.Priority,
+				}
+			}
+			return out, nil
+		},
+		// agentSkillsGetter
+		func(ctx context.Context, agentNo string) (map[string]int64, error) {
+			return s.skillRepo.AgentSkillMap(ctx, agentNo)
+		},
+		// agentGroupsGetter
+		func(ctx context.Context, agentNo string) ([]string, error) {
+			return s.skillRepo.AgentGroupKeys(ctx, agentNo)
+		},
+	)
 }
 
 // ---------- 技能定义 ----------

@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.32.0（2026-12-13）
+### 当前版本：v1.33.0（2026-12-13）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 50 | 2 |
-| 修改 | 26 | 0 |
+| 新增 | 52 | 2 |
+| 修改 | 27 | 0 |
 | 修复 | 21 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **103** | **2** |
+| **合计** | **108** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
@@ -32,11 +32,60 @@
 ### 最近 5 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.33.0 | 运维工具：`POST /api/v1/acd/resync` 从 DB 全量重建 Engine Redis 运行态 | 新增 | 已完成 |
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
 | 2026-12-13 | v1.29.0 | P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则 CRUD | 新增 | 已完成 |
-| 2026-12-13 | v1.28.0 | P3-1 xmlcurl 集成：CRUD 后自动 reloadxml 让 FS 真生效 | 新增 | 已完成 |
+
+---
+
+## v1.33.0（2026-12-13）
+
+**运维工具：`POST /api/v1/acd/resync` 从 DB 全量重建 Engine Redis 运行态**
+
+### 背景
+v1.28~v1.32 把 **变更时同步** 做到 100% 覆盖（SkillService/QueueService/AgentService 落库后立即刷 Engine），但 Redis 重启时这些运行态副本全部丢失，必须有人手动触发恢复。
+
+v1.33.0 提供一键重建接口，Redis 重启后调一次搞定。
+
+### 新增
+- 【Engine】`internal/acd/engine.go` — `ResyncResult` + `ResyncReport` + `Engine.ResyncAll(ctx, queues, agents, 6 个 getter 回调)`。遍历队列重建 skills/routes/config/overflows 四项 + 遍历在线坐席补充 skills/groups。逐项报告成功/跳过/失败，支持只重建指定队列/坐席子集。
+- 【Service】`internal/pbx/service/skill_service.go` — `ResyncRuntime(ctx, queueNos, agentNos)` 组合 6 个 DB 查询作为回调传给 Engine.ResyncAll。空队列号/坐席号自动从 DB 取全部（ListAllQueueNos / ListAllAgentNos）。SkillService 新增 `queueOverflowRepo` 字段用于重建队列溢出规则。
+- 【Repo】`internal/pbx/repo/queue_repo.go` — `ListAllQueueNos(ctx)` 全量启用队列号（ResyncRuntime 自动全量用）。
+- 【Repo】`internal/pbx/repo/agent_repo.go` — `ListAllAgentNos(ctx)` 全量启用坐席工号。
+- 【API Logic】`api/v1/.../logic/acdops/resync.go` — ResyncLogic.Run。
+- 【API Handler】`api/v1/.../handler/acdops/resync.go` — ResyncRuntimeHandler。
+- 【API Types】`api/v1/.../types/acd_ops.go` — ResyncRuntimeReq + ResyncResult + ResyncRuntimeResp。
+- 【API Route】`POST /api/v1/acd/resync`（body 可空 → 全量重建；body `{"queueNos":["q1"],"agentNos":["a1"]}` → 指定子集）。
+
+### 重建覆盖范围
+
+```
+Queue 侧 (每队列 4 项):
+  acd:queue:{no}:skills      ← pbx_queue_skill            → Engine.SetQueueSkills
+  acd:queue:{no}:routes      ← pbx_queue_skill_route      → Engine.SetQueueRoutes
+  acd:queue:{no}:config      ← pbx_queue                  → Engine.SetQueueConfig
+  acd:queue:{no}:overflows   ← pbx_queue_overflow_rule    → Engine.SetQueueOverflows
+  acd:queues ZADD queueNo 0  → 加入运行态索引
+
+Agent 侧 (仅在线坐席):
+  acd:agent:{no} skills/groups ← pbx_agent_skill + pbx_agent_skill_group → Engine.SetAgentState
+```
+
+### 冒烟 & 验证
+- `go build ./...` ✅ 通过。
+- `go vet ./...` ✅ 通过。
+- `POST /api/v1/acd/resync`（空 body → 全量）:
+  - code=200, durationMs=26, failed=0
+  - results=11: 2 队列 × 4 项 = 8 + 3 坐席 SKIPPED（未登录 Redis）
+  - q-sales queue_overflows count=1（v1.30.0 建的溢出规则自动重建 ✅）
+  - queue_config count=1（q-sales + q-support 配置 ✅）
+  - 3 坐席 SKIPPED（GetAgentState 返回 nil，正确：resync 不造新坐席只补已有坐席的 skills/groups）
+
+### 已知限制
+- resync 不重建 waiting / agents / call / wrapup 等运行态键 — 这些由撮合引擎实时维护，Redis 丢了等新呼叫进来自动重建，不需要从 DB 恢复。
+- 坐席 SKIPPED 表示该坐席没在 Redis 里登录（正常），resync 不会凭空造一个坐席 AgentState。
 
 ---
 

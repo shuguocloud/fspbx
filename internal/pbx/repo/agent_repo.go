@@ -138,3 +138,19 @@ func (r *AgentRepo) Delete(ctx context.Context, agentNo string) (int64, error) {
 
 	return affected, nil
 }
+
+// ListAllAgentNos 返回全部启用中的坐席工号（ResyncRuntime 全量重建用）。
+func (r *AgentRepo) ListAllAgentNos(ctx context.Context) ([]string, error) {
+	var rows []struct {
+		AgentNo string `db:"agent_no"`
+	}
+	if err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT agent_no FROM pbx_agent WHERE enabled = 1 ORDER BY agent_no ASC"); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.AgentNo)
+	}
+	return out, nil
+}

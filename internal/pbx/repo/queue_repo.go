@@ -243,3 +243,19 @@ func (r *QueueRepo) ListQueueNosByAgent(ctx context.Context, agentNo string) ([]
 
 	return out, nil
 }
+
+// ListAllQueueNos 返回全部启用中的队列号（ResyncRuntime 全量重建用）。
+func (r *QueueRepo) ListAllQueueNos(ctx context.Context) ([]string, error) {
+	var rows []struct {
+		QueueNo string `db:"queue_no"`
+	}
+	if err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT queue_no FROM pbx_queue WHERE enabled = 1 ORDER BY queue_no ASC"); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.QueueNo)
+	}
+	return out, nil
+}
