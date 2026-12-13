@@ -25,6 +25,7 @@ import (
 	queuestatus "fspbx/api/v1/fspbx/internal/handler/queuestatus"
 	recording "fspbx/api/v1/fspbx/internal/handler/recording"
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
+	skillbatch "fspbx/api/v1/fspbx/internal/handler/skillbatch"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
 	traffic "fspbx/api/v1/fspbx/internal/handler/traffic"
 	transfer "fspbx/api/v1/fspbx/internal/handler/transfer"
@@ -546,6 +547,15 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 
 			// P3：技能队列监控
 			{Method: http.MethodGet, Path: "/api/v1/acd/skills/monitor", Handler: skill.MonitorHandler(serverCtx)},
+
+			// P3-6：批量关联 API
+			{Method: http.MethodPost, Path: "/api/v1/agents/batch-skill-groups", Handler: skillbatch.BindAgentGroupBatchHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/skill-groups/:groupKey/batch-agents", Handler: skillbatch.BindGroupAgentsBatchHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/queues/:queueNo/batch-skills", Handler: skillbatch.BindQueueSkillsBatchHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/skill-groups/:groupKey/batch-items", Handler: skillbatch.BindGroupItemsBatchHandler(serverCtx)},
+
+			// P3-6：队列技能画像
+			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo/skill-profile", Handler: skillbatch.GetQueueSkillProfileHandler(serverCtx)},
 		},
 	)
 }

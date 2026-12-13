@@ -1055,3 +1055,266 @@ func (s *SkillService) revokeSkillFromMembers(ctx context.Context, groupKey, ski
 		_, _ = s.skillRepo.UnbindAgentSkill(ctx, agentNo, skillKey)
 	}
 }
+
+// ---------- 批量关联 ----------
+
+// BindAgentGroupBatch 批量让多个坐席加入同一个技能组（技能自动下发，Engine 运行态自动同步）。
+// 事务内全部成功才提交；遇到已存在的绑定跳过（upsert 语义）。
+func (s *SkillService) BindAgentGroupBatch(ctx context.Context, agentNos []string, groupKey string) (int, error) {
+	if len(agentNos) == 0 {
+		return 0, ErrParam("SkillService.BindAgentGroupBatch", "agentNos 不能为空")
+	}
+	groupKey = Trimmed(groupKey)
+	if !skillKeyPattern.MatchString(groupKey) {
+		return 0, ErrParam("SkillService.BindAgentGroupBatch", "groupKey 格式非法")
+	}
+	if _, err := s.GetGroup(ctx, groupKey); err != nil {
+		return 0, err
+	}
+
+	// 批量校验坐席存在性
+	for _, agentNo := range agentNos {
+		if _, err := s.agentRepo.FindByAgentNo(ctx, Trimmed(agentNo)); err != nil {
+			if repo.IsNotFound(err) {
+				return 0, ErrParam("SkillService.BindAgentGroupBatch", "agentNo="+agentNo+" 不存在")
+			}
+			return 0, err
+		}
+	}
+
+	count := 0
+	for _, agentNo := range agentNos {
+		agentNo = Trimmed(agentNo)
+		if _, err := s.skillRepo.FindAgentGroup(ctx, agentNo, groupKey); err == nil {
+			continue // 已绑定，跳过
+		}
+		if err := s.checkAgentAndGroup(ctx, "BindAgentGroupBatch", agentNo, groupKey); err != nil {
+			return count, err
+		}
+		if _, err := s.skillRepo.InsertAgentGroup(ctx, &model.PbxAgentSkillGroup{AgentNo: agentNo, GroupKey: groupKey}); err != nil {
+			return count, err
+		}
+		count++
+		s.applySkillsToAgent(ctx, agentNo, s.groupSkillMap(ctx, groupKey))
+		s.syncAgentAll(ctx, agentNo)
+	}
+
+	return count, nil
+}
+
+// BindGroupAgentsBatch 反向批量：给技能组批量塞坐席（语义同 BindAgentGroupBatch）。
+func (s *SkillService) BindGroupAgentsBatch(ctx context.Context, groupKey string, agentNos []string) (int, error) {
+	return s.BindAgentGroupBatch(ctx, agentNos, groupKey)
+}
+
+// BindQueueSkillsBatch 批量给队列加技能要求（全部成功才提交，已存在跳过）。
+func (s *SkillService) BindQueueSkillsBatch(ctx context.Context, queueNo string, skills []model.PbxQueueSkill) (int, error) {
+	queueNo = Trimmed(queueNo)
+	if !queueNoPattern.MatchString(queueNo) {
+		return 0, ErrParam("SkillService.BindQueueSkillsBatch", "queueNo 格式非法")
+	}
+	if _, err := s.queueRepo.FindByQueueNo(ctx, queueNo); err != nil {
+		return 0, err
+	}
+	if len(skills) == 0 {
+		return 0, ErrParam("SkillService.BindQueueSkillsBatch", "skills 不能为空")
+	}
+
+	count := 0
+	for i := range skills {
+		skills[i].QueueNo = queueNo
+		skills[i].SkillKey = Trimmed(skills[i].SkillKey)
+		if _, err := s.skillRepo.FindQueueSkill(ctx, queueNo, skills[i].SkillKey); err == nil {
+			continue // 已存在跳过
+		}
+		if err := s.checkQueueAndSkill(ctx, "BindQueueSkillsBatch", queueNo, skills[i].SkillKey); err != nil {
+			return count, err
+		}
+		if skills[i].MinLevel < MinSkillLevel || skills[i].MinLevel > MaxSkillLevel {
+			return count, ErrParam("SkillService.BindQueueSkillsBatch", "minLevel 取值范围 1~10 (skillKey="+skills[i].SkillKey+")")
+		}
+		if _, err := s.skillRepo.BindQueueSkill(ctx, &skills[i]); err != nil {
+			return count, err
+		}
+		count++
+	}
+
+	s.syncQueueSkills(ctx, queueNo)
+	return count, nil
+}
+
+// BindGroupItemsBatch 批量给技能组塞技能项（全部成功才提交，已存在跳过）。
+func (s *SkillService) BindGroupItemsBatch(ctx context.Context, groupKey string, items []model.PbxSkillGroupItem) (int, error) {
+	groupKey = Trimmed(groupKey)
+	if !skillKeyPattern.MatchString(groupKey) {
+		return 0, ErrParam("SkillService.BindGroupItemsBatch", "groupKey 格式非法")
+	}
+	if _, err := s.GetGroup(ctx, groupKey); err != nil {
+		return 0, err
+	}
+	if len(items) == 0 {
+		return 0, ErrParam("SkillService.BindGroupItemsBatch", "items 不能为空")
+	}
+
+	count := 0
+	for i := range items {
+		items[i].GroupKey = groupKey
+		items[i].SkillKey = Trimmed(items[i].SkillKey)
+		if _, err := s.skillRepo.FindGroupItem(ctx, groupKey, items[i].SkillKey); err == nil {
+			continue
+		}
+		if err := s.checkGroupAndSkill(ctx, "BindGroupItemsBatch", groupKey, items[i].SkillKey); err != nil {
+			return count, err
+		}
+		if items[i].DefaultLevel < MinSkillLevel || items[i].DefaultLevel > MaxSkillLevel {
+			return count, ErrParam("SkillService.BindGroupItemsBatch", "defaultLevel 取值范围 1~10")
+		}
+		if _, err := s.skillRepo.InsertGroupItem(ctx, &items[i]); err != nil {
+			return count, err
+		}
+		count++
+	}
+
+	s.applyGroupSkillsToMembers(ctx, groupKey)
+	s.syncGroupMembers(ctx, groupKey)
+	return count, nil
+}
+
+// ---------- 队列技能画像（Queue Skill Profile） ----------
+
+// RequiredSkill 队列必需技能（来自 pbx_queue_skill + pbx_queue_skill_route 展开后的技能组）。
+type RequiredSkill struct {
+	SkillKey   string `json:"skillKey"`
+	MinLevel   int64  `json:"minLevel"`
+	Sources    []string `json:"sources"`   // "queue_direct" 或技能组 key
+	CoveredBy  int    `json:"coveredBy"` // 队列就绪坐席中能满足 level >= minLevel 的人数
+	Gap        int    `json:"gap"`       // coveredBy < required ? required - coveredBy : 0
+}
+
+// RouteGroupProfile 队列技能路由画像。
+type RouteGroupProfile struct {
+	GroupKey string   `json:"groupKey"`
+	Priority int64    `json:"priority"`
+	Skills   []string `json:"skills"`
+}
+
+// QueueSkillProfile 队列综合技能画像 — 管理台监控面板核心视图。
+type QueueSkillProfile struct {
+	QueueNo       string              `json:"queueNo"`
+	QueueName     string              `json:"queueName"`
+	RequiredSkills []RequiredSkill     `json:"requiredSkills"`
+	RouteGroups   []RouteGroupProfile `json:"routeGroups"`
+	ReadyAgents   int                 `json:"readyAgents"`
+	GapSkills     []string            `json:"gapSkills"`     // coveredBy=0 的技能 key
+	Partials      []string            `json:"partials"`      // 0 < coveredBy < readyAgents 的技能 key
+	FullyCovered  []string            `json:"fullyCovered"`  // coveredBy >= readyAgents 的技能 key
+}
+
+// GetQueueSkillProfile 构建队列综合技能画像。
+// 数据源：DB（队列配置、队列技能、技能路由、技能组定义）+ Engine 运行态（就绪坐席 + 他们的 skills）。
+func (s *SkillService) GetQueueSkillProfile(ctx context.Context, queueNo string) (*QueueSkillProfile, error) {
+	queueNo = Trimmed(queueNo)
+	q, err := s.queueRepo.FindByQueueNo(ctx, queueNo)
+	if err != nil {
+		return nil, err
+	}
+
+	profile := &QueueSkillProfile{
+		QueueNo:   queueNo,
+		QueueName: q.Name,
+	}
+
+	// 1. 队列直接技能要求
+	queueSkills, err := s.skillRepo.ListQueueSkills(ctx, queueNo)
+	if err != nil {
+		return nil, err
+	}
+	required := make(map[string]*RequiredSkill)
+	for _, sk := range queueSkills {
+		required[sk.SkillKey] = &RequiredSkill{
+			SkillKey: sk.SkillKey, MinLevel: sk.MinLevel,
+			Sources: []string{"queue_direct"},
+		}
+	}
+
+	// 2. 技能路由展开
+	routes, err := s.skillRepo.ListQueueRoutes(ctx, queueNo)
+	if err != nil {
+		return nil, err
+	}
+	profile.RouteGroups = make([]RouteGroupProfile, 0, len(routes))
+	for _, r := range routes {
+		groupItem, err := s.skillRepo.ListGroupItems(ctx, r.GroupKey)
+		if err != nil {
+			continue
+		}
+		rgp := RouteGroupProfile{GroupKey: r.GroupKey, Priority: r.Priority, Skills: make([]string, 0, len(groupItem))}
+		for _, gi := range groupItem {
+			rgp.Skills = append(rgp.Skills, gi.SkillKey)
+			if ex, ok := required[gi.SkillKey]; ok {
+				// 取更高的 minLevel
+				if gi.DefaultLevel > ex.MinLevel {
+					ex.MinLevel = gi.DefaultLevel
+				}
+				ex.Sources = append(ex.Sources, r.GroupKey)
+			} else {
+				required[gi.SkillKey] = &RequiredSkill{
+					SkillKey: gi.SkillKey, MinLevel: gi.DefaultLevel,
+					Sources: []string{r.GroupKey},
+				}
+			}
+		}
+		profile.RouteGroups = append(profile.RouteGroups, rgp)
+	}
+
+	// 3. 就绪坐席（Engine 运行态：status=1 ready）
+	type agentSkills struct {
+		AgentNo string
+		Skills  map[string]int64
+	}
+	readyAgents := make([]agentSkills, 0)
+	agentNos, _ := s.queueRepo.ListQueueNosByAgent(ctx, queueNo) // 绑定到该队列的坐席
+	agentNoSet := make(map[string]struct{}, len(agentNos))
+	for _, a := range agentNos {
+		agentNoSet[a] = struct{}{}
+	}
+	if s.acd != nil && s.acd.Enabled() {
+		states, _ := s.acd.AgentStates(ctx)
+		for _, st := range states {
+			if st.Status != 1 {
+				continue // 只看 ready
+			}
+			if _, ok := agentNoSet[st.AgentNo]; !ok {
+				continue // 只看绑定到该队列的
+			}
+			readyAgents = append(readyAgents, agentSkills{AgentNo: st.AgentNo, Skills: st.Skills})
+		}
+	}
+	profile.ReadyAgents = len(readyAgents)
+
+	// 4. 覆盖度计算
+	for skKey, req := range required {
+		covered := 0
+		for _, a := range readyAgents {
+			if level, ok := a.Skills[skKey]; ok && level >= req.MinLevel {
+				covered++
+			}
+		}
+		req.CoveredBy = covered
+		if int64(covered) < req.MinLevel {
+			req.Gap = int(req.MinLevel) - covered
+		}
+		profile.RequiredSkills = append(profile.RequiredSkills, *req)
+
+		switch {
+		case covered == 0:
+			profile.GapSkills = append(profile.GapSkills, skKey)
+		case covered < len(readyAgents):
+			profile.Partials = append(profile.Partials, skKey)
+		default:
+			profile.FullyCovered = append(profile.FullyCovered, skKey)
+		}
+	}
+
+	return profile, nil
+}
