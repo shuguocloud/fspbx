@@ -55,6 +55,17 @@ func WithLeader(instanceID string, leaseMs int64, renew time.Duration) Option {
 	}
 }
 
+// WithLeaderResync 设置「成为 leader 时」的运行态重建回调。
+//
+// 进程重启后 Redis 的 acd:queues 索引不会自动从 DB 恢复，撮合循环会空转、
+// metrics 也不会产出。由该回调在新任期内重建 queue skills/routes/config/overflows，
+// 避免每次部署都要人工调用 /acd/resync。
+func WithLeaderResync(fn func(context.Context)) Option {
+	return func(d *Dispatcher) {
+		d.onBecomeLeader = fn
+	}
+}
+
 // WithESLSync 启用断线重连后的 FS 双向对账（R3）。
 func WithESLSync(client ESLQuerier, interval time.Duration, maxChannels int) Option {
 	return func(d *Dispatcher) {
@@ -81,6 +92,9 @@ type Dispatcher struct {
 	leaderLeaseMs int64
 	leaderRenew   time.Duration
 	isLeader      atomic.Bool
+	// 成为 leader 时的一次性运行态重建回调（P4-7）。
+	// 进程重启后 Redis 中的 acd:queues 等索引可能为空，若不重建则撮合循环空转。
+	onBecomeLeader func(context.Context)
 
 	// ESL 断线对账（R3）
 	esl          ESLQuerier
@@ -149,10 +163,18 @@ func (d *Dispatcher) refreshLeader(ctx context.Context) {
 		d.isLeader.Store(false)
 		return
 	}
-	if ok != d.isLeader.Load() {
+	prev := d.isLeader.Swap(ok)
+	if prev != ok {
 		logx.Infof("acd leader changed instance=%s leader=%v", d.instanceID, ok)
 	}
-	d.isLeader.Store(ok)
+	// 由非 leader 变为 leader：异步重建运行态，避免阻塞租约续期。
+	if ok && !prev && d.onBecomeLeader != nil {
+		go func() {
+			start := time.Now()
+			d.onBecomeLeader(context.Background())
+			logx.Infof("acd leader resync done instance=%s cost=%dms", d.instanceID, time.Since(start).Milliseconds())
+		}()
+	}
 }
 
 // leaderActive 当前实例是否允许执行定时扫描/对账。

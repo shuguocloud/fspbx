@@ -172,6 +172,17 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslEvents,
 			acdbridge.WithLeader(instanceID, c.Acd.LeaderLeaseSeconds*1000, time.Duration(c.Acd.LeaderRenewSeconds)*time.Second),
 			eslSyncOption(c, eslClient),
+			// 成为 leader 时自动从 DB 重建 Engine 运行态：
+			// 重启后 Redis 的 acd:queues 可能为空，不重建会导致撮合空转。
+			acdbridge.WithLeaderResync(func(ctx context.Context) {
+				rep, err := skillService.ResyncRuntime(ctx, nil, nil)
+				if err != nil {
+					logx.Errorf("acd leader resync failed: %v", err)
+					return
+				}
+				logx.Infof("acd leader resync ok items=%d failed=%d cost=%dms",
+					len(rep.Results), rep.Failed, rep.DurationMs)
+			}),
 		)
 	}
 
