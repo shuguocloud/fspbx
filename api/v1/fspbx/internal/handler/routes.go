@@ -22,6 +22,7 @@ import (
 	recording "fspbx/api/v1/fspbx/internal/handler/recording"
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
+	traffic "fspbx/api/v1/fspbx/internal/handler/traffic"
 	user "fspbx/api/v1/fspbx/internal/handler/user"
 	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
@@ -187,6 +188,17 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodGet,
 				Path:    "/api/v1/cdrs/export",
 				Handler: cdr.CdrExportHandler(serverCtx),
+			},
+		},
+	)
+
+	// P2-4：话务统计（基于 cdr 实时聚合，含环比、趋势、分布与排行）
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/stats/traffic",
+				Handler: traffic.GetTrafficReportHandler(serverCtx),
 			},
 		},
 	)

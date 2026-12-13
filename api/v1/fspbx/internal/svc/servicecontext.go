@@ -48,6 +48,8 @@ type ServiceContext struct {
 	SkillRepo          *repo.SkillRepo
 	// P2-3：IVR 语音菜单
 	IvrRepo *repo.IvrRepo
+	// P2-4：话务统计（cdr 实时聚合）
+	TrafficRepo *repo.TrafficRepo
 	// P1-3：平台用户与审计日志
 	UserRepo  *repo.UserRepo
 	AuditRepo *repo.AuditRepo
@@ -66,7 +68,9 @@ type ServiceContext struct {
 	// P2-2：录音管理（只读扫描录音目录）
 	RecordingService *service.RecordingService
 	// P2-3：IVR 语音菜单（菜单/按键 CRUD + dialplan XML 预览）
-	IvrService       *service.IvrService
+	IvrService *service.IvrService
+	// P2-4：话务统计
+	TrafficService   *service.TrafficService
 	AgentService     *service.AgentService
 	QueueService     *service.QueueService
 	SkillService     *service.SkillService
@@ -94,6 +98,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	queueRepo := repo.NewQueueRepo(store)
 	skillRepo := repo.NewSkillRepo(store)
 	ivrRepo := repo.NewIvrRepo(store)
+	trafficRepo := repo.NewTrafficRepo(store)
 	userRepo := repo.NewUserRepo(store)
 	auditRepo := repo.NewAuditRepo(store)
 
@@ -181,6 +186,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		QueueRepo:          queueRepo,
 		SkillRepo:          skillRepo,
 		IvrRepo:            ivrRepo,
+		TrafficRepo:        trafficRepo,
 		UserRepo:           userRepo,
 		AuditRepo:          auditRepo,
 
@@ -210,6 +216,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			MaxList: c.Recording.MaxList,
 		}),
 		IvrService:       service.NewIvrService(ivrRepo, queueRepo),
+		TrafficService:   service.NewTrafficService(trafficRepo),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 
 		Acd:        acdEngine,
