@@ -267,10 +267,12 @@ func TestHangupAfterBridgeNoRequeue(t *testing.T) {
 type fakeESL struct {
 	channels string
 	vars     map[string]string
-	bgapiOut string // 可配置的 bgapi 返回值；为空时用默认值
+	bgapiOut string   // 可配置的 bgapi 返回值；为空时用默认值
+	apiCmds  []string // 记录收到的 api 命令，便于断言下发内容
 }
 
 func (f *fakeESL) Api(_ context.Context, command string) (string, error) {
+	f.apiCmds = append(f.apiCmds, command)
 	if command == "show channels as json" {
 		return f.channels, nil
 	}
@@ -505,5 +507,70 @@ func TestBackgroundJobAcceptedNotResolved(t *testing.T) {
 	st, err := engine.GetAgentState(ctx, "a1")
 	if err != nil || st == nil || st.Status != acd.StatusBusy {
 		t.Fatalf("agent should stay busy while ringing: %+v err=%v", st, err)
+	}
+}
+
+// TestBackgroundJobUsageIsFailure FreeSWITCH 参数不全时返回 "-USAGE: ..."，
+// 不含 err/error/invalid 字样，但必须视为失败并立即回滚（v1.45.0 修复）。
+func TestBackgroundJobUsageIsFailure(t *testing.T) {
+	_, engine, ctx := newTestDispatcher(t)
+	d := prepareOriginateScenario(t, engine, ctx, &fakeESL{})
+
+	d.onBackgroundJob(ctx, esl.Event{
+		Name:    "BACKGROUND_JOB",
+		Headers: map[string]string{"job-uuid": "job-1"},
+		Body:    "-USAGE: <call url> <exten>|&<application_name>(<app_args>)",
+	})
+
+	st, err := engine.GetAgentState(ctx, "a1")
+	if err != nil || st == nil || st.Status != acd.StatusIdle {
+		t.Fatalf("agent should be released on -USAGE: %+v err=%v", st, err)
+	}
+	info, err := engine.GetCall(ctx, "call-1")
+	if err != nil || info != nil {
+		t.Fatalf("call should be released on -USAGE: %+v err=%v", info, err)
+	}
+}
+
+// TestAgentAnswerBridges CHANNEL_ANSWER（坐席摘机）必须主动下发 uuid_bridge，
+// 把坐席腿与 parked 主叫桥接（v1.45.0：取代失效的 execute_on_answer）。
+func TestAgentAnswerBridges(t *testing.T) {
+	_, engine, ctx := newTestDispatcher(t)
+	fe := &fakeESL{}
+	d := prepareOriginateScenario(t, engine, ctx, fe)
+
+	d.onAgentAnswer(ctx, esl.Event{
+		Name: "CHANNEL_ANSWER",
+		Headers: map[string]string{
+			"unique-id":              "agent-leg-1",
+			"variable_pbx_call_uuid": "call-1",
+		},
+	})
+
+	want := "uuid_bridge call-1 agent-leg-1"
+	found := false
+	for _, c := range fe.apiCmds {
+		if c == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expect %q, got %v", want, fe.apiCmds)
+	}
+}
+
+// TestAgentAnswerIgnoresOtherLegs 不带 pbx_call_uuid 的通道（如主叫腿）应答时不得桥接。
+func TestAgentAnswerIgnoresOtherLegs(t *testing.T) {
+	_, engine, ctx := newTestDispatcher(t)
+	fe := &fakeESL{}
+	d := prepareOriginateScenario(t, engine, ctx, fe)
+
+	d.onAgentAnswer(ctx, esl.Event{
+		Name:    "CHANNEL_ANSWER",
+		Headers: map[string]string{"unique-id": "caller-leg"},
+	})
+
+	if len(fe.apiCmds) != 0 {
+		t.Fatalf("should not bridge without pbx_call_uuid, got %v", fe.apiCmds)
 	}
 }

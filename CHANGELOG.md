@@ -10,28 +10,30 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.44.0（2026-12-14）
+### 当前版本：v1.45.0（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 65 | 2 |
-| 修改 | 27 | 0 |
-| 修复 | 26 | 0 |
+| 新增 | 69 | 3 |
+| 修改 | 28 | 0 |
+| 修复 | 28 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **126** | **2** |
+| **合计** | **133** | **3** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
+- v1.45.0 真实接通闭环：originate 已能真实建立到 5001 的通道，但该端点不应答（约 30s 后 `NO_USER_RESPONSE`，并产生 `public` 上下文 `deflect` 二次通道），`CHANNEL_ANSWER → uuid_bridge → 挂断释放` 仍需一台能正常摘机的分机复验。
 
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.45.0 | 真机拨号验证：修复 originate 缺应用/-USAGE 漏判，桥接改为 CHANNEL_ANSWER 驱动 | 修复 | 已完成 |
 | 2026-12-14 | v1.44.2 | 补充 originate 桥接状态机单元测试（job 解析 / isBridged 保护 / 提前 resolved） | 新增 | 已完成 |
 | 2026-12-14 | v1.44.0 | 修复真机联调暴露的 3 个 originate 链路缺陷（job 解析 / 过早 resolved / uuid_kill） | 修复 | 已完成 |
 | 2026-12-14 | v1.43.0 | P4-8 运维监控配置：Grafana dashboard + Prometheus 告警规则 | 新增 | 已完成 |
@@ -49,6 +51,61 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.0（2026-12-14）
+
+**真机拨号验证暴露并修复 originate 两个致命缺陷 + 桥接改为 CHANNEL_ANSWER 驱动**
+
+### 背景
+5001 分机注册后首次具备「真实拨号」条件。用临时工具构造完整链路
+（loopback park 主叫 → Engine 入队 → dispatcher 撮合 → ESL Originate → 应答 → 桥接 → 挂断）实测，
+发现此前的 originate 链路其实从未真正发起过呼叫。
+
+### 缺陷 4：originate 缺少应用参数，FreeSWITCH 直接返回 -USAGE
+`originate {vars}sofia/internal/<ext>` 只给了端点、没给应用，真机 BACKGROUND_JOB 返回：
+```
+-USAGE: <call url> <exten>|&<application_name>(<app_args>) [<dialplan>] [<context>] ...
+```
+即整条命令根本没执行，没有任何通道被创建。此前无注册分机时只看到「90s 超时回滚」，被误判为呼叫失败。
+
+**修复**：命令末尾补 ` &park()`，坐席腿应答后保持存活等待桥接。
+
+### 缺陷 5：-USAGE 未被识别为失败
+`isFail` 只匹配 `-ERR` / error / invalid，`-USAGE` 全部落空 → 被当成「已接受」，坐席一直 busy 直到 90s 兜底超时。
+
+**修复**：改为「body 以 `-` 开头即失败」，兼容 `-ERR` / `-USAGE` / `-NORMAL_*` 等所有失败回复。
+
+### 修改：桥接由 execute_on_answer 改为 CHANNEL_ANSWER + uuid_bridge
+`{execute_on_answer='uuid_bridge <callUuid> $${origination_uuid}'}` 中单引号在 FreeSWITCH dialstring 里
+不是引号语义，应用名会带上引号导致执行失败；`$${origination_uuid}` 在部分版本也不展开。
+
+新增 `onAgentAnswer`：收到坐席腿 `CHANNEL_ANSWER`（带 `pbx_call_uuid`）时显式下发
+`uuid_bridge <callUuid> <agentLeg>`，成功后由既有 `CHANNEL_BRIDGE → onBridge` 标记桥接并关闭追踪。
+
+### 新增单元测试（4 个）
+| 用例 | 覆盖点 |
+|---|---|
+| `TestBackgroundJobUsageIsFailure` | body 为 `-USAGE ...` 时立即回滚（坐席 idle、呼叫释放） |
+| `TestAgentAnswerBridges` | 坐席腿 `CHANNEL_ANSWER` → 下发 `uuid_bridge <call> <agentLeg>` |
+| `TestAgentAnswerIgnoresOtherLegs` | 无 `pbx_call_uuid` 的通道应答不触发桥接 |
+| `fakeESL.apiCmds` | 记录 api 命令，便于断言实际下发内容 |
+
+### 真机验证结果
+```
+04:39:41  originate queued ... bgapi=+OK Job-UUID: f641...
+          BACKGROUND_JOB body=-USAGE: ...              ← 缺陷 4/5 现场（此前被当成成功）
+04:46:57  match success → originate → 坐席腿 CS_CONSUME_MEDIA（通道真实建立）
+04:47:25  bgapi FAILED -ERR NO_USER_RESPONSE → ROLLBACK → 主叫重新入队 → 再次撮合
+04:47:57  agent released status=空闲，caller requeued position=1   ← 失败识别+回滚链路生效
+```
+**结论**：补 `&park()` 后 originate 能真实建立到 5001 的通道，失败识别与回滚重试完全生效。
+人工接听环节仍受阻：该 5001 端点在收到 INVITE 后不回 180/200，约 30s 后 FS 报 `NO_USER_RESPONSE`，
+同时 FS 侧会多出一条 `public` 上下文、`deflect 5001` 的二次通道（疑似终端侧呼叫前转/重定向），
+因此 `CHANNEL_ANSWER → 桥接 → 挂断释放` 仍需一台能正常摘机的分机复验。
+
+`go build` / `go vet` / `go test ./internal/acdbridge/... ./internal/acd/...` 全绿（8 个 originate 相关用例）。
 
 ---
 

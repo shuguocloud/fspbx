@@ -436,11 +436,13 @@ func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, exte
 	if d.esl == nil {
 		return "skipped", ""
 	}
-	// execute_on_answer 用单引号或转义：FreeSWITCH ESL 里 {xxx,yyy} 大括号语法
-	// pbx_call_uuid：把主叫通道 UUID 写到坐席腿，坐席腿挂断事件靠它回溯到原始呼叫（P4-4c）
+	// pbx_call_uuid：把主叫通道 UUID 写到坐席腿，坐席腿应答/挂断事件靠它回溯到原始呼叫（P4-4c）。
+	// &park()：originate 必须带应用，否则 FreeSWITCH 直接返回 -USAGE，不会发起任何呼叫。
+	// 桥接不放 execute_on_answer：FreeSWITCH dialstring 里的单引号不是引号语义（应用名会带上引号
+	// 导致执行失败），改为监听 CHANNEL_ANSWER 后由 onAgentAnswer 显式下发 uuid_bridge。
 	cmd := fmt.Sprintf(
-		"originate {execute_on_answer='uuid_bridge %s $${origination_uuid}',pbx_agent_no=%s,pbx_call_uuid=%s,origination_caller_id_number=%s}sofia/internal/%s",
-		callUuid, agentNo, callUuid, callUuid, extension,
+		"originate {pbx_agent_no=%s,pbx_call_uuid=%s,origination_caller_id_number=%s}sofia/internal/%s &park()",
+		agentNo, callUuid, callUuid, extension,
 	)
 	ctx2, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -498,8 +500,12 @@ func (d *Dispatcher) onBackgroundJob(ctx context.Context, ev esl.Event) {
 	d.origMu.Unlock()
 
 	// 判断成功/失败：FreeSWITCH originate 的 BACKGROUND_JOB body 是最后一条日志输出，
-	// 通常成功时是 "+OK" 或成功消息，失败时以 "-ERR" 开头
-	isFail := strings.HasPrefix(body, "-ERR") || strings.Contains(strings.ToLower(body), "error") || strings.Contains(strings.ToLower(body), "invalid")
+	// 成功时是 "+OK <uuid>"；失败时以 "-" 开头（-ERR xxx、-USAGE ... 等）。
+	// 注意 -USAGE 不含 "err"/"error"/"invalid" 字样，必须按 "-" 前缀判定（否则参数不全的
+	// originate 会被误认为已接受，坐席一直 busy 到超时才回滚）。
+	isFail := strings.HasPrefix(body, "-") ||
+		strings.Contains(strings.ToLower(body), "error") ||
+		strings.Contains(strings.ToLower(body), "invalid")
 
 	if !isFail {
 		// bgapi 返回成功只表示命令被 FreeSWITCH 接受，不代表坐席已接听。
@@ -783,6 +789,8 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev esl.Event) {
 		d.onHangup(ctx, ev)
 	case "CHANNEL_BRIDGE":
 		d.onBridge(ctx, ev)
+	case "CHANNEL_ANSWER":
+		d.onAgentAnswer(ctx, ev)
 	case "CHANNEL_PARK":
 		// 约定：dialplan 先 set pbx_queue_no=600，再 playback + park
 		if queueNo := headerVar(ev, "pbx_queue_no"); queueNo != "" {
@@ -998,6 +1006,35 @@ func (d *Dispatcher) takeBridged(callUuid string) bool {
 	_, ok := d.bridgedCalls[callUuid]
 	delete(d.bridgedCalls, callUuid)
 	return ok
+}
+
+// onAgentAnswer 坐席腿应答（坐席摘机）：显式下发 uuid_bridge，把坐席腿与 parked 主叫桥接。
+//
+// 早期实现依赖 originate 的 execute_on_answer 自动桥接，但 FreeSWITCH dialstring 中的
+// 单引号不是引号语义，应用名会带上引号导致执行失败；$${origination_uuid} 在部分版本也不展开。
+// 改为监听 CHANNEL_ANSWER 主动桥接：只有带 pbx_call_uuid 的坐席腿会被处理，行为可控可观测。
+func (d *Dispatcher) onAgentAnswer(ctx context.Context, ev esl.Event) {
+	if d.esl == nil {
+		return
+	}
+	callUuid := headerVar(ev, "pbx_call_uuid")
+	agentLeg := uniqueID(ev)
+	if callUuid == "" || agentLeg == "" || callUuid == agentLeg {
+		return
+	}
+
+	ctx2, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := d.esl.Api(ctx2, "uuid_bridge "+callUuid+" "+agentLeg)
+	switch {
+	case err != nil:
+		logx.Errorf("acd bridge on answer call=%s agentLeg=%s err=%v", callUuid, agentLeg, err)
+	case strings.HasPrefix(out, "-ERR"):
+		// 主叫已挂断（坐席应答瞬间主叫放弃）属正常
+		logx.Infof("acd bridge on answer skipped call=%s agentLeg=%s out=%s", callUuid, agentLeg, out)
+	default:
+		logx.Infof("acd bridge on answer ok call=%s agentLeg=%s out=%s", callUuid, agentLeg, out)
+	}
 }
 
 // onBridge 坐席接听并桥接成功：标记已桥接、结束对应 originate 追踪并广播。
