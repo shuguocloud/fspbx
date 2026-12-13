@@ -19,6 +19,8 @@ import (
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
 	provision "fspbx/api/v1/fspbx/internal/handler/provision"
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
+	queueoverflow "fspbx/api/v1/fspbx/internal/handler/queueoverflow"
+	queuestatus "fspbx/api/v1/fspbx/internal/handler/queuestatus"
 	recording "fspbx/api/v1/fspbx/internal/handler/recording"
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
@@ -435,6 +437,23 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/queues/:queueNo/agents", Handler: queue.BindQueueAgentHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/queues/:queueNo/agents/:agentNo", Handler: queue.UpdateQueueAgentHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/queues/:queueNo/agents/:agentNo", Handler: queue.UnbindQueueAgentHandler(serverCtx)},
+		},
+	)
+
+	// P3-3：队列溢出规则（pbx_queue_overflow_rule，4 条路由）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/queue-overflows", Handler: queueoverflow.ListQueueOverflowRulesHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/queue-overflows", Handler: queueoverflow.CreateQueueOverflowRuleHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/queue-overflows/:id", Handler: queueoverflow.UpdateQueueOverflowRuleHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/queue-overflows/:id", Handler: queueoverflow.DeleteQueueOverflowRuleHandler(serverCtx)},
+		},
+	)
+
+	// P3-3：队列实时详情（ACD 运行态 + 等待列表 + 溢出规则 + 预计等待时长）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo/status", Handler: queuestatus.GetQueueStatusHandler(serverCtx)},
 		},
 	)
 

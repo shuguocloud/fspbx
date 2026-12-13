@@ -9,6 +9,7 @@ package acd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -726,7 +727,7 @@ func (e *Engine) RegisterQueue(ctx context.Context, queueNo string) error {
 	return err
 }
 
-// UnregisterQueue 从运行态移除队列，并清理等待、坐席、技能与配置键。
+// UnregisterQueue 从运行态移除队列，并清理等待、坐席、技能、路由、配置与溢出规则键。
 func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
 	if err := e.available(); err != nil {
 		return err
@@ -742,6 +743,7 @@ func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
 		e.queueRoutesKey(queueNo),
 		e.queueConfigKey(queueNo),
 		e.queueRRKey(queueNo),
+		e.queueOverflowsKey(queueNo),
 	); err != nil {
 		return err
 	}
@@ -1775,4 +1777,127 @@ func asString(v interface{}) string {
 	default:
 		return fmt.Sprint(val)
 	}
+}
+
+// EstimateWait 返回队列预计等待秒数（EWT，Erlang-C 近似模型）。
+//
+// 公式：ceil(waiting / max(readyAgents, 1) × avgHandleSec)
+//  - avgHandleSec 取 AvgWaitMs（接通呼叫的平均等待时间）做 proxy，至少 1 秒
+//  - 无就绪坐席时返回队列 max_wait_sec（有配置）或 3600（兜底上限）
+//  - 无等待时返回 0
+func (e *Engine) EstimateWait(ctx context.Context, queueNo string) (int64, error) {
+	if err := e.available(); err != nil {
+		return 0, err
+	}
+
+	stat, err := e.QueueStat(ctx, queueNo)
+	if err != nil {
+		return 0, err
+	}
+
+	// 没在等待 → 预计 0
+	if stat.Waiting == 0 {
+		return 0, nil
+	}
+	// 无就绪坐席 → 返回配置的 max_wait_sec 或兜底 3600
+	if stat.ReadyAgents == 0 {
+		maxWait := int64(3600)
+		if conf, err := e.GetQueueConfig(ctx, queueNo); err == nil && conf != nil && conf.MaxWaitSec > 0 {
+			maxWait = conf.MaxWaitSec
+		}
+		return maxWait, nil
+	}
+
+	// 平均处理时长 proxy：接通呼叫的平均等待秒数，至少 1 秒
+	avgHandleSec := stat.AvgWaitMs / 1000
+	if avgHandleSec < 1 {
+		avgHandleSec = 1
+	}
+
+	// 预计等待 = ceil( waiting / readyAgents × avgHandleSec )
+	// 用整数运算避免浮点：(waiting × avgHandleSec + readyAgents - 1) / readyAgents
+	ewt := (int64(stat.Waiting)*avgHandleSec + int64(stat.ReadyAgents) - 1) / int64(stat.ReadyAgents)
+
+	// 上限保护，不超过队列 max_wait_sec
+	if conf, err := e.GetQueueConfig(ctx, queueNo); err == nil && conf != nil && conf.MaxWaitSec > 0 {
+		if ewt > conf.MaxWaitSec {
+			ewt = conf.MaxWaitSec
+		}
+	}
+
+	return ewt, nil
+}
+
+// ---------- 队列溢出规则（运行态副本） ----------
+
+// QueueOverflow 溢出规则运行态结构（精简版，供 ExpireWaiting / 前端实时查询用）。
+type QueueOverflow struct {
+	Id           uint64 `json:"id"`
+	OverflowType string `json:"overflowType"`
+	ThresholdSec int64  `json:"thresholdSec"`
+	TargetType   string `json:"targetType"`
+	TargetNo     string `json:"targetNo"`
+	Action       string `json:"action"`
+	Priority     int64  `json:"priority"`
+}
+
+// queueOverflowsKey 队列溢出规则运行态 HASH（field=id, value=JSON）。
+func (e *Engine) queueOverflowsKey(queueNo string) string {
+	return e.cfg.Prefix + ":queue:" + queueNo + ":overflows"
+}
+
+// SetQueueOverflows 把队列的启用中溢出规则写入运行态 HASH（覆盖式）。
+func (e *Engine) SetQueueOverflows(ctx context.Context, queueNo string, rules []QueueOverflow) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+
+	key := e.queueOverflowsKey(queueNo)
+	if _, err := e.rds.DelCtx(ctx, key); err != nil {
+		return err
+	}
+
+	for _, r := range rules {
+		data, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if err := e.rds.HsetCtx(ctx, key, strconv.FormatUint(r.Id, 10), string(data)); err != nil {
+			return err
+		}
+	}
+
+	return e.rds.ExpireCtx(ctx, key, int(e.cfg.StatsTTLSeconds))
+}
+
+// GetQueueOverflows 读取队列的运行态溢出规则（按 priority 升序）。
+func (e *Engine) GetQueueOverflows(ctx context.Context, queueNo string) ([]QueueOverflow, error) {
+	if err := e.available(); err != nil {
+		return nil, err
+	}
+
+	m, err := e.rds.HgetallCtx(ctx, e.queueOverflowsKey(queueNo))
+	if err != nil {
+		return nil, err
+	}
+	if len(m) == 0 {
+		return nil, nil
+	}
+
+	out := make([]QueueOverflow, 0, len(m))
+	for _, value := range m {
+		var r QueueOverflow
+		if err := json.Unmarshal([]byte(value), &r); err != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority == out[j].Priority {
+			return out[i].Id < out[j].Id
+		}
+		return out[i].Priority < out[j].Priority
+	})
+
+	return out, nil
 }

@@ -47,6 +47,8 @@ type ServiceContext struct {
 	DeviceTemplateRepo *repo.DeviceTemplateRepo
 	AgentRepo          *repo.AgentRepo
 	QueueRepo          *repo.QueueRepo
+	// P3-3：队列溢出规则
+	QueueOverflowRepo  *repo.QueueOverflowRepo
 	SkillRepo          *repo.SkillRepo
 	// P2-3：IVR 语音菜单
 	IvrRepo *repo.IvrRepo
@@ -77,6 +79,8 @@ type ServiceContext struct {
 	TrafficService   *service.TrafficService
 	AgentService     *service.AgentService
 	QueueService     *service.QueueService
+	// P3-3：队列溢出规则
+	QueueOverflowService *service.QueueOverflowService
 	SkillService     *service.SkillService
 	DirectoryService *xmlcurl.DirectoryService
 
@@ -101,6 +105,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	deviceTemplateRepo := repo.NewDeviceTemplateRepo(store)
 	agentRepo := repo.NewAgentRepo(store)
 	queueRepo := repo.NewQueueRepo(store)
+	queueOverflowRepo := repo.NewQueueOverflowRepo(store)
 	skillRepo := repo.NewSkillRepo(store)
 	ivrRepo := repo.NewIvrRepo(store)
 	trafficRepo := repo.NewTrafficRepo(store)
@@ -190,6 +195,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		DeviceTemplateRepo: deviceTemplateRepo,
 		AgentRepo:          agentRepo,
 		QueueRepo:          queueRepo,
+		QueueOverflowRepo:  queueOverflowRepo,
 		SkillRepo:          skillRepo,
 		IvrRepo:            ivrRepo,
 		TrafficRepo:        trafficRepo,
@@ -216,6 +222,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			}),
 		AgentService: agentService,
 		QueueService: service.NewQueueService(queueRepo, agentRepo, eslClient),
+		// P3-3：队列溢出规则
+		QueueOverflowService: service.NewQueueOverflowService(queueOverflowRepo, queueRepo, extensionRepo, ivrRepo, eslClient),
 		SkillService: skillService,
 		RecordingService: service.NewRecordingService(service.RecordingConfig{
 			Enabled: c.Recording.Enabled,

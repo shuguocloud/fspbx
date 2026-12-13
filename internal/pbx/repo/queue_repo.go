@@ -118,7 +118,7 @@ func (r *QueueRepo) Update(ctx context.Context, q *model.PbxQueue) (int64, error
 	return res.RowsAffected()
 }
 
-// Delete 按队列号删除，并在同一事务内清理绑定、技能要求与技能路由，
+// Delete 按队列号删除，并在同一事务内清理绑定、技能要求、技能路由与溢出规则，
 // 避免中途失败留下「队列已删、关联行还在」的半清理状态（审计 018）。
 func (r *QueueRepo) Delete(ctx context.Context, queueNo string) (int64, error) {
 	var affected int64
@@ -127,6 +127,7 @@ func (r *QueueRepo) Delete(ctx context.Context, queueNo string) (int64, error) {
 			"DELETE FROM pbx_queue_agent WHERE queue_no = ?",
 			"DELETE FROM pbx_queue_skill WHERE queue_no = ?",
 			"DELETE FROM pbx_queue_skill_route WHERE queue_no = ?",
+			"DELETE FROM pbx_queue_overflow_rule WHERE queue_no = ?",
 		} {
 			if _, err := session.ExecCtx(ctx, sql, queueNo); err != nil {
 				return err

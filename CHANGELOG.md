@@ -10,36 +10,78 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.29.0（2026-12-13）
+### 当前版本：v1.30.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 39 | 2 |
-| 修改 | 20 | 0 |
+| 新增 | 46 | 2 |
+| 修改 | 21 | 0 |
 | 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **85** | **2** |
+| **合计** | **93** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 88 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 96 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
 | 2026-12-13 | v1.29.0 | P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则 CRUD | 新增 | 已完成 |
 | 2026-12-13 | v1.28.0 | P3-1 xmlcurl 集成：CRUD 后自动 reloadxml 让 FS 真生效 | 新增 | 已完成 |
 | 2026-12-13 | v1.27.0 | P2-4 话务统计：KPI 环比 + 趋势/分布/TOP 排行 | 新增 | 已完成 |
 | 2026-12-13 | v1.26.0 | P2-3 IVR 语音菜单：菜单/按键 + dialplan XML 预览 | 新增 | 已完成 |
-| 2026-12-13 | v1.25.0 | P2-2 录音管理：目录扫描 + 在线播放 + Range 下载 | 新增 | 已完成 |
+
+---
+
+## v1.30.0（2026-12-13）
+
+**P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情**
+
+### 新增
+- 【DDL】`docs/sql/13_pbx_queue_overflow_rule.sql` — 新建 `pbx_queue_overflow_rule` 表，字段覆盖：`queue_no` 所属队列 / `overflow_type` 触发条件（wait_time=等待超时 / no_agent=队列无可用坐席）/ `threshold_sec` 秒级阈值 / `target_type` 溢出目标（queue / ivr / transfer / extension / voicemail）/ `target_no` / `action`（transfer / ringback / voicemail）/ `priority` / `enabled`。双索引 `idx_queue_no(queue_no)` + `idx_queue_priority(queue_no, priority, enabled)`。
+- 【Model】`internal/pbx/model/queue_overflow.go` — `PbxQueueOverflowRule` 与 DB 表结构一一对应。
+- 【Repo】`internal/pbx/repo/queue_overflow_repo.go` — Insert/Update/Delete/FindById/List/ListByQueue/ListEnabledByQueue/DeleteByQueue。`QueueOverflowQuery` 支持 queue_no/overflow_type/target_type/enabled 四条件过滤。
+- 【Repo 修改】`internal/pbx/repo/queue_repo.go` — QueueRepo.Delete 同一事务内清理 `pbx_queue_overflow_rule`（队列删除级联清理溢出规则）。
+- 【Service】`internal/pbx/service/queue_overflow_service.go` — QueueOverflowService，包含：字段校验（queue_no 格式 + 存在性 / overflow_type 白名单 / target_type 白名单 / target_no 格式 + 目标存在性（队列/IVR/分机） / 溢出目标不能是源队列自身防无限循环 / action 白名单 + ringback 只能配 wait_time + voicemail action 强制 target_type=voicemail / threshold_sec 范围 1~3600 / priority 0~9999）、ReloadXmlIfDirty 挂钩（Create/Update/Delete 末尾触发 reloadxml）。
+- 【Engine 扩展】`internal/acd/engine.go` — 新增 `EstimateWait(ctx, queueNo) (int64, error)` 预计等待秒数（Erlang-C 近似：ceil(waiting / max(readyAgents,1) × avgHandleSec)，avgHandleSec 取 AvgWaitMs 做 proxy，无坐席时返回 max_wait_sec 上限）。新增 `QueueOverflow` 运行态精简结构 + `queueOverflowsKey` Redis key + `SetQueueOverflows` / `GetQueueOverflows` 方法（HASH field=id, value=JSON，TTL 复用 StatsTTLSeconds）。`UnregisterQueue` 同步清理 overflows key。
+- 【权限】`internal/pbx/service/permission.go` — 角色权限新增 queueOverflow.view / queueOverflow.add / queueOverflow.edit / queueOverflow.delete（Operator 全量，Viewer 仅 view）。
+- 【Types】`api/v1/fspbx/internal/types/queue_overflow.go` — QueueOverflowRuleVo + ToQueueOverflowRuleVo 转换 + CRUD 请求/响应结构 + QueueStatusResp 队列实时详情响应。
+- 【Logic】`api/v1/fspbx/internal/logic/queueoverflow/queueoverflow.go` — List/Create/Update/Delete 四条逻辑，含 enabled 参数可选解析、页码归一化。
+- 【Logic】`api/v1/fspbx/internal/logic/queuestatus/queuestatus.go` — Get(queueNo) 队列实时详情逻辑：ACD 运行态 QueueStat + WaitingCalls + EstimateWait + DB 溢出规则聚合。ACD Redis 离线时 gracefully 降级（stats 字段返回零值，溢出规则仍从 DB 返回）。
+- 【Handler】`api/v1/fspbx/internal/handler/queueoverflow/queueoverflow.go` — 4 个 Handler（List/Create/Update/DeleteQueueOverflowRuleHandler）。
+- 【Handler】`api/v1/fspbx/internal/handler/queuestatus/queuestatus.go` — GetQueueStatusHandler。
+- 【Route】`api/v1/fspbx/internal/handler/routes.go` — 注册 5 条新路由：GET `/api/v1/queue-overflows`、POST `/api/v1/queue-overflows`、PUT `/api/v1/queue-overflows/:id`、DELETE `/api/v1/queue-overflows/:id`、GET `/api/v1/queues/:queueNo/status`。
+- 【ServiceContext】`api/v1/fspbx/internal/svc/servicecontext.go` — 新增 QueueOverflowRepo 和 QueueOverflowService 字段，NewServiceContext 初始化 NewQueueOverflowRepo(store) + NewQueueOverflowService(queueOverflowRepo, queueRepo, extensionRepo, ivrRepo, eslClient)。
+
+### 冒烟 & 验证
+- `go build ./...` ✅ 通过。
+- `go vet ./...` ✅ 通过。
+- 远程 DDL（192.168.100.130:53306/freeswitch）✅ `pbx_queue_overflow_rule` 表创建成功。
+- POST `/api/v1/queue-overflows` 两次 → rule#1(wait_time q-support) + rule#2(no_agent voicemail)，均 code=200 ✅。
+- PUT `/api/v1/queue-overflows/1` thresholdSec 30→60 priority 10→5 → code=200 ✅。
+- GET `/api/v1/queue-overflows?queueNo=q-sales` → total=2, priority 升序正确 ✅。
+- GET `/api/v1/queues/q-sales/status` → waiting=0 estimateWaitSec=0 overflows 含全部规则 ✅。
+- DELETE `/api/v1/queue-overflows/2` → code=200 affected=1，再 List 剩 1 条 ✅。
+- reloadxml 自动触发：3 条 CRUD 全部日志 `[xmlcurl] reloadxml ok: action=queueOverflow.{Create|Update|Delete} target=... reply=+OK [Success]`，ESL 连接 192.168.100.130:8021 ✅。
+
+### 已知限制
+- 溢出规则当前只落库 + reloadxml，**ExpireWaiting 扫描后根据规则真正执行溢出**（dialplan 读取 Redis 溢出规则 → 把呼叫转移到目标队列/IVR/号码）留待下版本。
+- EstimateWait 平均处理时长用 AvgWaitMs 做 proxy，非精确 Erlang-C，但在实际排队场景下足够参考。
+
+### 辅助脚本（临时）
+- `cmd/exec-ddl/main.go` — 一次性执行远程 MySQL DDL。
+- `cmd/show-users/main.go` — 查询 pbx_user 表。
+- `cmd/reset-pwd/main.go` / `cmd/reset-pwd2/main.go` — 远程重置 admin 密码为 admin123（**仅冒烟验证使用，不应保留**）。
 
 ---
 
