@@ -10,12 +10,12 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.42.0（2026-12-14）
+### 当前版本：v1.43.0（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 63 | 2 |
+| 新增 | 64 | 2 |
 | 修改 | 27 | 0 |
 | 修复 | 25 | 0 |
 | 重构 | 0 | 0 |
@@ -23,7 +23,7 @@
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **123** | **2** |
+| **合计** | **124** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
@@ -32,6 +32,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.43.0 | P4-8 运维监控配置：Grafana dashboard + Prometheus 告警规则 | 新增 | 已完成 |
 | 2026-12-14 | v1.42.0 | P4-7 leader 激活时自动重建 Engine 运行态（消除重启需人工 resync） | 新增 | 已完成 |
 | 2026-12-14 | v1.41.2 | 修复空闲队列 Gauge 指标不刷新 + 真机端到端验证 7 组指标 | 修复 | 已完成 |
 | 2026-12-14 | v1.41.0 | P4-6 ACD 指标埋点 Prometheus（撮合/等待/溢出/放弃/坐席状态） | 新增 | 已完成 |
@@ -46,6 +47,42 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.43.0（2026-12-14）
+
+**P4-8 运维监控配置：Grafana dashboard + Prometheus 告警规则**
+
+### 背景
+v1.41.0 已埋点 7 组 `fspbx_acd_*` 指标，但缺现成的可视化面板与告警规则，运维需要从零手搓。
+
+### 新增
+- `docs/monitoring/grafana-acd-dashboard.json`（10 个 panel）
+  - **KPI**：撮合成功率（5m）、当前排队总数、就绪坐席总数、Originate 回滚数（1h）
+  - **趋势**：各队列等待数、坐席状态分布（按队列堆叠）、撮合结果速率、撮合成交等待时长 p50/p90/p99、呼叫坐席结果速率、溢出与放弃速率
+- `docs/monitoring/prometheus-acd-alerts.yml`（10 条规则）
+
+| 告警 | 条件 | 级别 |
+|---|---|---|
+| `AcdQueueBacklog` | `queue_waiting > 10` 持续 5m | warning |
+| `AcdQueueBacklogCritical` | `queue_waiting > 50` 持续 2m | critical |
+| `AcdNoReadyAgentsWithWaiting` | 有排队且 `ready == 0` 持续 3m | critical |
+| `AcdOriginateRollbackRate` | 回滚占比 > 20% 持续 5m | warning |
+| `AcdOriginateNoExtension` | 10m 内出现 `no_extension` | warning |
+| `AcdHighMatchWaitP90` | 等待 P90 > 120s 持续 5m | warning |
+| `AcdOverflowSpike` | 溢出速率 > 0.1/s 持续 5m | warning |
+| `AcdAbandonRateHigh` | 放弃速率 > 0.05/s 持续 10m | warning |
+| `AcdMatchLoopStalled` | 5m 内无撮合轮次持续 10m | warning |
+| `AcdMatchMetricsAbsent` | `absent(fspbx_acd_match_total)` 持续 15m | critical |
+
+### 使用方式
+1. Prometheus 抓取 `http://<host>:9101/metrics`，并在 `rule_files` 中引入 `prometheus-acd-alerts.yml`。
+2. Grafana → Dashboards → Import → 上传 JSON，选择 Prometheus 数据源（`DS_PROMETHEUS` 变量）。
+
+### 验证
+- dashboard JSON 解析通过：`panels=10`，`uid=fspbx-acd-overview` ✅
+- alerts YAML 解析通过：`rules=10`，所有 `alert`/`expr` 字段非空 ✅
 
 ---
 
