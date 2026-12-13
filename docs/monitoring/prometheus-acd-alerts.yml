@@ -1,0 +1,111 @@
+groups:
+  - name: fspbx-acd
+    interval: 30s
+    rules:
+      # ── 队列积压 ────────────────────────────────────────────────
+      - alert: AcdQueueBacklog
+        expr: fspbx_acd_queue_waiting > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "队列 {{ $labels.queue }} 积压 {{ $value }} 个呼叫"
+          description: "持续 5 分钟等待数超过 10，请检查坐席在线情况与技能匹配度。"
+
+      - alert: AcdQueueBacklogCritical
+        expr: fspbx_acd_queue_waiting > 50
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "队列 {{ $labels.queue }} 严重积压 {{ $value }} 个呼叫"
+          description: "等待数超过 50，可能已无可用坐席，建议立即介入。"
+
+      # ── 无就绪坐席（有排队但无人接）────────────────────────────
+      - alert: AcdNoReadyAgentsWithWaiting
+        expr: |
+          (fspbx_acd_queue_waiting > 0)
+          and on(queue)
+          (fspbx_acd_agents{status="ready"} == 0)
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "队列 {{ $labels.queue }} 有呼叫排队但无就绪坐席"
+          description: "等待数 > 0 且 ready 坐席为 0 已持续 3 分钟，呼叫最终会溢出或被放弃。"
+
+      # ── 撮合失败（originate 回滚）──────────────────────────────
+      - alert: AcdOriginateRollbackRate
+        expr: |
+          (
+            sum(rate(fspbx_acd_originate_total{result="rollback"}[5m]))
+            /
+            clamp_min(sum(rate(fspbx_acd_originate_total[5m])), 0.001)
+          ) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Originate 回滚率 {{ $value | humanizePercentage }}"
+          description: "近 5 分钟超过 20% 的呼叫坐席动作被回滚，常见原因为分机未注册或振铃超时。"
+
+      - alert: AcdOriginateNoExtension
+        expr: increase(fspbx_acd_originate_total{result="no_extension"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "存在坐席无分机号导致无法呼叫"
+          description: "撮合成功但坐席未配置 extension，该坐席永远无法接起呼叫，请补全分机号。"
+
+      # ── 等待时长 ───────────────────────────────────────────────
+      - alert: AcdHighMatchWaitP90
+        expr: |
+          histogram_quantile(
+            0.9,
+            sum by (queue, le) (rate(fspbx_acd_match_wait_seconds_bucket[5m]))
+          ) > 120
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "队列 {{ $labels.queue }} 撮合等待 P90 达 {{ $value }}s"
+          description: "P90 等待超过 120 秒，客户体验已明显受损。"
+
+      # ── 溢出与放弃 ─────────────────────────────────────────────
+      - alert: AcdOverflowSpike
+        expr: sum by (queue) (rate(fspbx_acd_overflow_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "队列 {{ $labels.queue }} 溢出触发频繁（{{ $value | humanize }}/s）"
+          description: "溢出规则持续被触发，说明容量或技能配置与话务量不匹配。"
+
+      - alert: AcdAbandonRateHigh
+        expr: sum by (queue) (rate(fspbx_acd_abandon_total[10m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "队列 {{ $labels.queue }} 放弃率偏高（{{ $value | humanize }}/s）"
+          description: "排队超时或主叫挂断频繁，需评估 maxWaitSec 与坐席排班。"
+
+      # ── 撮合停滞（守卫）────────────────────────────────────────
+      - alert: AcdMatchLoopStalled
+        expr: sum by (queue) (increase(fspbx_acd_match_total[5m])) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "队列 {{ $labels.queue }} 撮合循环停滞"
+          description: "该队列 5 分钟内没有任何撮合轮次。dispatcher 可能未成为 leader 或异常退出。"
+
+      - alert: AcdMatchMetricsAbsent
+        expr: absent(fspbx_acd_match_total)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ACD 撮合指标完全缺失"
+          description: "启动 15 分钟后仍未产生任何撮合指标，通常意味着 engine 离线（Redis 不可用）或 leader 自动 resync 未成功。"
