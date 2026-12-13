@@ -10,32 +10,34 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.1（2026-12-14）
+### 当前版本：v1.45.2（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 70 | 3 |
 | 修改 | 28 | 0 |
-| 修复 | 29 | 0 |
+| 修复 | 30 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **135** | **3** |
+| **合计** | **136** | **3** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL **已连接真实 FreeSWITCH**（192.168.100.130:8021），
   `originate`（含 `&park()`、job UUID 解析、超时/失败回滚）、`uuid_answer`、`uuid_bridge`、`uuid_kill`
   已于 2026-12-14 真机端到端验证通过（见 v1.45.1）；
-  仍待现场验证：`uuid_hold` / `uuid_audio` / `uuid_transfer` 的实际下发与「坐席分机 → 通道」匹配规则。
+  `uuid_hold` / `uuid_audio` / `uuid_transfer` 已于 2026-12-14 真机验证（见 v1.45.2），
+  仅 `uuid_hold off`（取消保持）在 FS 1.10.11 + `uuid_bridge` 拓扑下返回 `-ERR`，需现场按桥接实现复验。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 - v1.41.0 ACD 指标告警阈值：`docs/monitoring/prometheus-acd-alerts.yml` 中 10 条规则阈值为经验值，需按生产话务量（进线量/并发/平均通话时长）校准后再上线。
 
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.45.2 | 真机验证保持/静音/转接：修复 mute 命令被 FS 拒绝、`-USAGE` 误判为成功 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.1 | 真机接通闭环 PASS + 修复已桥接通话被 bgapi 失败回调误回滚 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.0 | 真机拨号验证：修复 originate 缺应用/-USAGE 漏判，桥接改为 CHANNEL_ANSWER 驱动 | 修复 | 已完成 |
 | 2026-12-14 | v1.44.2 | 补充 originate 桥接状态机单元测试（job 解析 / isBridged 保护 / 提前 resolved） | 新增 | 已完成 |
@@ -55,6 +57,43 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.2（2026-12-14）
+
+**真机验证保持/静音/转接：修复 mute 命令被 FS 拒绝、`-USAGE` 误判为成功**
+
+### 背景
+CHANGELOG v1.20.0 遗留项：`uuid_hold` / `uuid_audio` / `uuid_transfer` 只做过单测，未在真实 FreeSWITCH 上下发。
+本轮用 ESL 造两条已应答 loopback 腿并 `uuid_bridge` 成真实桥接通话（与 ACD `dispatcher` 的 park + `uuid_bridge` 拓扑一致），逐个下发 `callctl` 动作，FS 版本 `1.10.11-release`。
+
+### 真机结果
+| 动作 | 命令 | FS 回复 | 结论 |
+|---|---|---|---|
+| 保持 | `uuid_hold <uuid>` | `+OK Success` + `CHANNEL_HOLD`，对端转 `playback`（MOH） | 通过 |
+| 取消保持 | `uuid_hold off <uuid>` | `-ERR Operation failed` | FS 侧失败（见修复 3） |
+| 静音 | `uuid_audio <uuid> start read mute 0` | `+OK` | 通过（修复后） |
+| 取消静音 | `uuid_audio <uuid> stop` | `+OK` | 通过 |
+| 转接 | `uuid_transfer <uuid> 9196` | `+OK`，通道 `dest` 变为 `9196` | 通过 |
+
+原始命令 `uuid_audio <uuid> start read mute`（4 个 token）在该版本直接返回
+`-USAGE: <uuid> [start [read|write] [mute|level <level>]|stop]`，补占位 level 后 `+OK`。
+
+### 修复
+1. **静音命令被 FreeSWITCH 拒绝**：`Mute(on)` 改为 `uuid_audio <uuid> start read mute 0`
+   （FS 1.10.11 仅在 5 个 token 时才进入 mute 分支）。
+2. **`-USAGE` 被误判为成功**：`api()` 原来只拦 `-ERR` 前缀，`-USAGE` 会当成功返回给前端
+   （实测静音失败但接口报成功）。改为任何 `-` 前缀回复都转成 `FreeSWITCH 拒绝执行：<原因>`。
+3. **取消保持透传错误**：`uuid_hold off` 在 `uuid_bridge` 拓扑下 FS 返回 `-ERR`，现在会作为错误
+   返回前端，不再静默；现场如需可用，桥接应由 dialplan 的 `bridge` 应用完成（见文档 §5 注 6）。
+
+### 新增单元测试
+- `TestControlCommands` 断言 `mute` 下发 `uuid_audio <uuid> start read mute 0`；
+- `TestFSUsagePropagated` 覆盖 `-USAGE` 回复必须转错误。
+
+### 验证
+`go build ./...`、`go vet ./internal/callctl/`、`go test ./internal/callctl/ ./internal/ws/ -count=1` 全绿。
 
 ---
 

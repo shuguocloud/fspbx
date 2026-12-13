@@ -104,7 +104,7 @@ func TestControlCommands(t *testing.T) {
 		}, "uuid_hold off uuid-agent-1001"},
 		{"mute", func(c *Controller) (string, error) {
 			return c.Mute(ctx, "1001", "1001", "uuid-agent-1001", true)
-		}, "uuid_audio uuid-agent-1001 start read mute"},
+		}, "uuid_audio uuid-agent-1001 start read mute 0"},
 		{"unmute", func(c *Controller) (string, error) {
 			return c.Mute(ctx, "1001", "1001", "uuid-agent-1001", false)
 		}, "uuid_audio uuid-agent-1001 stop"},
@@ -202,6 +202,22 @@ func TestFSErrorPropagated(t *testing.T) {
 	_, err := c.Hold(context.Background(), "1001", "1001", "uuid-agent-1001", true)
 	if err == nil || !strings.Contains(err.Error(), "FreeSWITCH 拒绝执行") {
 		t.Fatalf("expect freeswitch error, got %v", err)
+	}
+}
+
+// TestFSUsagePropagated FreeSWITCH 返回 -USAGE 同样代表命令未生效（如老版本 uuid_audio
+// 不接受 mute），必须转成错误，否则前端会显示静音成功但实际没静音。
+func TestFSUsagePropagated(t *testing.T) {
+	f := &fakeESL{
+		channels: channelsJSON,
+		apiFail: map[string]string{
+			"uuid_audio uuid-agent-1001 start read mute 0": "-USAGE: <uuid> [start [read|write] [mute|level <level>]|stop]",
+		},
+	}
+
+	_, err := New(f).Mute(context.Background(), "1001", "1001", "uuid-agent-1001", true)
+	if err == nil || !strings.Contains(err.Error(), "FreeSWITCH 拒绝执行") {
+		t.Fatalf("expect freeswitch error for -USAGE, got %v", err)
 	}
 }
 

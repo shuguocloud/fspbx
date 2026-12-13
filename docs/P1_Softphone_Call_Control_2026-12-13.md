@@ -37,7 +37,7 @@
 | `hangup` | `callUuid`、`cause?` | `uuid_kill <uuid> <cause>` | `cause` 缺省 `NORMAL_CLEARING` |
 | `hold` | `callUuid` | `uuid_hold <uuid>` | 保持 |
 | `unhold` | `callUuid` | `uuid_hold off <uuid>` | 取消保持 |
-| `mute` | `callUuid` | `uuid_audio <uuid> start read mute` | 静音坐席上行（read 方向固定） |
+| `mute` | `callUuid` | `uuid_audio <uuid> start read mute 0` | 静音坐席上行（read 方向固定；末尾 `0` 为兼容 FS 1.10.11 解析的占位 level） |
 | `unmute` | `callUuid` | `uuid_audio <uuid> stop` | 取消静音 |
 | `transfer` | `callUuid`、`dest` | `uuid_transfer <uuid> <dest>` | 盲转，沿用通道当前 dialplan/context |
 | `makecall` | `dest`、`callerId?` | `bgapi originate {pbx_agent_no,...}user/<分机> &bridge(user/<dest>)` | 先振铃坐席分机，接通后桥接被叫 |
@@ -116,10 +116,24 @@
 |---|---|
 | `go build ./...` | 通过 |
 | `go vet ./internal/callctl/ ./internal/ws/` | 通过 |
-| `go test ./internal/callctl/ -count=1` | 8 组用例通过（命令拼接、越权拒绝、注入拒绝、无通话、外呼格式、`-ERR` 透传、未注入 ESL） |
+| `go test ./internal/callctl/ -count=1` | 9 组用例通过（命令拼接、越权拒绝、注入拒绝、无通话、外呼格式、`-ERR`/`-USAGE` 透传、未注入 ESL） |
 | `go test ./internal/ws/ -count=1` | 通过（新增 7 组：动作注册、未登录、未启用、分机透传、失败提示、外呼免 uuid） |
 | 本机 WS 冒烟 | `status` 返回 21 个动作（含 9 个软电话动作）；`callinfo` / `hangup` / `makecall` 均返回 `通话控制未启用：ESL 未连接 FreeSWITCH：esl disabled` |
-| 真实 FreeSWITCH 下发 | **未验证**（本机 `ESL.Enabled=false`，无 FS 实例） |
+| 真机 FreeSWITCH（1.10.11） | 见下表 2026-12-14 小节 |
+
+### 4.1 真机下发结果（FreeSWITCH 1.10.11）
+
+验证方式：ESL 造两条 loopback 已应答腿并 `uuid_bridge` 成真实桥接通话（与 ACD `dispatcher` 的 park + `uuid_bridge` 拓扑一致），再走 `callctl` 下发。
+
+| 动作 | 下发命令 | FS 回复 | 结论 |
+|---|---|---|---|
+| 保持 | `uuid_hold <uuid>` | `+OK Success`，CHANNEL_HOLD，对端转 `playback`（MOH） | 通过 |
+| 取消保持 | `uuid_hold off <uuid>` | `-ERR Operation failed` | **FS 侧失败**，见 §5 注 6 |
+| 静音 | `uuid_audio <uuid> start read mute 0` | `+OK` | 通过 |
+| 取消静音 | `uuid_audio <uuid> stop` | `+OK` | 通过 |
+| 转接 | `uuid_transfer <uuid> 9196` | `+OK`，通道 dest 变为 9196 | 通过 |
+
+`uuid_audio <uuid> start read mute`（无第 5 个 token）在该版本直接返回 `-USAGE`，因此统一补占位 level `0`。
 
 冒烟脚本要点（PowerShell + `ClientWebSocket`）：登录取 token → 连 `ws://127.0.0.1:48890/api/v1/ws/agent?token=...&agentNo=...` → 依次发 `status` / `login` / `callinfo` / `hangup` / `makecall` / `logout`。
 
@@ -132,6 +146,7 @@
 3. **静音方向**：固定 `read`（坐席麦克风上行）。若现场需要静音「听到的对方」，需新增独立动作并在 callctl 内固定 `write` 方向，不通过前端传参。
 4. **挂断 cause**：默认 `NORMAL_CLEARING`；若需区分坐席主动拒接，前端传 `cause=CALL_REJECTED`。
 5. **不新增配置项**：是否开放软电话由现有 `WS.Actions` 白名单控制（例如只允许状态动作时把 9 个软电话动作排除即可）。
+6. **取消保持依赖桥接实现**：FS 1.10.11 下 `uuid_hold off` 对 `uuid_bridge` 建立的桥接返回 `-ERR Operation failed`（保持本身生效：对端听到 MOH，但无法恢复）。现场若要保证「保持/取消保持」可用，桥接需由 dialplan 的 `bridge` 应用完成（桥接循环负责处理 `unhold::`），而不是仅用 `uuid_bridge`；后端已把该 `-ERR` 透传为错误提示，不会让前端误显示成功。
 
 ---
 

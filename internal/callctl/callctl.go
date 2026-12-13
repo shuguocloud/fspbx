@@ -328,12 +328,15 @@ func (c *Controller) Hold(ctx context.Context, agentNo, extension, uuid string, 
 
 // Mute 静音 / 取消静音（uuid_audio <uuid> start read mute | stop）。
 // 静音方向固定为 read（坐席麦克风上行），不接受前端指定方向。
+//
+// 末尾的 0 是兼容 FreeSWITCH 1.10.11 的占位 level 参数：该版本只有 5 个 token
+// 时才进入 mute/level 分支，`uuid_audio <uuid> start read mute` 会直接返回 -USAGE。
 func (c *Controller) Mute(ctx context.Context, agentNo, extension, uuid string, on bool) (string, error) {
 	if err := c.checkOwned(ctx, agentNo, extension, uuid); err != nil {
 		return "", err
 	}
 	if on {
-		return c.api(ctx, "uuid_audio "+uuid+" start read mute")
+		return c.api(ctx, "uuid_audio "+uuid+" start read mute 0")
 	}
 
 	return c.api(ctx, "uuid_audio "+uuid+" stop")
@@ -417,7 +420,9 @@ func (c *Controller) checkOwned(ctx context.Context, _, extension, uuid string) 
 	return ErrNotOwned
 }
 
-// api 执行只读/控制类 api 命令，并把 FreeSWITCH 的 -ERR 回复转成错误。
+// api 执行只读/控制类 api 命令，并把 FreeSWITCH 的失败回复转成错误。
+// 失败回复有两种：`-ERR <原因>`；以及 `-USAGE: <语法>`（参数不被该版本接受），
+// 后者同样表示命令未生效，不能当成功回给前端。
 func (c *Controller) api(ctx context.Context, command string) (string, error) {
 	if c == nil || c.esl == nil {
 		return "", ErrDisabled
@@ -427,8 +432,9 @@ func (c *Controller) api(ctx context.Context, command string) (string, error) {
 		return "", mapErr(err)
 	}
 	out = strings.TrimSpace(out)
-	if strings.HasPrefix(out, "-ERR") {
-		return out, fmt.Errorf("FreeSWITCH 拒绝执行：%s", strings.TrimSpace(strings.TrimPrefix(out, "-ERR")))
+	if strings.HasPrefix(out, "-") {
+		reason := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(out, "-"), "ERR"))
+		return out, fmt.Errorf("FreeSWITCH 拒绝执行：%s", reason)
 	}
 
 	return out, nil
