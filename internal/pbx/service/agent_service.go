@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"unicode/utf8"
 
+	"fspbx/internal/acd"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 )
@@ -17,10 +18,20 @@ type AgentService struct {
 	agentRepo     *repo.AgentRepo
 	extensionRepo *repo.ExtensionRepo
 	queueRepo     *repo.QueueRepo
+	acd           *acd.Engine
 }
 
-func NewAgentService(agentRepo *repo.AgentRepo, extensionRepo *repo.ExtensionRepo, queueRepo *repo.QueueRepo) *AgentService {
-	return &AgentService{agentRepo: agentRepo, extensionRepo: extensionRepo, queueRepo: queueRepo}
+// NewAgentService 创建 AgentService。acdEngine 可传 nil（离线时静默跳过 Engine 同步）。
+func NewAgentService(agentRepo *repo.AgentRepo, extensionRepo *repo.ExtensionRepo, queueRepo *repo.QueueRepo, acdEngine *acd.Engine) *AgentService {
+	return &AgentService{agentRepo: agentRepo, extensionRepo: extensionRepo, queueRepo: queueRepo, acd: acdEngine}
+}
+
+// RemoveAgentRuntime 从 Engine 运行态移除坐席（删除/停用时调，离线时静默跳过）。
+func (s *AgentService) RemoveAgentRuntime(ctx context.Context, agentNo string) {
+	if s.acd == nil || !s.acd.Enabled() {
+		return
+	}
+	_ = s.acd.RemoveAgentState(ctx, agentNo)
 }
 
 // List 分页查询坐席。
@@ -108,6 +119,7 @@ func (s *AgentService) Delete(ctx context.Context, agentNo string) error {
 		return err
 	}
 
+	s.RemoveAgentRuntime(ctx, agentNo)
 	return nil
 }
 

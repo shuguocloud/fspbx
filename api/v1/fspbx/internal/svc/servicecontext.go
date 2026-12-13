@@ -120,8 +120,6 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	})
 
 	xmlConfigService := service.NewXmlConfigService(xmlConfigRepo)
-	agentService := service.NewAgentService(agentRepo, extensionRepo, queueRepo)
-	skillService := service.NewSkillService(skillRepo, agentRepo, queueRepo)
 
 	// ACD 运行态 Redis：未启用或初始化失败时引擎降级（静态配置维护不受影响）
 	var acdRedis *redis.Redis
@@ -146,6 +144,9 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		HistoryMaxEntries:   c.Acd.HistoryMaxEntries,
 		HistoryTTLSeconds:   c.Acd.HistoryTTLSeconds,
 	})
+	// P3-4：Service 层注入 Engine 用于技能/坐席变更后同步运行态
+	agentService := service.NewAgentService(agentRepo, extensionRepo, queueRepo, acdEngine)
+	skillService := service.NewSkillService(skillRepo, agentRepo, queueRepo, acdEngine)
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
 	agentHub.SetAllowedActions(c.WS.Actions)

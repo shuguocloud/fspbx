@@ -6,6 +6,7 @@ import (
 
 	acd "fspbx/api/v1/fspbx/internal/handler/acd"
 	agent "fspbx/api/v1/fspbx/internal/handler/agent"
+	agentdetail "fspbx/api/v1/fspbx/internal/handler/agentdetail"
 	agentws "fspbx/api/v1/fspbx/internal/handler/agentws"
 	audit "fspbx/api/v1/fspbx/internal/handler/audit"
 	auth "fspbx/api/v1/fspbx/internal/handler/auth"
@@ -422,6 +423,14 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/agents", Handler: agent.CreateAgentHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/agents/:agentNo", Handler: agent.UpdateAgentHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/agents/:agentNo", Handler: agent.DeleteAgentHandler(serverCtx)},
+		},
+	)
+
+	// P3-4：坐席详情聚合视图 + 批量运行态列表
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/agents/:agentNo/detail", Handler: agentdetail.GetAgentDetailHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/agent-runtimes", Handler: agentdetail.ListAgentRuntimeHandler(serverCtx)},
 		},
 	)
 

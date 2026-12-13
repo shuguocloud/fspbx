@@ -10,36 +10,83 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.30.0（2026-12-13）
+### 当前版本：v1.31.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 46 | 2 |
-| 修改 | 21 | 0 |
+| 新增 | 50 | 2 |
+| 修改 | 23 | 0 |
 | 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **93** | **2** |
+| **合计** | **99** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 96 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 99 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
 | 2026-12-13 | v1.29.0 | P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则 CRUD | 新增 | 已完成 |
 | 2026-12-13 | v1.28.0 | P3-1 xmlcurl 集成：CRUD 后自动 reloadxml 让 FS 真生效 | 新增 | 已完成 |
 | 2026-12-13 | v1.27.0 | P2-4 话务统计：KPI 环比 + 趋势/分布/TOP 排行 | 新增 | 已完成 |
-| 2026-12-13 | v1.26.0 | P2-3 IVR 语音菜单：菜单/按键 + dialplan XML 预览 | 新增 | 已完成 |
+
+---
+
+## v1.31.0（2026-12-13）
+
+**P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图**
+
+### 背景
+v1.26 ~ v1.29 已把技能/技能组/坐席的静态配置 CRUD 和 Service 层联动逻辑（applySkillsToAgent / applyGroupSkillsToMembers / revokeSkillFromMembers）全部实现，ACD Engine 的 AgentState 也早已预留 Skills/Groups 字段，但**Service 层落库后从没调 Engine.UpdateAgentSkills / UpdateAgentGroups** — 线上坐席的 Redis 运行态 Skills/Groups 永远是空的！撮合时「技能匹配」用的也是 DB 现读（每次撮合查一次），性能和原子性都差。
+
+v1.31.0 的核心改动：Service 层改技能/改技能组后自动刷 Engine 运行态。
+
+### 修改
+- 【Service】`internal/pbx/service/skill_service.go` — SkillService 新增 `acd *acd.Engine` 字段 + 可选 acdEngine 构造参数。新增私有方法 `syncAgentAll(ctx, agentNo)` 刷单坐席 Skills + Groups，`syncGroupMembers(ctx, groupKey)` 批量刷技能组成员（Engine 离线时静默跳过，不阻塞 CRUD）。6 个坐席技能/技能组变更方法末尾加同步：`BindAgentSkill` / `UpdateAgentSkill` / `UnbindAgentSkill` / `BindGroupItem` / `UpdateGroupItem` / `UnbindGroupItem` / `BindAgentGroup` / `UnbindAgentGroup`。
+- 【Service】`internal/pbx/service/agent_service.go` — AgentService 新增 `acd *acd.Engine` 字段 + 可选 acdEngine 构造参数 + `RemoveAgentRuntime(ctx, agentNo)` 私有方法。Delete 末尾自动 RemoveAgentRuntime（删除坐席时清理 Engine 运行态）。
+- 【ServiceContext】`api/v1/fspbx/internal/svc/servicecontext.go` — 调整初始化顺序：acdEngine 先创建，再 `NewAgentService(..., acdEngine)` + `NewSkillService(..., acdEngine)` 注入。
+
+### 新增
+- 【Types】`api/v1/.../types/agent_detail.go` — AgentRuntimeVo（含 status/queueNo/updatedAt/skills/groups/wrapUpUntil 等）+ AgentSkillVo + AgentGroupVo + AgentDetailResp（静态配置 + 运行态 + 技能 + 技能组 + 队列归属 + WS 会话聚合）+ ListAgentRuntimeResp。
+- 【Logic】`api/v1/.../logic/agentdetail/agentdetail.go` — Get(agentNo) 聚合视图、ListRuntime(statusFilter) 批量运行态列表（管理台监控面板用）。ACD Engine 离线时 gracefully 降级：runtime.status 返回 0（offline），history 跳过。
+- 【Handler】`api/v1/.../handler/agentdetail/agentdetail.go` — GetAgentDetailHandler + ListAgentRuntimeHandler。
+- 【Route】`api/v1/.../handler/routes.go` — 注册 2 条新路由：GET `/api/v1/agents/:agentNo/detail`（详情聚合）、GET `/api/v1/agent-runtimes`（批量运行态列表，支持 ?status=N 过滤）。
+
+### 冒烟 & 验证
+- `go build ./...` ✅ 通过。
+- `go vet ./...` ✅ 通过。
+- 技能定义 CRUD ✅（3 条 sales/support/english）。
+- 坐席创建 ✅（a1001/a1002/a1003）。
+- 坐席技能绑定 ✅（5 条：a1001+sales/english, a1002+support, a1003+sales/support）。
+- 技能组创建 ✅（g-sales）+ 组成员技能 ✅（sales lv=6, english lv=4）。
+- **坐席加入技能组自动下发** — a1002 加入 g-sales 后，从只有 support lv=8 1 个技能 → 自动新增 sales lv=6 + english lv=4，总计 3 个技能 ✅（SkillService.applySkillsToAgent 联动 + Engine.syncAgentAll 同步 Redis）。
+- **坐席详情聚合视图** — GET `/api/v1/agents/a1001/detail` 返回静态配置 + 2 个技能 + 1 个运行态 status=0（offline，ACD 正常离线 gracefully 降级）+ 0 队列归属 ✅。
+- **批量运行态列表** — GET `/api/v1/agent-runtimes` 返回 0 条（无登录坐席，ACD AgentStates 正确 ✅）。
+
+### 运行态同步链路（现在完整了）
+```
+SkillService.BindAgentSkill(ctx, skill)
+  → Repo.InsertAgentSkill (落库)
+  → syncAgentAll(ctx, agentNo)
+    → Engine.UpdateAgentSkills (Redis HSET acd:agent:{agentNo}:skills)
+    → Engine.UpdateAgentGroups (Redis SET acd:agent:{agentNo}:groups)
+```
+Engine 离线时 syncAgentAll 内部 return nil，CRUD 语义只关心 DB 事务成功，和 ReloadXmlIfDirty 同模式。
+
+### 已知限制
+- 队列技能/技能路由（pbx_queue_skill / pbx_queue_skill_route）变更后暂未加 Engine 同步 — 撮合引擎 Match Lua 脚本每次实时查 DB（更灵活），如果后续要改 Redis 读只需加 UpdateQueueSkills / UpdateQueueRoutes 两个方法。
+- 技能组成员批量刷 Redis 时遍历每个成员调 syncAgentAll，如果技能组成员几百个可以改 pipeline，当前规模够用。
 
 ---
 

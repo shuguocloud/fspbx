@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"unicode/utf8"
 
+	"fspbx/internal/acd"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 )
@@ -28,10 +29,45 @@ type SkillService struct {
 	skillRepo *repo.SkillRepo
 	agentRepo *repo.AgentRepo
 	queueRepo *repo.QueueRepo
+	acd       *acd.Engine
 }
 
-func NewSkillService(skillRepo *repo.SkillRepo, agentRepo *repo.AgentRepo, queueRepo *repo.QueueRepo) *SkillService {
-	return &SkillService{skillRepo: skillRepo, agentRepo: agentRepo, queueRepo: queueRepo}
+// NewSkillService 创建 SkillService。acdEngine 可传 nil（离线时静默跳过 Engine 同步）。
+func NewSkillService(skillRepo *repo.SkillRepo, agentRepo *repo.AgentRepo, queueRepo *repo.QueueRepo, acdEngine *acd.Engine) *SkillService {
+	return &SkillService{skillRepo: skillRepo, agentRepo: agentRepo, queueRepo: queueRepo, acd: acdEngine}
+}
+
+// syncAgentAll 刷新坐席的 Engine 运行态：Skills + Groups（离线时静默跳过）。
+func (s *SkillService) syncAgentAll(ctx context.Context, agentNo string) {
+	if s.acd == nil || !s.acd.Enabled() {
+		return
+	}
+	skills, err := s.skillRepo.AgentSkillMap(ctx, agentNo)
+	if err != nil {
+		return
+	}
+	if err := s.acd.UpdateAgentSkills(ctx, agentNo, skills); err != nil {
+		return
+	}
+	groups, err := s.skillRepo.AgentGroupKeys(ctx, agentNo)
+	if err != nil {
+		return
+	}
+	_ = s.acd.UpdateAgentGroups(ctx, agentNo, groups)
+}
+
+// syncGroupMembers 技能组成员变更后，批量刷新组内所有坐席的 Engine 运行态。
+func (s *SkillService) syncGroupMembers(ctx context.Context, groupKey string) {
+	if s.acd == nil || !s.acd.Enabled() {
+		return
+	}
+	agents, err := s.skillRepo.ListGroupAgentNos(ctx, groupKey)
+	if err != nil {
+		return
+	}
+	for _, agentNo := range agents {
+		s.syncAgentAll(ctx, agentNo)
+	}
 }
 
 // ---------- 技能定义 ----------
@@ -160,6 +196,7 @@ func (s *SkillService) BindAgentSkill(ctx context.Context, skill *model.PbxAgent
 		return nil, err
 	}
 	skill.Id = uint64(id)
+	s.syncAgentAll(ctx, skill.AgentNo)
 
 	return skill, nil
 }
@@ -183,6 +220,7 @@ func (s *SkillService) UpdateAgentSkill(ctx context.Context, skill *model.PbxAge
 	if _, err := s.skillRepo.UpdateAgentSkill(ctx, skill); err != nil {
 		return nil, err
 	}
+	s.syncAgentAll(ctx, skill.AgentNo)
 
 	return skill, nil
 }
@@ -196,6 +234,7 @@ func (s *SkillService) UnbindAgentSkill(ctx context.Context, agentNo, skillKey s
 	if affected == 0 {
 		return ErrNotFound("SkillService.UnbindAgentSkill", "坐席技能不存在")
 	}
+	s.syncAgentAll(ctx, agentNo)
 
 	return nil
 }
@@ -460,6 +499,7 @@ func (s *SkillService) BindGroupItem(ctx context.Context, item *model.PbxSkillGr
 	}
 	item.Id = uint64(id)
 	s.applyGroupSkillsToMembers(ctx, item.GroupKey)
+	s.syncGroupMembers(ctx, item.GroupKey)
 
 	return item, nil
 }
@@ -482,6 +522,7 @@ func (s *SkillService) UpdateGroupItem(ctx context.Context, item *model.PbxSkill
 		return nil, err
 	}
 	s.applyGroupSkillsToMembers(ctx, item.GroupKey)
+	s.syncGroupMembers(ctx, item.GroupKey)
 
 	return item, nil
 }
@@ -499,6 +540,7 @@ func (s *SkillService) UnbindGroupItem(ctx context.Context, groupKey, skillKey, 
 		return ErrNotFound(where, "组成员技能不存在")
 	}
 	s.revokeSkillFromMembers(ctx, groupKey, skillKey)
+	s.syncGroupMembers(ctx, groupKey)
 
 	return nil
 }
@@ -534,6 +576,7 @@ func (s *SkillService) BindAgentGroup(ctx context.Context, agentNo, groupKey, wh
 	}
 	membership.Id = uint64(id)
 	s.applySkillsToAgent(ctx, agentNo, s.groupSkillMap(ctx, groupKey))
+	s.syncAgentAll(ctx, agentNo)
 
 	return membership, nil
 }
@@ -575,6 +618,7 @@ func (s *SkillService) UnbindAgentGroup(ctx context.Context, agentNo, groupKey s
 			return err
 		}
 	}
+	s.syncAgentAll(ctx, agentNo)
 
 	return nil
 }
