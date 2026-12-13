@@ -15,35 +15,39 @@
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 52 | 2 |
+| 新增 | 60 | 2 |
 | 修改 | 27 | 0 |
-| 修复 | 21 | 0 |
+| 修复 | 24 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **108** | **2** |
+| **合计** | **119** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
-### 最近 5 条变更
+### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
 | 2026-12-14 | v1.39.0 | P4-4c 撮合状态机闭环：坐席腿挂断回溯 + CHANNEL_BRIDGE + 未接听主叫重新入队 | 修复 | 已完成 |
+| 2026-12-14 | v1.38.0 | P4-4b Originate 异步回调 + 失败回滚 + 90s 超时兜底 | 修复 | 已完成 |
+| 2026-12-14 | v1.37.0 | P4-4a 撮合成功后 ESL Originate 坐席分机（SIP 链路打通） | 新增 | 已完成 |
+| 2026-12-14 | v1.36.0 | P4-4 Dispatcher 自动撮合 + WS 推送 match_success | 新增 | 已完成 |
+| 2026-12-14 | v1.35.0 | P4-1 溢出规则真执行 + P4-2 技能利用率聚合 | 新增 | 已完成 |
+| 2026-12-14 | v1.34.0 | P3-6 坐席技能组与路由关联管理：批量关联 API + 队列综合技能画像 | 新增 | 已完成 |
 | 2026-12-13 | v1.33.0 | 运维工具：`POST /api/v1/acd/resync` 从 DB 全量重建 Engine Redis 运行态 | 新增 | 已完成 |
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
-| 2026-12-13 | v1.29.0 | P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则 CRUD | 新增 | 已完成 |
 
 ---
 
 ## v1.39.0（2026-12-14）
 
-**P4-4c 撮合状态机闭环：坐席腿挂断回溯 + `CHANNEL_BRIDGE` + 未接听主叫重新入队**
+**P4-4c 撮合状态机闭环：坐席腿挂断回溯 + `CHANNEL_BRIDGE` + 未接听主叫重新入队**（提交 `1c1e761`，前端 v1.39.1 `d2ee89d`）
 
 ### 背景
 v1.34.0~v1.38.0 打通了「自动撮合 → `esl.Bgapi originate` 呼叫坐席 → 失败回滚/超时兜底」链路。但存在一个高危空洞：
@@ -79,6 +83,135 @@ v1.34.0~v1.38.0 打通了「自动撮合 → `esl.Bgapi originate` 呼叫坐席 
   ├─ 坐席未接听 → 坐席腿挂断(pbx_call_uuid) → bridged=false → 主叫重新入队
   └─ bgapi 失败/90s 超时 → rollbackOriginate（释放坐席+释放主叫+广播）
 ```
+
+---
+
+## v1.38.0（2026-12-14）
+
+**P4-4b Originate 异步回调 + 失败回滚 + 90s 超时兜底**（提交 `da83ef4`，前端 v1.38.1 `2fb832b`）
+
+### 背景
+v1.37.0 把 `bgapi originate` 发出去就返回了，但 bgapi 是**异步**的：真正的呼叫结果（分机未注册/忙线/无人接）要通过 FreeSWITCH 的 `BACKGROUND_JOB` 事件回来。原实现完全没处理该事件，导致 originate 失败时坐席永久 `busy`、主叫永久 `park`。
+
+### 新增
+- 【Dispatcher】`originateTrace` 结构 + `origTraces map[jobUUID]originateTrace` 追踪表（`sync.Mutex` 保护）。
+- 【Dispatcher】`onBackgroundJob`：处理 `BACKGROUND_JOB`，成功标记 `Resolved`，失败触发回滚。
+- 【Dispatcher】`rollbackOriginate`：释放坐席（`ReleaseAgent` + 重新入队）→ 清理呼叫跟踪（`ReleaseCall`）→ `uuid_hangup` 释放 parked 主叫 → 广播 `match_originate_failed`。
+- 【Dispatcher】`sweepOriginateTimeout`：90s 兜底扫描未 `Resolved` 的追踪并回滚，同时清理已完成的条目防内存泄漏。
+
+### 修改
+- 【Dispatcher】`originateAgent` 返回 `(originateStatus, jobUUID)`，解析 bgapi 返回值中的 `job-uuid=`。
+- 【Dispatcher】`ESLQuerier` 接口增加 `Bgapi(ctx, command)`（由 `esl.Client` 实现）。
+- 【Dispatcher】`HandleEvent` 增加 `BACKGROUND_JOB` 分支；ticker 挂入 `sweepOriginateTimeout`。
+- 【Dispatcher】`match_originate` 广播增加 `originateJobUuid` 字段。
+
+### 前端
+- 【fspbx-app】`skill/monitor.vue` 事件流新增 `match_originate_failed`（🔴 回滚）展示，带失败原因。
+
+### 验证
+`go build` / `go vet` / `go test ./...` 全绿（测试 `fakeESL` 补 `Bgapi` mock）。
+
+---
+
+## v1.37.0（2026-12-14）
+
+**P4-4a 撮合成功后 ESL Originate 坐席分机（SIP 链路打通）**（提交 `4bb097f`，前端 v1.37.1 `12d333c`）
+
+### 背景
+v1.36.0 撮合成功后只更新了 Redis 状态并广播，**坐席的电话并不会响**。真正让坐席接起主叫需要 `originate` 呼叫坐席分机，并在应答时桥接 parked 的主叫通道。
+
+### 新增
+- 【Dispatcher】`originateAgent`：`bgapi originate {execute_on_answer='uuid_bridge <callUuid> $${origination_uuid}',...}sofia/internal/<extension>`，3s 超时。
+- 【Dispatcher】撮合成功后广播 `match_originate`，含 `agentExtension` 与 `originateStatus`（`ok` / `skipped` / `no_extension` / `error`）。
+- 【Service】`AgentService.FindExtension(ctx, agentNo)`：坐席工号 → SIP 分机号。
+
+### 修改
+- 【Dispatcher】`AgentBinding` 接口增加 `FindExtension`；`ESLQuerier` 接口增加 `Bgapi`。
+
+### 前端
+- 【fspbx-app】`skill/monitor.vue` 事件流新增 `match_originate` 展示（📞 呼叫已发起 / Originate 失败 / 无分机号）。
+
+### 降级
+ESL 离线、坐席无分机号、Originate 失败三种情况均不阻断撮合状态，仅记录日志并按状态广播。
+
+### 验证
+`go build` / `go vet` / `go test ./...` / `vue-tsc` / `vite build` 全绿。
+
+---
+
+## v1.36.0（2026-12-14）
+
+**P4-4 Dispatcher 自动撮合 + WS 推送 `match_success`**（提交 `d7f37fb`，前端 v1.36.1 `811f8b0`）
+
+### 背景
+此前撮合只能靠人工调用 `acd/queues/:no/match` 接口触发，呼叫入队后不会自动分配坐席。
+
+### 新增
+- 【Dispatcher】`matchLoop`：遍历所有已注册队列触发撮合（leader 模式门控）。
+- 【Dispatcher】`matchOne`：单队列最多连撮 3 次；成功后广播 `match_success`（`queueNo` / `callUuid` / `agentNo` / `waitMs`）+ `NotifyAgentState` + `NotifyQueueStat`。
+
+### 修改
+- 【Dispatcher】定时周期由 5s 调整为 2s，顺序为「撮合 → 释放话后超时 → 等待溢出 → originate 超时兜底」。
+- 【Dispatcher】溢出规则把呼叫转移到目标队列后，补调一次 `matchOne(目标队列)`，让转队呼叫立即有机会被撮合。
+
+### 前端
+- 【fspbx-app】`skill/monitor.vue` 顶部新增 WS 事件流条（连接状态指示灯 + 最近 10 条 `match_success` / `call_timeout` / `queue_enter`），5s 断线自动重连。
+
+### 验证
+`go build` / `go vet` / `go test ./...` / `vue-tsc` / `vite build` 全绿。
+
+---
+
+## v1.35.0（2026-12-14）
+
+**P4-1 溢出规则真执行 + P4-2 技能利用率聚合**（提交 `b0038ec`，前端 v1.35.1 `9d3eefc`）
+
+### 背景
+`ExpireWaiting` 原先只把超 `max_wait_sec` 的呼叫移出等待队列并计「放弃」，`pbx_queue_overflow_rule` 配置的溢出规则**从未被执行**。同时缺少「哪些技能没人会」的全局视角。
+
+### 新增
+- 【Engine】`hasReadyAgents`：判断队列是否存在 `status=1` 的坐席（供 `no_agent` 规则使用）。
+- 【Engine】`executeOverflow`：按规则动作处理——`transfer` + `target_type=queue` 时把呼叫 `ZADD` 到目标队列并更新跟踪；其余动作清理释放，交由上层做 ESL 动作。
+- 【Engine】`handleAbandon`：无匹配规则且超 `maxWaitSec` 时兜底放弃。
+- 【Service】`SkillService.GetSkillUtilization`：聚合 DB（全量队列直接技能 + 路由展开技能组）与 Engine 就绪坐席技能，产出缺口/部分覆盖/全覆盖分类 + `TopQueued` / `TopRedundant`。
+
+### 修改
+- 【Engine】`ExpiredCall` 增加 `OverflowRuleId` / `OverflowAction` / `OverflowTarget` / `OverflowTargetType`。
+- 【Engine】`ExpireWaiting` 重写为「溢出规则按 Priority 从高到低优先匹配 → 兜底放弃」。
+- 【API】新增 `GET /api/v1/acd/skills/utilization`。
+
+### 前端
+- 【fspbx-app】`skill/monitor.vue` 新增技能利用率卡片：6 项 KPI + 缺口告警 + 缺口/TopQueued/TopRedundant/部分覆盖四张表。
+
+### 验证
+`go build` / `go vet` / `go test ./...` / `vue-tsc` / `vite build` 全绿。
+
+---
+
+## v1.34.0（2026-12-14）
+
+**P3-6 坐席技能组与路由关联管理：批量关联 API + 队列综合技能画像**（提交 `9f307cf`）
+
+### 背景
+技能关联的 Service 层此前只有单条 CRUD，批量维护坐席/技能组效率低；也缺少从「队列视角」看技能覆盖度的聚合视图。
+
+### 新增
+- 【Service】`BindAgentGroupBatch` / `BindGroupAgentsBatch` / `BindQueueSkillsBatch` / `BindGroupItemsBatch` 四个批量方法：已存在绑定跳过（upsert 语义），末尾自动 `applySkills` + `syncAgentAll` / `syncQueueSkills` / `syncGroupMembers` 同步 Engine 运行态。
+- 【Service】`GetQueueSkillProfile`：合并「队列直接技能 + 技能路由展开的技能组」得到必需技能（`minLevel` 取更高者），叠加 Engine 就绪坐席技能计算 `coveredBy`，输出 `gapSkills` / `partials` / `fullyCovered` / `routeGroups` / `readyAgents`。
+
+### 修改
+- 【API】新增 5 条路由：
+  - `POST /api/v1/agents/batch-skill-groups`
+  - `POST /api/v1/skill-groups/:groupKey/batch-agents`
+  - `POST /api/v1/queues/:queueNo/batch-skills`
+  - `POST /api/v1/skill-groups/:groupKey/batch-items`
+  - `GET /api/v1/queues/:queueNo/skill-profile`
+
+### 校验
+空数组、`skillKey` / `queueNo` 正则、实体存在性、`minLevel` / `defaultLevel` 范围 1~10，逐项校验后才落库。
+
+### 验证
+`go build` / `go vet` / `go test ./...` 全绿。
 
 ---
 
