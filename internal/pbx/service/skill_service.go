@@ -8,6 +8,8 @@ import (
 	"fspbx/internal/acd"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
+
+	"github.com/shuguocloud/go-zero/core/stores/sqlx"
 )
 
 // skillKeyPattern 技能标识允许的字符。
@@ -68,6 +70,38 @@ func (s *SkillService) syncGroupMembers(ctx context.Context, groupKey string) {
 	for _, agentNo := range agents {
 		s.syncAgentAll(ctx, agentNo)
 	}
+}
+
+// syncQueueSkills 队列技能变更后刷新 Engine 运行态（覆盖式写入）。
+func (s *SkillService) syncQueueSkills(ctx context.Context, queueNo string) {
+	if s.acd == nil || !s.acd.Enabled() {
+		return
+	}
+	skills, err := s.skillRepo.ListQueueSkills(ctx, queueNo)
+	if err != nil {
+		return
+	}
+	engineSkills := make([]acd.QueueSkill, 0, len(skills))
+	for _, sk := range skills {
+		engineSkills = append(engineSkills, acd.QueueSkill{SkillKey: sk.SkillKey, MinLevel: sk.MinLevel})
+	}
+	_ = s.acd.SetQueueSkills(ctx, queueNo, engineSkills)
+}
+
+// syncQueueRoutes 队列技能路由变更后刷新 Engine 运行态（覆盖式写入）。
+func (s *SkillService) syncQueueRoutes(ctx context.Context, queueNo string) {
+	if s.acd == nil || !s.acd.Enabled() {
+		return
+	}
+	routes, err := s.skillRepo.ListQueueRoutes(ctx, queueNo)
+	if err != nil {
+		return
+	}
+	engineRoutes := make([]acd.QueueRoute, 0, len(routes))
+	for _, r := range routes {
+		engineRoutes = append(engineRoutes, acd.QueueRoute{GroupKey: r.GroupKey, Priority: r.Priority})
+	}
+	_ = s.acd.SetQueueRoutes(ctx, queueNo, engineRoutes)
 }
 
 // ---------- 技能定义 ----------
@@ -138,19 +172,48 @@ func (s *SkillService) Update(ctx context.Context, skill *model.PbxSkill) (*mode
 	return skill, nil
 }
 
-// Delete 删除技能，同时清理坐席与队列引用。
+// Delete 删除技能，同时清理坐席技能、队列技能要求、技能组成员引用。
 func (s *SkillService) Delete(ctx context.Context, skillKey string) error {
 	skillKey = Trimmed(skillKey)
 	if !skillKeyPattern.MatchString(skillKey) {
 		return ErrParam("SkillService.Delete", "skillKey 仅允许字母、数字、下划线和中划线，长度 1~64")
 	}
 
-	affected, err := s.skillRepo.Delete(ctx, skillKey)
+	if _, err := s.skillRepo.FindByKey(ctx, skillKey); err != nil {
+		if repo.IsNotFound(err) {
+			return ErrNotFound("SkillService.Delete", "skillKey="+skillKey)
+		}
+		return err
+	}
+
+	// 收集受影响的坐席 / 队列，级联清理后同步 Engine
+	affectedAgents, _ := s.skillRepo.AgentNosBySkill(ctx, skillKey)
+	affectedQueues, _ := s.skillRepo.QueueNosBySkill(ctx, skillKey)
+
+	// 同一事务内：删主表 + 所有引用关系
+	err := s.skillRepo.Conn().TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		for _, sql := range []string{
+			"DELETE FROM pbx_agent_skill WHERE skill_key = ?",
+			"DELETE FROM pbx_queue_skill WHERE skill_key = ?",
+			"DELETE FROM pbx_skill_group_item WHERE skill_key = ?",
+		} {
+			if _, err := session.ExecCtx(ctx, sql, skillKey); err != nil {
+				return err
+			}
+		}
+		_, err := session.ExecCtx(ctx, "DELETE FROM pbx_skill WHERE skill_key = ?", skillKey)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if affected == 0 {
-		return ErrNotFound("SkillService.Delete", "skillKey="+skillKey)
+
+	// Engine 同步：受影响坐席的 Skills/Groups + 受影响队列的 Skills
+	for _, agentNo := range affectedAgents {
+		s.syncAgentAll(ctx, agentNo)
+	}
+	for _, queueNo := range affectedQueues {
+		s.syncQueueSkills(ctx, queueNo)
 	}
 
 	return nil
@@ -279,6 +342,7 @@ func (s *SkillService) BindQueueSkill(ctx context.Context, skill *model.PbxQueue
 		return nil, err
 	}
 	skill.Id = uint64(id)
+	s.syncQueueSkills(ctx, skill.QueueNo)
 
 	return skill, nil
 }
@@ -302,19 +366,22 @@ func (s *SkillService) UpdateQueueSkill(ctx context.Context, skill *model.PbxQue
 	if _, err := s.skillRepo.UpdateQueueSkill(ctx, skill); err != nil {
 		return nil, err
 	}
+	s.syncQueueSkills(ctx, skill.QueueNo)
 
 	return skill, nil
 }
 
 // UnbindQueueSkill 解除队列技能要求。
 func (s *SkillService) UnbindQueueSkill(ctx context.Context, queueNo, skillKey string) error {
-	affected, err := s.skillRepo.UnbindQueueSkill(ctx, Trimmed(queueNo), Trimmed(skillKey))
+	queueNo = Trimmed(queueNo)
+	affected, err := s.skillRepo.UnbindQueueSkill(ctx, queueNo, Trimmed(skillKey))
 	if err != nil {
 		return err
 	}
 	if affected == 0 {
 		return ErrNotFound("SkillService.UnbindQueueSkill", "队列技能要求不存在")
 	}
+	s.syncQueueSkills(ctx, queueNo)
 
 	return nil
 }
@@ -464,8 +531,34 @@ func (s *SkillService) DeleteGroup(ctx context.Context, groupKey string) (*model
 		return nil, err
 	}
 
-	if _, err := s.skillRepo.DeleteGroup(ctx, group.GroupKey); err != nil {
+	// 收集受影响的坐席 / 队列，级联清理后同步 Engine
+	affectedAgents, _ := s.skillRepo.ListGroupAgentNos(ctx, groupKey)
+	affectedQueues, _ := s.skillRepo.QueueNosByGroup(ctx, groupKey)
+
+	// 同一事务内：删主表 + 组成员技能 + 坐席归属 + 队列路由
+	err = s.skillRepo.Conn().TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		for _, sql := range []string{
+			"DELETE FROM pbx_skill_group_item WHERE group_key = ?",
+			"DELETE FROM pbx_agent_skill_group WHERE group_key = ?",
+			"DELETE FROM pbx_queue_skill_route WHERE group_key = ?",
+			"DELETE FROM pbx_skill_group WHERE group_key = ?",
+		} {
+			if _, err := session.ExecCtx(ctx, sql, groupKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
+	}
+
+	// Engine 同步：受影响坐席重新计算 skills/groups + 受影响队列 routes
+	for _, agentNo := range affectedAgents {
+		s.syncAgentAll(ctx, agentNo)
+	}
+	for _, queueNo := range affectedQueues {
+		s.syncQueueRoutes(ctx, queueNo)
 	}
 
 	return group, nil
@@ -661,6 +754,7 @@ func (s *SkillService) BindQueueRoute(ctx context.Context, route *model.PbxQueue
 		return nil, err
 	}
 	route.Id = uint64(id)
+	s.syncQueueRoutes(ctx, route.QueueNo)
 
 	return route, nil
 }
@@ -681,19 +775,22 @@ func (s *SkillService) UpdateQueueRoute(ctx context.Context, route *model.PbxQue
 	if _, err := s.skillRepo.UpdateQueueRoute(ctx, route); err != nil {
 		return nil, err
 	}
+	s.syncQueueRoutes(ctx, route.QueueNo)
 
 	return route, nil
 }
 
 // UnbindQueueRoute 删除队列技能路由。
 func (s *SkillService) UnbindQueueRoute(ctx context.Context, queueNo, groupKey string) error {
-	affected, err := s.skillRepo.DeleteQueueRoute(ctx, Trimmed(queueNo), Trimmed(groupKey))
+	queueNo = Trimmed(queueNo)
+	affected, err := s.skillRepo.DeleteQueueRoute(ctx, queueNo, Trimmed(groupKey))
 	if err != nil {
 		return err
 	}
 	if affected == 0 {
 		return ErrNotFound("SkillService.UnbindQueueRoute", "队列技能路由不存在")
 	}
+	s.syncQueueRoutes(ctx, queueNo)
 
 	return nil
 }

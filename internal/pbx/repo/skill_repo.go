@@ -50,6 +50,9 @@ func NewSkillRepo(conn sqlx.SqlConn) *SkillRepo {
 	return &SkillRepo{conn: conn}
 }
 
+// Conn 暴露底层 sqlx.SqlConn（事务操作用）。
+func (r *SkillRepo) Conn() sqlx.SqlConn { return r.conn }
+
 const skillColumns = "id, skill_key, name, enabled, remark, updated_at"
 
 // ---------- 技能定义 ----------
@@ -733,4 +736,28 @@ func (r *SkillRepo) DeleteQueueRoutesByQueue(ctx context.Context, queueNo string
 	}
 
 	return res.RowsAffected()
+}
+
+// AgentNosBySkill 查哪些坐席绑定了该技能（技能删除后需要同步 Engine）。
+func (r *SkillRepo) AgentNosBySkill(ctx context.Context, skillKey string) ([]string, error) {
+	var out []string
+	err := r.conn.QueryRowsCtx(ctx, &out,
+		"SELECT DISTINCT agent_no FROM pbx_agent_skill WHERE skill_key = ?", skillKey)
+	return out, err
+}
+
+// QueueNosBySkill 查哪些队列要求该技能（技能删除后需要同步 Engine）。
+func (r *SkillRepo) QueueNosBySkill(ctx context.Context, skillKey string) ([]string, error) {
+	var out []string
+	err := r.conn.QueryRowsCtx(ctx, &out,
+		"SELECT DISTINCT queue_no FROM pbx_queue_skill WHERE skill_key = ?", skillKey)
+	return out, err
+}
+
+// QueueNosByGroup 查哪些队列配了该技能组路由（技能组删除后需要同步 Engine routes）。
+func (r *SkillRepo) QueueNosByGroup(ctx context.Context, groupKey string) ([]string, error) {
+	var out []string
+	err := r.conn.QueryRowsCtx(ctx, &out,
+		"SELECT DISTINCT queue_no FROM pbx_queue_skill_route WHERE group_key = ?", groupKey)
+	return out, err
 }

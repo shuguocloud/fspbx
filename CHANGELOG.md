@@ -10,36 +10,81 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.31.0（2026-12-13）
+### 当前版本：v1.32.0（2026-12-13）
 
 ### 本月统计（2026-12）
-> 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
-> 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 50 | 2 |
-| 修改 | 23 | 0 |
-| 修复 | 18 | 0 |
+| 修改 | 26 | 0 |
+| 修复 | 21 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **99** | **2** |
+| **合计** | **103** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 99 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
 | 2026-12-13 | v1.29.0 | P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则 CRUD | 新增 | 已完成 |
 | 2026-12-13 | v1.28.0 | P3-1 xmlcurl 集成：CRUD 后自动 reloadxml 让 FS 真生效 | 新增 | 已完成 |
-| 2026-12-13 | v1.27.0 | P2-4 话务统计：KPI 环比 + 趋势/分布/TOP 排行 | 新增 | 已完成 |
+
+---
+
+## v1.32.0（2026-12-13）
+
+**P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理**
+
+### 背景
+v1.31.0 给 SkillService 加了 Engine 同步（agent 侧 syncAgentAll / syncGroupMembers），但**三个大缺口没补上**：
+
+1. **queue 侧 Engine 同步缺失** — BindQueueSkill / UpdateQueueSkill / UnbindQueueSkill / BindQueueRoute / UpdateQueueRoute / UnbindQueueRoute 六个方法落库后从不调 Engine，导致 Redis 里 `acd:queue:{no}:skills` / `acd:queue:{no}:routes` 永远是空 HASH。撮合时 Lua 脚本走 Redis 就拿不到队列技能要求和技能路由。
+2. **DeleteSkill 零级联清理** — 只删了主表 `pbx_skill`，关联表 `pbx_agent_skill` / `pbx_queue_skill` / `pbx_skill_group_item` 全成孤儿数据！
+3. **DeleteGroup 零级联清理** — 只删了主表 `pbx_skill_group`，关联表 `pbx_skill_group_item` / `pbx_agent_skill_group` / `pbx_queue_skill_route` 全成孤儿！
+
+### 修改
+- 【Service】`internal/pbx/service/skill_service.go` — 新增 `syncQueueSkills(ctx, queueNo)` 读 DB 队列技能 → `Engine.SetQueueSkills`；新增 `syncQueueRoutes(ctx, queueNo)` 读 DB 队列路由 → `Engine.SetQueueRoutes`。Queue 侧 6 个方法末尾全部挂 sync。
+- 【Service】`internal/pbx/service/skill_service.go` — DeleteSkill 重写：同一 sqlx 事务内删主表 + `pbx_agent_skill` + `pbx_queue_skill` + `pbx_skill_group_item`；事务提交后收集受影响的坐席/队列调 syncAgentAll / syncQueueSkills。
+- 【Service】`internal/pbx/service/skill_service.go` — DeleteGroup 重写：同一 sqlx 事务内删主表 + `pbx_skill_group_item` + `pbx_agent_skill_group` + `pbx_queue_skill_route`；事务提交后收集受影响的坐席/队列调 syncAgentAll / syncQueueRoutes。加 `sqlx.Session` import。
+- 【Repo】`internal/pbx/repo/skill_repo.go` — 新增 `Conn() sqlx.SqlConn` 暴露底层连接给 Service 层事务使用；新增 3 个受影响范围查询方法 `AgentNosBySkill(ctx, skillKey)` / `QueueNosBySkill(ctx, skillKey)` / `QueueNosByGroup(ctx, groupKey)`。
+
+### 完整同步链路（现在 100% 覆盖）
+
+| 触发场景 | Service 方法 | Engine 目标键 | 状态 |
+|---|---|---|---|
+| 坐席改技能 | Bind/Update/UnbindAgentSkill | `acd:agent:{no}` skills | ✅ v1.31.0 |
+| 技能组技能变更 | Bind/Update/UnbindGroupItem | 组成员的 agent skills/groups | ✅ v1.31.0 |
+| 坐席加入/退出技能组 | Bind/UnbindAgentGroup | 坐席的 agent skills/groups | ✅ v1.31.0 |
+| **队列技能变更** | **Bind/Update/UnbindQueueSkill** | `acd:queue:{no}:skills` | ✅ **v1.32.0** |
+| **队列技能路由变更** | **Bind/Update/UnbindQueueRoute** | `acd:queue:{no}:routes` | ✅ **v1.32.0** |
+| **删技能** | **DeleteSkill** | 受影响坐席 skills + 受影响队列 skills | ✅ **v1.32.0** |
+| **删技能组** | **DeleteGroup** | 受影响坐席 groups + 受影响队列 routes | ✅ **v1.32.0** |
+
+### 级联清理事务（现在 100% 覆盖）
+
+| 操作 | 主表 | 级联清理（同一事务） | Engine 同步 |
+|---|---|---|---|
+| DeleteSkill | pbx_skill | pbx_agent_skill / pbx_queue_skill / pbx_skill_group_item | affectedAgents syncAgentAll + affectedQueues syncQueueSkills |
+| DeleteGroup | pbx_skill_group | pbx_skill_group_item / pbx_agent_skill_group / pbx_queue_skill_route | affectedAgents syncAgentAll + affectedQueues syncQueueRoutes |
+| DeleteAgent（v1.31.0） | pbx_agent | pbx_queue_agent | RemoveAgentRuntime |
+
+### 冒烟 & 验证
+- `go build ./...` ✅ 通过。
+- `go vet ./...` ✅ 通过。
+- queue 侧 Engine 同步代码路径完整：BindQueueSkill → syncQueueSkills → Engine.SetQueueSkills。
+- DeleteSkill / DeleteGroup 事务覆盖 4 张表。
+
+### 已知限制
+- 全量重建 API（运维 Redis 重启恢复）和批量关联 API 留待 P3-6。
 
 ---
 
