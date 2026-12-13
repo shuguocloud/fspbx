@@ -532,6 +532,29 @@ func TestBackgroundJobUsageIsFailure(t *testing.T) {
 	}
 }
 
+// TestBackgroundJobFailIgnoredWhenBridged 已桥接的通话收到 -ERR（如 ORIGINATOR_CANCEL）
+// 不得回滚，否则正在通话的坐席会被置空闲、主叫通道被杀（v1.45.1）。
+func TestBackgroundJobFailIgnoredWhenBridged(t *testing.T) {
+	_, engine, ctx := newTestDispatcher(t)
+	d := prepareOriginateScenario(t, engine, ctx, &fakeESL{})
+	d.markBridged("call-1")
+
+	d.onBackgroundJob(ctx, esl.Event{
+		Name:    "BACKGROUND_JOB",
+		Headers: map[string]string{"job-uuid": "job-1"},
+		Body:    "-ERR ORIGINATOR_CANCEL",
+	})
+
+	st, err := engine.GetAgentState(ctx, "a1")
+	if err != nil || st == nil || st.Status != acd.StatusBusy {
+		t.Fatalf("bridged agent must stay busy: %+v err=%v", st, err)
+	}
+	info, err := engine.GetCall(ctx, "call-1")
+	if err != nil || info == nil {
+		t.Fatalf("bridged call must not be released: %+v err=%v", info, err)
+	}
+}
+
 // TestAgentAnswerBridges CHANNEL_ANSWER（坐席摘机）必须主动下发 uuid_bridge，
 // 把坐席腿与 parked 主叫桥接（v1.45.0：取代失效的 execute_on_answer）。
 func TestAgentAnswerBridges(t *testing.T) {

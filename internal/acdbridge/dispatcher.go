@@ -517,6 +517,19 @@ func (d *Dispatcher) onBackgroundJob(ctx context.Context, ev esl.Event) {
 		return
 	}
 
+	// 已桥接说明坐席已摘机、通话正在进行：此时 originate 命令返回的 -ERR
+	// （典型是 ORIGINATOR_CANCEL / NORMAL_CLEARING）只表示命令本身结束，不是呼叫失败，
+	// 绝不能回滚，否则会把正在通话的坐席置空闲、把主叫通道杀掉。
+	if d.isBridged(trace.CallUuid) {
+		logx.Infof("acd originate bgapi fail ignored (already bridged) job=%s agent=%s call=%s body=%s",
+			jobUUID, trace.AgentNo, trace.CallUuid, body)
+		d.origMu.Lock()
+		trace.Resolved = true
+		d.origTraces[jobUUID] = trace
+		d.origMu.Unlock()
+		return
+	}
+
 	// 失败：立即回滚
 	logx.Infof("acd originate bgapi FAILED job=%s agent=%s ext=%s call=%s body=%s",
 		jobUUID, trace.AgentNo, trace.Extension, trace.CallUuid, body)

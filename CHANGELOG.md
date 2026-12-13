@@ -10,29 +10,29 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.0（2026-12-14）
+### 当前版本：v1.45.1（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 69 | 3 |
+| 新增 | 70 | 2 |
 | 修改 | 28 | 0 |
-| 修复 | 28 | 0 |
+| 修复 | 29 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **133** | **3** |
+| **合计** | **135** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
-- v1.45.0 真实接通闭环：originate 已能真实建立到 5001 的通道，但该端点不应答（约 30s 后 `NO_USER_RESPONSE`，并产生 `public` 上下文 `deflect` 二次通道），`CHANNEL_ANSWER → uuid_bridge → 挂断释放` 仍需一台能正常摘机的分机复验。
 
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.45.1 | 真机接通闭环 PASS + 修复已桥接通话被 bgapi 失败回调误回滚 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.0 | 真机拨号验证：修复 originate 缺应用/-USAGE 漏判，桥接改为 CHANNEL_ANSWER 驱动 | 修复 | 已完成 |
 | 2026-12-14 | v1.44.2 | 补充 originate 桥接状态机单元测试（job 解析 / isBridged 保护 / 提前 resolved） | 新增 | 已完成 |
 | 2026-12-14 | v1.44.0 | 修复真机联调暴露的 3 个 originate 链路缺陷（job 解析 / 过早 resolved / uuid_kill） | 修复 | 已完成 |
@@ -51,6 +51,41 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.1（2026-12-14）
+
+**真实接通闭环 PASS + 修复已桥接通话被 bgapi 失败回调误回滚**
+
+### 真机端到端验证通过
+5001 分机注册后用临时工具跑完整链路（A 腿 loopback park 模拟排队主叫），关键日志：
+```
+05:27:56.507  acd match success queue=q9001 call=e2e-a-... agent=a9001
+05:27:56.511  acd originate queued ... ext=sip:5001@192.168.100.168:62588 job=b263a3e1-...
+05:27:56.935  坐席腿建立 uuid=e4a6db8a-... name=sofia/internal/5001@192.168.100.168:62588
+05:27:57.238  uuid_answer → +OK
+05:27:58.044  uuid_bridge e2e-a-... e4a6db8a-... → +OK e4a6db8a-...
+05:27:58.049  桥接成功：坐席腿 ↔ 主叫
+05:27:58.051  坐席 a9001 status=busy，通话中
+05:27:58.054  uuid_kill e4a6db8a-... → +OK
+05:27:58.363  坐席已释放 status=1（空闲），呼叫跟踪已清理
+PASS：振铃 → 摘机 → 桥接 → 挂断 → 坐席释放 全链路通过
+```
+另在 05:12:10 由**真人摘机**验证过 `CHANNEL_ANSWER → onAgentAnswer → uuid_bridge` 自动桥接：
+`acd bridge on answer ok call=4e481463-... agentLeg=e3a285d4-... out=+OK`。
+
+### 修复：已桥接的通话被 bgapi 失败回调误回滚
+上述验证中 `uuid_bridge` 成功后，`originate` 命令的 `BACKGROUND_JOB` 会返回
+`-ERR ORIGINATOR_CANCEL`（命令本身结束，并非呼叫失败）。原逻辑直接走 `rollbackOriginate`，
+会把**正在通话**的坐席置空闲并 kill 主叫通道。
+
+**修复**：失败分支先判断 `isBridged(callUuid)`，已桥接则只标记追踪结束并记录日志，不回滚。
+
+### 新增单元测试
+`TestBackgroundJobFailIgnoredWhenBridged`：已桥接 + `-ERR ORIGINATOR_CANCEL` → 坐席保持 busy、呼叫跟踪保留。
+
+`go build` / `go vet` / `go test ./internal/acdbridge/... ./internal/acd/...` 全绿。
 
 ---
 
