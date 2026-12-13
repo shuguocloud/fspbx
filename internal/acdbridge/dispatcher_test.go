@@ -183,6 +183,7 @@ func (f *fakeESL) Api(_ context.Context, command string) (string, error) {
 }
 
 func (f *fakeESL) SetOnConnect(func()) {}
+func (f *fakeESL) Bgapi(_ context.Context, _ string) (string, error) { return "OK job-uuid=fake", nil }
 
 // TestSyncFromFSRecoversMissedEnqueue 验证断线期间丢失的入队事件可通过 FS 实际通道补偿（R3）。
 func TestSyncFromFSRecoversMissedEnqueue(t *testing.T) {

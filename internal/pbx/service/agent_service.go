@@ -128,6 +128,15 @@ func (s *AgentService) ListQueueNos(ctx context.Context, agentNo string) ([]stri
 	return s.queueRepo.ListQueueNosByAgent(ctx, agentNo)
 }
 
+// FindExtension 坐席工号 → SIP 分机号（撮合成功后 ESL Originate 用）。
+func (s *AgentService) FindExtension(ctx context.Context, agentNo string) (string, error) {
+	a, err := s.Get(ctx, agentNo)
+	if err != nil {
+		return "", err
+	}
+	return a.Extension, nil
+}
+
 // normalizeAndValidate 归一化并校验坐席字段。
 func (s *AgentService) normalizeAndValidate(ctx context.Context, a *model.PbxAgent, where string) error {
 	a.AgentNo = Trimmed(a.AgentNo)

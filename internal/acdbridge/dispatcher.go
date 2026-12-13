@@ -11,6 +11,7 @@ package acdbridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -25,11 +26,15 @@ import (
 // AgentBinding 查询坐席已绑定队列的能力（由 pbx/service.AgentService 实现）。
 type AgentBinding interface {
 	ListQueueNos(ctx context.Context, agentNo string) ([]string, error)
+	// FindExtension 坐席工号 → SIP 分机号（撮合成功后 ESL Originate 用）
+	FindExtension(ctx context.Context, agentNo string) (string, error)
 }
 
-// ESLQuerier 断线对账所需的 ESL 查询能力（由 esl.Client 实现，R3）。
+// ESLQuerier 断线对账 + 撮合发起呼叫所需的 ESL 能力（由 esl.Client 实现）。
 type ESLQuerier interface {
 	Api(ctx context.Context, command string) (string, error)
+	// Bgapi 异步执行 ESL 命令（撮合 Originate/Transfer 等长耗时操作必须用 bgapi）
+	Bgapi(ctx context.Context, command string) (string, error)
 	SetOnConnect(fn func())
 }
 
@@ -322,6 +327,33 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 			"waitMs":    waitMs,
 			"ts":        time.Now().UnixMilli(),
 		})
+
+		// P4-4a：撮合成功 → ESL Originate 坐席分机，execute_on_answer 桥接 parked 主叫通道
+		originateStatus := "skipped"
+		var agentExten string
+		if d.esl != nil {
+			if ext, err := d.agents.FindExtension(ctx, res.AgentNo); err == nil && ext != "" {
+				agentExten = ext
+				originateStatus = d.originateAgent(ctx, res.CallUuid, res.AgentNo, ext)
+			} else {
+				logx.Errorf("acd originate agent=%s extension lookup err=%v", res.AgentNo, err)
+				originateStatus = "no_extension"
+			}
+		} else {
+			logx.Infof("acd originate skipped: esl offline queue=%s agent=%s call=%s", queueNo, res.AgentNo, res.CallUuid)
+		}
+
+		// 补推一条 originate 结果事件（方便前端监控面板看撮合后的呼叫是否真发起）
+		d.broadcast(map[string]interface{}{
+			"type":             "match_originate",
+			"queueNo":          queueNo,
+			"callUuid":         res.CallUuid,
+			"agentNo":          res.AgentNo,
+			"agentExtension":   agentExten,
+			"originateStatus":  originateStatus, // ok/skipped/no_extension/error
+			"ts":               time.Now().UnixMilli(),
+		})
+
 		// 撮合成功 → 坐席状态已由 Engine.Match 内部更新 → 广播 AgentState
 		if d.hub != nil {
 			if st, err := d.engine.GetAgentState(ctx, res.AgentNo); err == nil && st != nil {
@@ -331,6 +363,29 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 		// 撮合成功 → 更新队列运行态
 		d.notifyStat(ctx, queueNo)
 	}
+}
+
+// originateAgent 发起 ESL Originate 到坐席分机，坐席接听后自动桥接 parked 主叫通道。
+// 返回 originateStatus: ok / error / no_extension。
+// FreeSWITCH 命令：bgapi originate {execute_on_answer=uuid_bridge ${callUuid} $${origination_uuid},pbx_agent_no=${agentNo}}sofia/internal/${extension}
+func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, extension string) string {
+	if d.esl == nil {
+		return "skipped"
+	}
+	// execute_on_answer 用单引号或转义：FreeSWITCH ESL 里 {xxx,yyy} 大括号语法
+	cmd := fmt.Sprintf(
+		"originate {execute_on_answer='uuid_bridge %s $${origination_uuid}',pbx_agent_no=%s,origination_caller_id_number=%s}sofia/internal/%s",
+		callUuid, agentNo, callUuid, extension,
+	)
+	ctx2, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := d.esl.Bgapi(ctx2, cmd)
+	if err != nil {
+		logx.Errorf("acd originate err agent=%s ext=%s err=%v", agentNo, extension, err)
+		return "error"
+	}
+	logx.Infof("acd originate queued agent=%s ext=%s call=%s bgapi=%s", agentNo, extension, callUuid, out)
+	return "ok"
 }
 
 // syncFromFS 断线重连/定时兜底对账（R3）：
