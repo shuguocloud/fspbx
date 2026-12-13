@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 
+	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 )
@@ -18,10 +20,11 @@ var (
 // LcrService LCR 规则管理与选路探测。
 type LcrService struct {
 	repo *repo.LcrRepo
+	esl  *esl.Client
 }
 
-func NewLcrService(r *repo.LcrRepo) *LcrService {
-	return &LcrService{repo: r}
+func NewLcrService(r *repo.LcrRepo, eslClient *esl.Client) *LcrService {
+	return &LcrService{repo: r, esl: eslClient}
 }
 
 // ProbeItem 选路命中项，附带按规则计算出的实际拨号串。
@@ -46,6 +49,7 @@ func (s *LcrService) Create(ctx context.Context, rule *model.FsLcrRule) (*model.
 	}
 	rule.Id = uint64(id)
 
+	ReloadXmlIfDirty(ctx, s.esl, "lcr.Create", rule.Prefix+"/"+rule.GwName)
 	return rule, nil
 }
 
@@ -66,6 +70,7 @@ func (s *LcrService) Update(ctx context.Context, rule *model.FsLcrRule) (*model.
 		return nil, ErrNotFound("LcrService.Update", "id 不存在或内容未变化")
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "lcr.Update", "id="+fmt.Sprintf("%d", rule.Id))
 	return rule, nil
 }
 
@@ -83,6 +88,7 @@ func (s *LcrService) Delete(ctx context.Context, id uint64) error {
 		return ErrNotFound("LcrService.Delete", "id 不存在")
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "lcr.Delete", fmt.Sprintf("id=%d", id))
 	return nil
 }
 

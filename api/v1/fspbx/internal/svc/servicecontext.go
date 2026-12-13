@@ -39,6 +39,8 @@ type ServiceContext struct {
 	ExtensionRepo *repo.ExtensionRepo
 	XmlConfigRepo *repo.XmlConfigRepo
 	LcrRepo       *repo.LcrRepo
+	// P3-2：呼叫转移策略
+	TransferRepo  *repo.TransferRepo
 	CdrRepo       *repo.CdrRepo
 	DeviceRepo    *repo.DeviceRepo
 	// P2-1：话机自动配置模板
@@ -59,6 +61,8 @@ type ServiceContext struct {
 	ExtensionService *service.ExtensionService
 	GatewayService   *service.GatewayService
 	LcrService       *service.LcrService
+	// P3-2：呼叫转移策略
+	TransferService  *service.TransferService
 	CdrService       *service.CdrService
 	XmlConfigService *service.XmlConfigService
 	DialplanService  *service.DialplanService
@@ -91,6 +95,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	extensionRepo := repo.NewExtensionRepo(store)
 	xmlConfigRepo := repo.NewXmlConfigRepo(store)
 	lcrRepo := repo.NewLcrRepo(store)
+	transferRepo := repo.NewTransferRepo(store)
 	cdrRepo := repo.NewCdrRepo(store)
 	deviceRepo := repo.NewDeviceRepo(store)
 	deviceTemplateRepo := repo.NewDeviceTemplateRepo(store)
@@ -179,6 +184,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		ExtensionRepo:      extensionRepo,
 		XmlConfigRepo:      xmlConfigRepo,
 		LcrRepo:            lcrRepo,
+		TransferRepo:       transferRepo,
 		CdrRepo:            cdrRepo,
 		DeviceRepo:         deviceRepo,
 		DeviceTemplateRepo: deviceTemplateRepo,
@@ -194,7 +200,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		UserService:      service.NewUserService(userRepo),
 		ExtensionService: service.NewExtensionService(extensionRepo, eslClient),
 		GatewayService:   service.NewGatewayService(extensionRepo, eslClient),
-		LcrService:       service.NewLcrService(lcrRepo),
+		LcrService:       service.NewLcrService(lcrRepo, eslClient),
+		TransferService:  service.NewTransferService(transferRepo, extensionRepo, queueRepo, eslClient),
 		CdrService:       service.NewCdrService(cdrRepo),
 		XmlConfigService: xmlConfigService,
 		DialplanService:  service.NewDialplanService(xmlConfigService),

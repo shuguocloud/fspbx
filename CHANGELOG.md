@@ -10,36 +10,60 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.28.0（2026-12-13）
+### 当前版本：v1.29.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 35 | 2 |
-| 修改 | 19 | 0 |
+| 新增 | 39 | 2 |
+| 修改 | 20 | 0 |
 | 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **80** | **2** |
+| **合计** | **85** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 83 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 88 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.29.0 | P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则 CRUD | 新增 | 已完成 |
 | 2026-12-13 | v1.28.0 | P3-1 xmlcurl 集成：CRUD 后自动 reloadxml 让 FS 真生效 | 新增 | 已完成 |
 | 2026-12-13 | v1.27.0 | P2-4 话务统计：KPI 环比 + 趋势/分布/TOP 排行 | 新增 | 已完成 |
 | 2026-12-13 | v1.26.0 | P2-3 IVR 语音菜单：菜单/按键 + dialplan XML 预览 | 新增 | 已完成 |
 | 2026-12-13 | v1.25.0 | P2-2 录音管理：目录扫描 + 在线播放 + Range 下载 | 新增 | 已完成 |
-| 2026-12-13 | v1.24.0 | P2-1 话机自动配置：模板匹配 + 变量渲染 + 签名下发 | 新增 | 已完成 |
+
+---
+
+## v1.29.0（2026-12-13）
+
+### 新增 P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则闭环
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：
+  - LCR 钩子：internal/pbx/service/lcr_service.go（struct +esl 字段、NewLcrService 加 eslClient 参数、Create/Update/Delete 末尾 ReloadXmlIfDirty）、api/v1/fspbx/internal/svc/servicecontext.go（NewLcrService 调用加 eslClient）
+  - CallTransferRule 全套：docs/sql/12_pbx_transfer_rule.sql（DDL，注意 `trigger` 是 MariaDB 保留字，字段/索引都加反引号）、internal/pbx/model/transfer.go、internal/pbx/repo/transfer_repo.go（List/Find/Delete/ListByAccount/ListByQueue）、internal/pbx/service/transfer_service.go（Create/Update/Delete/Get/List + normalizeAndValidate 字段校验：trigger 白名单 5 项、target_type 白名单 3 项、account/queue_no 互斥 + 目标存在性校验、timeout_sec 仅对 no_answer 生效）
+  - Handler/Route：api/v1/fspbx/internal/types/transfer.go（Create/Update/Delete/List 请求/响应，int64 字段加 optional,default=xx）、internal/logic/transfer/transfer.go（List/Create/Update/Delete 四套逻辑）、internal/handler/transfer/transfer.go（4 个 handler）、internal/handler/routes.go（4 条路由：GET/POST `/api/v1/transfers`、PUT/DELETE `/api/v1/transfers/:id`）
+  - 权限：internal/pbx/service/permission.go（transfer.view/add/edit/delete 加入 operator，transfer.view 加入 viewer）
+- 变更内容：
+  - LCR Service Create/Update/Delete 末尾统一 ReloadXmlIfDirty，远程 192.168.100.130 创建 LCR 规则后日志直接打出 `[xmlcurl] reloadxml ok: action=lcr.Create target=86158/gw_local reply=+OK [Success]`。
+  - 呼叫转移 DDL 新增 `pbx_transfer_rule` 表：id/account/queue_no/trigger/target_type/target/timeout_sec/priority/enabled/remark。`trigger` 是 MariaDB 保留字，CREATE TABLE 字段与 WHERE 子句拼接都必须加反引号。
+  - TransferService 字段校验：account 与 queue_no 互斥（二选一）、trigger 白名单（no_answer/busy/failed/offline/unconditional）、target_type 白名单（extension/external/voicemail）、timeout_sec 仅对 no_answer 生效（默认 15 秒）、target 正则（数字+*#）、目标分机/队列存在性校验（查 ExtensionRepo.queueRepo）。
+  - TransferRepo 支持按 account/queue_no/trigger/enabled 过滤 + ListByAccount/ListByQueue 快捷查询。
+  - Handler 返回用 `httpx.Parse` + `xhttp.ParamErrorResult`，int64 零值字段加 `optional,default=xx` tag 让 go-zero 不强制校验。
+- 原因/背景：P3-2 核心目标是让网关/路由/呼叫转移这一层 CRUD 也能自动触发 reloadxml（依赖 v1.28.0 已搭好的 ReloadXmlIfDirty 公共函数 + Service struct esl 字段注入模式），以及新增完整的呼叫转移策略闭环（之前只有 Extension/IVR/Queue，没有转移动作）。
+- 结果/影响：`go build ./...`、`go vet ./...` 通过；运行时冒烟（远程 192.168.100.130）：LCR Create → 日志打出 `reloadxml ok`、Transfer Create `code=200 id=1`、Transfer List `code=200 total=1`、Transfer Delete `code=200`、非法参数同时传 account+queue_no 返回 `10002 account 和 queue_no 只能填一个`、非法 trigger 返回 `10002 trigger 非法`、POST `/fs/reloadxml` 返回 `+OK [Success]`。
+- 状态：已完成
+- 关联：P3-1（reloadxml 公共能力）为本次直接依赖；后续 P3-3 ACD 增强（溢出策略）会复用此模式；前端 transfer 列表页后续迭代。
+- 备注/风险：GatewayService 本次未再补 CRUD 挂钩（Gateway 复用 ExtensionRepo 已覆盖 directory 部分，网关 CRUD 走 ExtensionService.Create/Update/Delete 已自动触发 reloadxml）；DeviceService 本次未挂钩（话机 provisioning 是 HTTP 下载，与 FS XML reloadxml 无关）；`trigger` 反引号已在 DDL + Repo SQL 拼接双处覆盖，其他项目若复用此 DDL 也需注意；Service 层 int64 零值字段在 go-zero 类型里是 required 必须 `optional,default=xx` tag，否则会被拦截为 10002。
 
 ---
 

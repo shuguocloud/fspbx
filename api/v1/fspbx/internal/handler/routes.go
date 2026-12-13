@@ -23,6 +23,7 @@ import (
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
 	traffic "fspbx/api/v1/fspbx/internal/handler/traffic"
+	transfer "fspbx/api/v1/fspbx/internal/handler/transfer"
 	user "fspbx/api/v1/fspbx/internal/handler/user"
 	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
@@ -168,6 +169,34 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodPost,
 				Path:    "/api/v1/lcr/probe",
 				Handler: lcr.ProbeLcrHandler(serverCtx),
+			},
+		},
+	)
+
+	// =====================================================================
+	// P3-2：呼叫转移策略（4 条路由）
+	// =====================================================================
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/transfers",
+				Handler: transfer.ListTransferRulesHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/transfers",
+				Handler: transfer.CreateTransferRuleHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPut,
+				Path:    "/api/v1/transfers/:id",
+				Handler: transfer.UpdateTransferRuleHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodDelete,
+				Path:    "/api/v1/transfers/:id",
+				Handler: transfer.DeleteTransferRuleHandler(serverCtx),
 			},
 		},
 	)
