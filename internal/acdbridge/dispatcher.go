@@ -450,13 +450,15 @@ func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, exte
 		return "error", ""
 	}
 
-	// 解析 bgapi 返回值，格式 "OK job-uuid=xxx-yyy-zzz"
+	// 解析 bgapi 返回值。FreeSWITCH 实际返回 "+OK Job-UUID: <uuid>"
+	// （大写 + 冒号），部分版本/封装返回 "OK job-uuid=<uuid>"，两种都要兼容。
 	jobUUID := ""
-	if idx := strings.Index(out, "job-uuid="); idx >= 0 {
-		jobUUID = strings.TrimSpace(out[idx+len("job-uuid="):])
-		if end := strings.IndexAny(jobUUID, " \r\n"); end > 0 {
-			jobUUID = jobUUID[:end]
+	if idx := strings.Index(strings.ToLower(out), "job-uuid"); idx >= 0 {
+		rest := strings.TrimLeft(out[idx+len("job-uuid"):], " \t:=<>")
+		if end := strings.IndexAny(rest, " \t\r\n>"); end > 0 {
+			rest = rest[:end]
 		}
+		jobUUID = strings.TrimSpace(rest)
 	}
 	if jobUUID != "" {
 		d.origMu.Lock()
@@ -500,13 +502,12 @@ func (d *Dispatcher) onBackgroundJob(ctx context.Context, ev esl.Event) {
 	isFail := strings.HasPrefix(body, "-ERR") || strings.Contains(strings.ToLower(body), "error") || strings.Contains(strings.ToLower(body), "invalid")
 
 	if !isFail {
-		// 成功：FreeSWITCH 会继续走 → CHANNEL_BRIDGE → CHANNEL_HANGUP_COMPLETE，onHangup 会处理
-		// 标记 resolved 防止超时回滚重复处理
-		d.origMu.Lock()
-		trace.Resolved = true
-		d.origTraces[jobUUID] = trace
-		d.origMu.Unlock()
-		logx.Infof("acd originate bgapi success job=%s agent=%s call=%s", jobUUID, trace.AgentNo, trace.CallUuid)
+		// bgapi 返回成功只表示命令被 FreeSWITCH 接受，不代表坐席已接听。
+		// 真正的接通由 CHANNEL_BRIDGE → onBridge → resolveOrigTrace 确认；
+		// 若呼叫最终未接通（分机不存在/无人接听），由 sweepOriginateTimeout 兜底回滚。
+		// 这里不标记 Resolved，否则追踪被提前关闭，坐席会永久停在 busy。
+		logx.Infof("acd originate bgapi accepted job=%s agent=%s ext=%s call=%s body=%s",
+			jobUUID, trace.AgentNo, trace.Extension, trace.CallUuid, body)
 		return
 	}
 
@@ -546,14 +547,20 @@ func (d *Dispatcher) rollbackOriginate(ctx context.Context, trace originateTrace
 		}
 	}
 
-	// 3. ESL：hangup parked 主叫（否则主叫永远卡在 park 等不到 bridge）
+	// 3. ESL：挂断 parked 主叫（否则主叫永远卡在 park 等不到 bridge）
+	// 注意：FreeSWITCH 没有 uuid_hangup 命令，正确的是 uuid_kill <uuid> [cause]。
 	if d.esl != nil {
 		ctx2, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		if out, err := d.esl.Api(ctx2, "uuid_hangup "+trace.CallUuid); err != nil {
-			logx.Errorf("acd rollback hangup call=%s err=%v", trace.CallUuid, err)
-		} else {
-			logx.Infof("acd rollback hangup call=%s out=%s", trace.CallUuid, out)
+		out, err := d.esl.Api(ctx2, "uuid_kill "+trace.CallUuid)
+		switch {
+		case err != nil:
+			logx.Errorf("acd rollback kill call=%s err=%v", trace.CallUuid, err)
+		case strings.HasPrefix(out, "-ERR"):
+			// channel 已不存在（如已自行挂断）属正常，仅记录不告警
+			logx.Infof("acd rollback kill call=%s skipped: %s", trace.CallUuid, out)
+		default:
+			logx.Infof("acd rollback kill call=%s out=%s", trace.CallUuid, out)
 		}
 	}
 
@@ -595,6 +602,11 @@ func (d *Dispatcher) sweepOriginateTimeout(ctx context.Context) {
 	d.origMu.Unlock()
 
 	for _, tr := range expired {
+		// 已桥接说明坐席确实接听并在通话中，不能回滚（长通话超过 origTimeout 属正常）
+		if d.isBridged(tr.CallUuid) {
+			logx.Infof("acd originate timeout but already bridged call=%s agent=%s", tr.CallUuid, tr.AgentNo)
+			continue
+		}
 		logx.Infof("acd originate TIMEOUT agent=%s call=%s job=%s", tr.AgentNo, tr.CallUuid, tr.JobUUID)
 		d.rollbackOriginate(ctx, tr, "timeout_after_"+d.origTimeout.String())
 	}
@@ -962,6 +974,18 @@ func (d *Dispatcher) markBridged(callUuid string) {
 	d.bridgedMu.Lock()
 	d.bridgedCalls[callUuid] = time.Now()
 	d.bridgedMu.Unlock()
+}
+
+// isBridged 该呼叫是否已桥接（只读，不消费标记）。
+// 用于超时扫描时判断「坐席仍在通话中」，避免把长通话误判为 originate 超时而回滚。
+func (d *Dispatcher) isBridged(callUuid string) bool {
+	if callUuid == "" {
+		return false
+	}
+	d.bridgedMu.Lock()
+	defer d.bridgedMu.Unlock()
+	_, ok := d.bridgedCalls[callUuid]
+	return ok
 }
 
 // takeBridged 取出并移除桥接标记，返回该呼叫是否曾桥接。
