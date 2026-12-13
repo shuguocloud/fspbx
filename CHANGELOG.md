@@ -10,12 +10,12 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.40.0（2026-12-14）
+### 当前版本：v1.41.0（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 61 | 2 |
+| 新增 | 62 | 2 |
 | 修改 | 27 | 0 |
 | 修复 | 24 | 0 |
 | 重构 | 0 | 0 |
@@ -23,7 +23,7 @@
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **120** | **2** |
+| **合计** | **121** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
@@ -32,6 +32,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.41.0 | P4-6 ACD 指标埋点 Prometheus（撮合/等待/溢出/放弃/坐席状态） | 新增 | 已完成 |
 | 2026-12-14 | v1.40.0 | P4-5 前端技能组批量绑定坐席（坐席归属抽屉单选改多选） | 新增 | 已完成 |
 | 2026-12-14 | v1.39.0 | P4-4c 撮合状态机闭环：坐席腿挂断回溯 + CHANNEL_BRIDGE + 未接听主叫重新入队 | 修复 | 已完成 |
 | 2026-12-14 | v1.38.0 | P4-4b Originate 异步回调 + 失败回滚 + 90s 超时兜底 | 修复 | 已完成 |
@@ -43,6 +44,42 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.41.0（2026-12-14）
+
+**P4-6 ACD 指标埋点 Prometheus**（提交 `v1.41.0`）
+
+### 背景
+撮合、溢出、放弃、坐席状态都只存在于 Redis 运行态与 WS 推送中，没有时序指标，无法做趋势分析与告警。
+
+### 新增
+- 【指标】`internal/acdbridge/metrics.go` —— 7 组指标，命名空间 `fspbx_acd_`：
+
+| 指标 | 类型 | 标签 | 含义 |
+|---|---|---|---|
+| `match_total` | Counter | queue, result | 撮合轮次结果（success/empty/error） |
+| `match_wait_seconds` | Histogram | queue | 入队到成交的等待时长 |
+| `originate_total` | Counter | result | 呼叫坐席结果（ok/skipped/no_extension/error/rollback） |
+| `overflow_total` | Counter | queue, type | 溢出触发（wait_time/no_agent） |
+| `abandon_total` | Counter | queue | 呼叫放弃 |
+| `queue_waiting` | Gauge | queue | 当前等待呼叫数 |
+| `agents` | Gauge | queue, status | 坐席状态分布（ready/busy/paused） |
+
+- 【配置】`api/v1/fspbx/etc/fspbx-api.yaml` 增加 `Prometheus` 段（`0.0.0.0:9101`，`/metrics`）。`Host` 留空则整体关闭，此时打点自动 no-op。
+
+### 修改
+- 【Dispatcher】埋点位置：`matchOne`（结果 + 等待时长 + originate 结果）、`sweepWaiting`（溢出/放弃分流）、`rollbackOriginate`（rollback）、`handleCallEnd`（放弃）、`notifyStat`（Gauge 快照）。
+- 【Dispatcher】`notifyStat` 不再因 `hub == nil` 提前返回，保证指标刷新不依赖 WS。
+- 【Engine】`ExpiredCall` 增加 `OverflowType` 字段，供指标区分 `wait_time` / `no_agent`。
+- 【依赖】`go mod tidy` 将 `prometheus/client_golang`、`go-sql-driver/mysql` 由 indirect 归为 direct（实际已直接使用）。
+
+### 验证
+- `go build` / `go vet` / `go test` 全绿。
+- 新增 `TestACDMetricsRegistered`：`Gather()` 校验 7 个指标全部注册且命名正确 ✅。
+- 实测启动日志：`Starting prometheus agent at 0.0.0.0:9101` ✅；`/metrics` 返回 190 行标准指标 ✅。
+- 说明：业务指标序列为 Prometheus Vec 的 lazy 行为，需 dispatcher 成为 leader 并实际跑撮合后出现（实测环境已有实例持有 leader 锁，故从节点无业务序列，属 leader 选举正常工作）。
 
 ---
 
