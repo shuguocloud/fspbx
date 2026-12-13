@@ -320,6 +320,9 @@ func (d *Dispatcher) matchLoop(ctx context.Context) {
 	}
 	for _, q := range queues {
 		d.matchOne(ctx, q)
+		// 每轮刷新 Gauge：matchOne 在无可撮合时会提前返回，
+		// 若只在那里刷新，空闲队列的 queue_waiting/agents 将永远不会出现在 /metrics。
+		d.refreshStatMetrics(ctx, q)
 	}
 }
 
@@ -1005,6 +1008,19 @@ func (d *Dispatcher) notifyStat(ctx context.Context, queueNo string) {
 		return
 	}
 	d.hub.NotifyQueueStat(*stat)
+}
+
+// refreshStatMetrics 仅刷新队列 Gauge，不做 WS 广播。
+// 供撮合循环周期性调用，保证空闲队列也能在 /metrics 中看到等待数与坐席分布。
+func (d *Dispatcher) refreshStatMetrics(ctx context.Context, queueNo string) {
+	if queueNo == "" {
+		return
+	}
+	stat, err := d.engine.QueueStat(ctx, queueNo)
+	if err != nil {
+		return
+	}
+	metricsQueueSnapshot(queueNo, stat.Waiting, stat.ReadyAgents, stat.BusyAgents, stat.PausedAgents)
 }
 
 // broadcast 向全部 WS 连接广播自定义事件。
