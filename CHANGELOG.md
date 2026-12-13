@@ -10,12 +10,12 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.41.0（2026-12-14）
+### 当前版本：v1.42.0（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 62 | 2 |
+| 新增 | 63 | 2 |
 | 修改 | 27 | 0 |
 | 修复 | 25 | 0 |
 | 重构 | 0 | 0 |
@@ -23,7 +23,7 @@
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **122** | **2** |
+| **合计** | **123** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
@@ -32,6 +32,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.42.0 | P4-7 leader 激活时自动重建 Engine 运行态（消除重启需人工 resync） | 新增 | 已完成 |
 | 2026-12-14 | v1.41.2 | 修复空闲队列 Gauge 指标不刷新 + 真机端到端验证 7 组指标 | 修复 | 已完成 |
 | 2026-12-14 | v1.41.0 | P4-6 ACD 指标埋点 Prometheus（撮合/等待/溢出/放弃/坐席状态） | 新增 | 已完成 |
 | 2026-12-14 | v1.40.0 | P4-5 前端技能组批量绑定坐席（坐席归属抽屉单选改多选） | 新增 | 已完成 |
@@ -45,6 +46,37 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.42.0（2026-12-14）
+
+**P4-7 leader 激活时自动重建 Engine 运行态**（提交 `6d98f15`）
+
+### 背景
+v1.41.2 真机验证暴露一处运维陷阱：进程重启后 Redis 中的 `acd:queues` 索引不会自动从 DB 恢复。该索引为空时，`matchLoop` 没有队列可遍历，撮合循环空转、日志无任何异常、`/metrics` 也无业务序列——表现是「服务活着但不干活」，只能靠人工调用 `POST /api/v1/acd/resync` 恢复。
+
+### 新增
+- 【Dispatcher】`onBecomeLeader func(context.Context)` 字段 + `WithLeaderResync(fn)` Option。
+- 【Dispatcher】`refreshLeader` 在 `isLeader` 由 `false → true` 时**异步**触发回调（`go func`），避免耗时的 DB 查询阻塞租约续期；完成后打印 `cost`。
+- 【Service】`ServiceContext` 注入 `skillService.ResyncRuntime(ctx, nil, nil)` 全量重建，回执日志含 `items` / `failed` / `cost`。
+
+### 设计要点
+- 仅在**任期切换**（false→true）时触发，续租成功不重复执行，避免每 10s 跑一次全量。
+- `ResyncAll` 只写 queue skills / routes / config / overflows，**不动 `waiting` 队列**，因此对正在排队的呼叫无副作用，重复执行安全。
+- 主备切换时新 leader 同样会重建，保证接管后立即可撮合。
+
+### 真机验证（`192.168.100.130` 环境，全程未人工调 resync）
+```
+acd leader changed instance=opensmarty:30248 leader=true
+acd leader resync ok items=11 failed=0 cost=40ms
+acd leader resync done instance=opensmarty:30248 cost=42ms
+
+fspbx_acd_match_total{queue="q-sales",result="empty"} 9
+fspbx_acd_agents{queue="q-sales",status="ready"} 0
+fspbx_acd_queue_waiting{queue="q-sales"} 0
+```
+`go build` / `go vet` / `go test` 全绿。
 
 ---
 
