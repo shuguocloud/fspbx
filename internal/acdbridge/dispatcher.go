@@ -167,9 +167,9 @@ func (d *Dispatcher) Stop() {
 	close(d.stopCh)
 }
 
-// loop 消费 ESL 事件直到 Stop；每 5 秒释放话后处理超时坐席与等待超时呼叫，每 60 秒兜底对账。
+// loop 消费 ESL 事件直到 Stop；每 5 秒释放话后处理超时坐席、撮合等待呼叫与等待超时溢出，每 60 秒兜底对账。
 func (d *Dispatcher) loop() {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	reconcileTicker := time.NewTicker(time.Minute)
 	defer reconcileTicker.Stop()
@@ -186,6 +186,8 @@ func (d *Dispatcher) loop() {
 			d.refreshLeader(context.Background())
 		case <-ticker.C:
 			if d.leaderActive() {
+				// 2s 周期：撮合 → 释放超时 → 溢出（撮合优先，匹配后再清理）
+				d.matchLoop(context.Background())
 				d.sweepWrapUp(context.Background())
 				d.sweepWaiting(context.Background())
 			}
@@ -253,6 +255,81 @@ func (d *Dispatcher) sweepWaiting(ctx context.Context) {
 			"ts":       time.Now().UnixMilli(),
 		})
 		d.notifyStat(ctx, item.QueueNo)
+	}
+
+	// P4-1：溢出处理后，被转移的呼叫可能进入新队列；新队列立即触发撮合一次
+	// （正常匹配在 matchLoop 里轮询，但这里补一次让转移后立即有机会被撮合）
+	for _, item := range expired {
+		if item.OverflowRuleId > 0 && item.OverflowTargetType == "queue" {
+			d.matchOne(ctx, item.OverflowTarget)
+		}
+	}
+}
+
+// matchLoop 遍历所有已注册队列触发撮合循环。
+// 每轮每个队列最多撮合 N 次（默认 1），避免 Lua 脚本在 Redis 侧忙等太久。
+// leader 模式下仅 leader 执行（单实例/测试默认全量执行）。
+func (d *Dispatcher) matchLoop(ctx context.Context) {
+	if !d.leaderActive() {
+		return
+	}
+	queues, err := d.engine.ListQueues(ctx)
+	if err != nil {
+		if err != acd.ErrDisabled {
+			logx.Errorf("acd match list queues err=%v", err)
+		}
+		return
+	}
+	for _, q := range queues {
+		d.matchOne(ctx, q)
+	}
+}
+
+// matchOne 对单个队列触发一次撮合，成功则广播 match_success。
+// 最多连撮合 matchBatch 次，避免等待队列积压时单 tick 撮合量不足。
+const matchBatch = 3
+
+func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
+	for i := 0; i < matchBatch; i++ {
+		res, err := d.engine.Match(ctx, queueNo)
+		if err != nil {
+			if err != acd.ErrDisabled && err != acd.ErrQueueDisabled {
+				logx.Errorf("acd match queue=%s err=%v", queueNo, err)
+			}
+			return
+		}
+		if !res.Matched {
+			return
+		}
+		logx.Infof("acd match success queue=%s call=%s agent=%s", queueNo, res.CallUuid, res.AgentNo)
+
+		// 算 waitMs：call 跟踪里的 enqueueAt → now
+		var enqueueAt int64
+		if info, err := d.engine.GetCall(ctx, res.CallUuid); err == nil && info != nil {
+			enqueueAt = info.EnqueueAt
+		}
+		waitMs := int64(0)
+		if enqueueAt > 0 {
+			waitMs = time.Now().UnixMilli() - enqueueAt
+		}
+
+		d.broadcast(map[string]interface{}{
+			"type":      "match_success",
+			"queueNo":   queueNo,
+			"callUuid":  res.CallUuid,
+			"agentNo":   res.AgentNo,
+			"enqueueAt": enqueueAt,
+			"waitMs":    waitMs,
+			"ts":        time.Now().UnixMilli(),
+		})
+		// 撮合成功 → 坐席状态已由 Engine.Match 内部更新 → 广播 AgentState
+		if d.hub != nil {
+			if st, err := d.engine.GetAgentState(ctx, res.AgentNo); err == nil && st != nil {
+				d.hub.NotifyAgentState(*st)
+			}
+		}
+		// 撮合成功 → 更新队列运行态
+		d.notifyStat(ctx, queueNo)
 	}
 }
 
