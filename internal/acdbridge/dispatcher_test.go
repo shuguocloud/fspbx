@@ -162,6 +162,107 @@ func TestHangupBridgeLegFallback(t *testing.T) {
 	}
 }
 
+// TestHangupNoAnswerRequeuesCaller 坐席未接听就挂断（origination 腿带 pbx_call_uuid）时：
+// 坐席回空闲，且仍在 park 的主叫必须重新入队等待其他坐席（P4-4c）。
+func TestHangupNoAnswerRequeuesCaller(t *testing.T) {
+	d, engine, ctx := newTestDispatcher(t)
+
+	if err := engine.SetAgentState(ctx, acd.AgentState{AgentNo: "a1", Status: acd.StatusIdle}); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	if _, err := engine.Enqueue(ctx, "600", "leg-A", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if err := engine.BindCallAgent(ctx, "leg-A", "600", "a1"); err != nil {
+		t.Fatalf("bind agent: %v", err)
+	}
+	if err := engine.SetAgentState(ctx, acd.AgentState{AgentNo: "a1", Status: acd.StatusBusy}); err != nil {
+		t.Fatalf("set agent busy: %v", err)
+	}
+
+	// 坐席腿挂断：unique-id 是坐席腿，靠 originate 注入的 variable_pbx_call_uuid 回溯主叫
+	d.HandleEvent(ctx, esl.Event{
+		Name: "CHANNEL_HANGUP_COMPLETE",
+		Headers: map[string]string{
+			"unique-id":              "leg-agent",
+			"variable_pbx_call_uuid": "leg-A",
+		},
+	})
+
+	st, err := engine.GetAgentState(ctx, "a1")
+	if err != nil || st == nil || st.Status != acd.StatusIdle {
+		t.Fatalf("agent should be idle after no-answer: %+v err=%v", st, err)
+	}
+
+	info, err := engine.GetCall(ctx, "leg-A")
+	if err != nil {
+		t.Fatalf("get call: %v", err)
+	}
+	if info == nil {
+		t.Fatal("caller should be requeued (call tracked again), got nil")
+	}
+	if info.AgentNo != "" {
+		t.Fatalf("requeued caller should have no agent, got %q", info.AgentNo)
+	}
+	if info.QueueNo != "600" {
+		t.Fatalf("requeued caller queue = %q, want 600", info.QueueNo)
+	}
+}
+
+// TestHangupAfterBridgeNoRequeue 坐席已接听（收到 CHANNEL_BRIDGE）后挂断：
+// 正常结束，不得把主叫重新入队（P4-4c）。
+func TestHangupAfterBridgeNoRequeue(t *testing.T) {
+	d, engine, ctx := newTestDispatcher(t)
+
+	if err := engine.SetAgentState(ctx, acd.AgentState{AgentNo: "a1", Status: acd.StatusIdle}); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	if _, err := engine.Enqueue(ctx, "600", "leg-A", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if err := engine.BindCallAgent(ctx, "leg-A", "600", "a1"); err != nil {
+		t.Fatalf("bind agent: %v", err)
+	}
+	if err := engine.SetAgentState(ctx, acd.AgentState{AgentNo: "a1", Status: acd.StatusBusy}); err != nil {
+		t.Fatalf("set agent busy: %v", err)
+	}
+
+	// 坐席接听 → 桥接成功
+	d.HandleEvent(ctx, esl.Event{
+		Name: "CHANNEL_BRIDGE",
+		Headers: map[string]string{
+			"unique-id":              "leg-agent",
+			"variable_pbx_call_uuid": "leg-A",
+		},
+	})
+
+	if !d.takeBridged("leg-A") {
+		t.Fatal("call should be marked bridged after CHANNEL_BRIDGE")
+	}
+	// 标记被取走，重新打上以便让随后的挂断走「已桥接」分支
+	d.markBridged("leg-A")
+
+	d.HandleEvent(ctx, esl.Event{
+		Name: "CHANNEL_HANGUP_COMPLETE",
+		Headers: map[string]string{
+			"unique-id":              "leg-agent",
+			"variable_pbx_call_uuid": "leg-A",
+		},
+	})
+
+	st, err := engine.GetAgentState(ctx, "a1")
+	if err != nil || st == nil || st.Status != acd.StatusIdle {
+		t.Fatalf("agent should be idle after bridged hangup: %+v err=%v", st, err)
+	}
+	info, err := engine.GetCall(ctx, "leg-A")
+	if err != nil {
+		t.Fatalf("get call: %v", err)
+	}
+	if info != nil {
+		t.Fatalf("bridged call must not be requeued, got %+v", info)
+	}
+}
+
 // fakeESL 模拟 ESL 查询，用于断线对账用例（R3）。
 type fakeESL struct {
 	channels string
@@ -182,7 +283,7 @@ func (f *fakeESL) Api(_ context.Context, command string) (string, error) {
 	return "", nil
 }
 
-func (f *fakeESL) SetOnConnect(func()) {}
+func (f *fakeESL) SetOnConnect(func())                               {}
 func (f *fakeESL) Bgapi(_ context.Context, _ string) (string, error) { return "OK job-uuid=fake", nil }
 
 // TestSyncFromFSRecoversMissedEnqueue 验证断线期间丢失的入队事件可通过 FS 实际通道补偿（R3）。

@@ -1,4 +1,4 @@
-﻿// Package acdbridge 把 FreeSWITCH ESL 事件桥接到 ACD 引擎。
+// Package acdbridge 把 FreeSWITCH ESL 事件桥接到 ACD 引擎。
 //
 // 职责（选型差距表 P0 补齐项）：
 //  1. 呼叫进入队列 → 自动入队（订阅 CHANNEL_PARK 或自定义事件 pbx::queue_enter）
@@ -92,17 +92,23 @@ type Dispatcher struct {
 	origMu      sync.Mutex
 	origTraces  map[string]originateTrace // jobUUID → trace
 	origTimeout time.Duration             // originate 超时（坐席未接+桥接超时后回滚）
+
+	// P4-4c：已桥接呼叫（callUuid → 桥接时间）。
+	// 用于区分「坐席已接听后的正常挂断」与「坐席未接听（拒接/振铃超时）就挂断」：
+	// 前者直接结束；后者需把仍在 park 的主叫重新入队，交给其他坐席撮合。
+	bridgedMu    sync.Mutex
+	bridgedCalls map[string]time.Time
 }
 
 // originateTrace 一条 bgapi originate 的追踪上下文。
 type originateTrace struct {
-	JobUUID    string    `json:"jobUuid"`
-	CallUuid   string    `json:"callUuid"`
-	AgentNo    string    `json:"agentNo"`
-	Extension  string    `json:"extension"`
-	QueueNo    string    `json:"queueNo"`
-	CreatedAt  time.Time `json:"createdAt"`
-	Resolved   bool      `json:"resolved"`   // true 表示已收到 BACKGROUND_JOB 或已桥接/已回滚
+	JobUUID   string    `json:"jobUuid"`
+	CallUuid  string    `json:"callUuid"`
+	AgentNo   string    `json:"agentNo"`
+	Extension string    `json:"extension"`
+	QueueNo   string    `json:"queueNo"`
+	CreatedAt time.Time `json:"createdAt"`
+	Resolved  bool      `json:"resolved"` // true 表示已收到 BACKGROUND_JOB 或已桥接/已回滚
 }
 
 // NewDispatcher 创建分发器。events 可为 nil（ESL 未启用时）。
@@ -119,6 +125,7 @@ func NewDispatcher(engine *acd.Engine, hub *ws.Hub, agents AgentBinding, events 
 		syncMax:       200,
 		origTraces:    make(map[string]originateTrace),
 		origTimeout:   90 * time.Second,
+		bridgedCalls:  make(map[string]time.Time),
 	}
 	for _, opt := range opts {
 		opt(d)
@@ -395,9 +402,10 @@ func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, exte
 		return "skipped", ""
 	}
 	// execute_on_answer 用单引号或转义：FreeSWITCH ESL 里 {xxx,yyy} 大括号语法
+	// pbx_call_uuid：把主叫通道 UUID 写到坐席腿，坐席腿挂断事件靠它回溯到原始呼叫（P4-4c）
 	cmd := fmt.Sprintf(
-		"originate {execute_on_answer='uuid_bridge %s $${origination_uuid}',pbx_agent_no=%s,origination_caller_id_number=%s}sofia/internal/%s",
-		callUuid, agentNo, callUuid, extension,
+		"originate {execute_on_answer='uuid_bridge %s $${origination_uuid}',pbx_agent_no=%s,pbx_call_uuid=%s,origination_caller_id_number=%s}sofia/internal/%s",
+		callUuid, agentNo, callUuid, callUuid, extension,
 	)
 	ctx2, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -515,13 +523,13 @@ func (d *Dispatcher) rollbackOriginate(ctx context.Context, trace originateTrace
 
 	// 4. WS 广播
 	d.broadcast(map[string]interface{}{
-		"type":            "match_originate_failed",
-		"queueNo":         trace.QueueNo,
-		"callUuid":        trace.CallUuid,
-		"agentNo":         trace.AgentNo,
-		"agentExtension":  trace.Extension,
-		"reason":          reason,
-		"ts":              time.Now().UnixMilli(),
+		"type":           "match_originate_failed",
+		"queueNo":        trace.QueueNo,
+		"callUuid":       trace.CallUuid,
+		"agentNo":        trace.AgentNo,
+		"agentExtension": trace.Extension,
+		"reason":         reason,
+		"ts":             time.Now().UnixMilli(),
 	})
 	if d.hub != nil {
 		if st, err := d.engine.GetAgentState(ctx, trace.AgentNo); err == nil && st != nil {
@@ -554,6 +562,16 @@ func (d *Dispatcher) sweepOriginateTimeout(ctx context.Context) {
 		logx.Infof("acd originate TIMEOUT agent=%s call=%s job=%s", tr.AgentNo, tr.CallUuid, tr.JobUUID)
 		d.rollbackOriginate(ctx, tr, "timeout_after_"+d.origTimeout.String())
 	}
+
+	// 清理过期桥接标记（正常挂断会主动 takeBridged 移除，这里兜底异常场景防内存泄漏）
+	cutoff := now.Add(-2 * time.Hour)
+	d.bridgedMu.Lock()
+	for callUuid, at := range d.bridgedCalls {
+		if at.Before(cutoff) {
+			delete(d.bridgedCalls, callUuid)
+		}
+	}
+	d.bridgedMu.Unlock()
 }
 
 // syncFromFS 断线重连/定时兜底对账（R3）：
@@ -715,6 +733,8 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev esl.Event) {
 	switch ev.Name {
 	case "CHANNEL_HANGUP_COMPLETE":
 		d.onHangup(ctx, ev)
+	case "CHANNEL_BRIDGE":
+		d.onBridge(ctx, ev)
 	case "CHANNEL_PARK":
 		// 约定：dialplan 先 set pbx_queue_no=600，再 playback + park
 		if queueNo := headerVar(ev, "pbx_queue_no"); queueNo != "" {
@@ -769,12 +789,17 @@ func (d *Dispatcher) onQueueEnter(ctx context.Context, queueNo, caller, callUuid
 
 // onHangup 挂断自动恢复：释放坐席回空闲并重新加入队列。
 // 桥接/转接场景下 B 腿挂断事件的 unique-id 与入队时不一致，
-// 依次尝试当前腿、variable_bridge_uuid、variable_signal_bond 反查跟踪记录（审计 011）。
+// 依次尝试当前腿、variable_bridge_uuid、variable_signal_bond、variable_pbx_call_uuid 反查跟踪记录（审计 011）。
+// 其中 variable_pbx_call_uuid 由 originate 注入，用于「坐席未接听就挂断」时回溯主叫（P4-4c）。
 func (d *Dispatcher) onHangup(ctx context.Context, ev esl.Event) {
+	// bridge_uuid 只在桥接成功后由 FreeSWITCH 写入，存在即说明坐席已接听（强证据，不依赖内存标记）
+	bridgedByEvent := headerVar(ev, "bridge_uuid") != ""
+
 	legs := []string{
 		uniqueID(ev),
 		headerVar(ev, "bridge_uuid"),
 		headerVar(ev, "signal_bond"),
+		headerVar(ev, "pbx_call_uuid"),
 	}
 	seen := make(map[string]bool, len(legs))
 	for _, callUuid := range legs {
@@ -789,7 +814,7 @@ func (d *Dispatcher) onHangup(ctx context.Context, ev esl.Event) {
 			continue
 		}
 		if found {
-			d.handleCallEnd(ctx, info, callUuid)
+			d.handleCallEnd(ctx, info, callUuid, bridgedByEvent)
 			return
 		}
 		// 未跟踪的腿也要兜底清理等待队列，并按队列累计「放弃」计数
@@ -813,7 +838,10 @@ func (d *Dispatcher) cleanupWaiting(ctx context.Context, callUuid string) {
 }
 
 // handleCallEnd 根据跟踪记录结束一通呼叫：排队中记放弃，已分配则释放坐席。
-func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, callUuid string) {
+// bridgedByEvent 表示挂断事件自带 bridge_uuid（已接听强证据）。
+// 若坐席从未接听（既无 bridge_uuid，也无 CHANNEL_BRIDGE 标记）就挂断，
+// 主叫仍在 park，需要重新入队等待其他坐席（P4-4c）。
+func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, callUuid string, bridgedByEvent bool) {
 	if info.AgentNo == "" {
 		// 排队中被挂断：累计放弃数并刷新队列统计
 		logx.Infof("acd call abandoned queue=%s call=%s", info.QueueNo, callUuid)
@@ -821,6 +849,9 @@ func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, call
 		d.notifyStat(ctx, info.QueueNo)
 		return
 	}
+
+	// 内存桥接标记（CHANNEL_BRIDGE 时置位）作为补充证据，事件 bridge_uuid 优先级更高
+	bridged := bridgedByEvent || d.takeBridged(callUuid)
 
 	state, err := d.engine.ReleaseAgent(ctx, info.AgentNo)
 	if err != nil {
@@ -845,7 +876,7 @@ func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, call
 		}
 	}
 
-	logx.Infof("acd agent released agent=%s status=%s queue=%s call=%s", info.AgentNo, acd.StatusName(state.Status), info.QueueNo, callUuid)
+	logx.Infof("acd agent released agent=%s status=%s queue=%s call=%s bridged=%v", info.AgentNo, acd.StatusName(state.Status), info.QueueNo, callUuid, bridged)
 	if d.hub != nil {
 		d.hub.NotifyAgentState(*state)
 	}
@@ -854,9 +885,97 @@ func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, call
 		"queueNo":  info.QueueNo,
 		"agentNo":  info.AgentNo,
 		"callUuid": callUuid,
+		"bridged":  bridged,
 		"ts":       time.Now().UnixMilli(),
 	})
+
+	// 坐席未接听就挂断（拒接/振铃超时）：主叫仍在 park，重新入队交给其他坐席撮合
+	if !bridged {
+		d.requeueCaller(ctx, info, callUuid)
+	}
 	d.notifyStat(ctx, info.QueueNo)
+}
+
+// requeueCaller 坐席未接听时把仍在 park 的主叫重新入队（P4-4c）。
+func (d *Dispatcher) requeueCaller(ctx context.Context, info *acd.CallInfo, callUuid string) {
+	if info.QueueNo == "" {
+		return
+	}
+	position, err := d.engine.Enqueue(ctx, info.QueueNo, callUuid, info.Caller)
+	if err != nil {
+		logx.Errorf("acd caller requeue failed queue=%s call=%s err=%v", info.QueueNo, callUuid, err)
+		return
+	}
+	logx.Infof("acd caller requeued after no-answer queue=%s call=%s position=%d", info.QueueNo, callUuid, position)
+	d.broadcast(map[string]interface{}{
+		"type":     "caller_requeued",
+		"queueNo":  info.QueueNo,
+		"callUuid": callUuid,
+		"caller":   info.Caller,
+		"position": position,
+		"ts":       time.Now().UnixMilli(),
+	})
+}
+
+// markBridged 标记呼叫已桥接（坐席接听成功）。
+func (d *Dispatcher) markBridged(callUuid string) {
+	if callUuid == "" {
+		return
+	}
+	d.bridgedMu.Lock()
+	d.bridgedCalls[callUuid] = time.Now()
+	d.bridgedMu.Unlock()
+}
+
+// takeBridged 取出并移除桥接标记，返回该呼叫是否曾桥接。
+func (d *Dispatcher) takeBridged(callUuid string) bool {
+	if callUuid == "" {
+		return false
+	}
+	d.bridgedMu.Lock()
+	defer d.bridgedMu.Unlock()
+	_, ok := d.bridgedCalls[callUuid]
+	delete(d.bridgedCalls, callUuid)
+	return ok
+}
+
+// onBridge 坐席接听并桥接成功：标记已桥接、结束对应 originate 追踪并广播。
+func (d *Dispatcher) onBridge(ctx context.Context, ev esl.Event) {
+	// 坐席腿带 pbx_call_uuid，主叫腿带 bridge_uuid，两者任一都可回溯到原始呼叫
+	callUuid := firstNonEmpty(
+		headerVar(ev, "pbx_call_uuid"),
+		headerVar(ev, "bridge_uuid"),
+	)
+	if callUuid == "" {
+		return
+	}
+
+	d.markBridged(callUuid)
+	agentNo, queueNo := d.resolveOrigTrace(callUuid)
+
+	logx.Infof("acd call bridged call=%s agent=%s queue=%s", callUuid, agentNo, queueNo)
+	d.broadcast(map[string]interface{}{
+		"type":     "match_bridged",
+		"queueNo":  queueNo,
+		"callUuid": callUuid,
+		"agentNo":  agentNo,
+		"ts":       time.Now().UnixMilli(),
+	})
+	d.notifyStat(ctx, queueNo)
+}
+
+// resolveOrigTrace 按 callUuid 找到对应 originate 追踪并标记已 resolved，返回 agentNo/queueNo。
+func (d *Dispatcher) resolveOrigTrace(callUuid string) (string, string) {
+	d.origMu.Lock()
+	defer d.origMu.Unlock()
+	for jobUUID, tr := range d.origTraces {
+		if tr.CallUuid == callUuid && !tr.Resolved {
+			tr.Resolved = true
+			d.origTraces[jobUUID] = tr
+			return tr.AgentNo, tr.QueueNo
+		}
+	}
+	return "", ""
 }
 
 // notifyStat 刷新并广播队列统计。

@@ -10,7 +10,7 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.33.0（2026-12-13）
+### 当前版本：v1.39.0（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
@@ -32,11 +32,53 @@
 ### 最近 5 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.39.0 | P4-4c 撮合状态机闭环：坐席腿挂断回溯 + CHANNEL_BRIDGE + 未接听主叫重新入队 | 修复 | 已完成 |
 | 2026-12-13 | v1.33.0 | 运维工具：`POST /api/v1/acd/resync` 从 DB 全量重建 Engine Redis 运行态 | 新增 | 已完成 |
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
 | 2026-12-13 | v1.29.0 | P3-2 网关/路由/呼叫转移：LCR 自动 reloadxml + 呼叫转移规则 CRUD | 新增 | 已完成 |
+
+---
+
+## v1.39.0（2026-12-14）
+
+**P4-4c 撮合状态机闭环：坐席腿挂断回溯 + `CHANNEL_BRIDGE` + 未接听主叫重新入队**
+
+### 背景
+v1.34.0~v1.38.0 打通了「自动撮合 → `esl.Bgapi originate` 呼叫坐席 → 失败回滚/超时兜底」链路。但存在一个高危空洞：
+
+坐席**振铃超时/拒接**时，`origination` 腿的 `unique-id` 与主叫 `callUuid` 不同，且此时尚未桥接、没有 `bridge_uuid`。原 `onHangup` 的三个候选 key 全部落空 → 坐席永久卡在 `busy`、主叫永久 `park`，只能等 90s `sweepOriginateTimeout` 兜底，且兜底是「挂断主叫」而非「转给其他坐席」。
+
+### 新增
+- 【Dispatcher】`internal/acdbridge/dispatcher.go`
+  - `originate` 命令注入 `pbx_call_uuid=<callUuid>` 通道变量，把主叫 UUID 带到坐席腿。
+  - `onHangup` 候选腿增加 `variable_pbx_call_uuid`，坐席腿挂断时可靠回溯到原始呼叫。
+  - 新增 `onBridge`（处理 `CHANNEL_BRIDGE`）：`markBridged` + `resolveOrigTrace`（标记 originate trace 已 resolved，避免 90s 误回滚）+ 广播 `match_bridged`。
+  - 新增 `requeueCaller`：坐席未接听时把仍在 park 的主叫**重新入队**，交给其他坐席继续撮合，广播 `caller_requeued`。
+  - 新增 `bridgedCalls`（callUuid → 桥接时间）与 `markBridged` / `takeBridged`，`sweepOriginateTimeout` 内顺带清理 2h 前残留，防内存泄漏。
+
+### 修改
+- 【Dispatcher】`handleCallEnd` 签名增加 `bridgedByEvent`，按「是否已接听」分流：
+  - **已接听**（挂断事件自带 `bridge_uuid`，或收到过 `CHANNEL_BRIDGE`）→ 正常结束，清理坐席。
+  - **未接听** → 释放坐席 + 主叫重新入队。
+  - 判定优先采用事件的 `bridge_uuid`（FreeSWITCH 桥接后才写入，强证据，不依赖进程内标记的存活）。
+- 【前端】`fspbx-app/src/views/skill/monitor.vue` 实时事件流新增 `match_bridged`（✅ 已接通）与 `caller_requeued`（🔁 主叫重排队）两类事件展示。
+
+### 验证
+- `go build ./...` ✅、`go vet ./...` ✅、`go test ./...` ✅ 全通过。
+- 新增单测（真实 Redis，不可用自动 skip）：
+  - `TestHangupNoAnswerRequeuesCaller`：坐席腿挂断（仅 `pbx_call_uuid`）→ 坐席回 `idle` + 主叫重新入队（`AgentNo` 为空、`QueueNo=600`）。
+  - `TestHangupAfterBridgeNoRequeue`：先 `CHANNEL_BRIDGE` 再挂断 → 坐席回 `idle` 且主叫**不**重新入队。
+  - 回归 `TestHangupBridgeLegFallback`（带 `bridge_uuid` 的已桥接挂断）仍通过，日志 `bridged=true`。
+
+### 状态机三条出口（本次补齐后完整）
+```
+撮合成功 → originate 坐席
+  ├─ 坐席接听 → CHANNEL_BRIDGE → bridged=true → 挂断正常结束
+  ├─ 坐席未接听 → 坐席腿挂断(pbx_call_uuid) → bridged=false → 主叫重新入队
+  └─ bgapi 失败/90s 超时 → rollbackOriginate（释放坐席+释放主叫+广播）
+```
 
 ---
 
