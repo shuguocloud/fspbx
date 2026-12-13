@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.43.0（2026-12-14）
+### 当前版本：v1.44.0（2026-12-14）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 64 | 2 |
 | 修改 | 27 | 0 |
-| 修复 | 25 | 0 |
+| 修复 | 26 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **124** | **2** |
+| **合计** | **125** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
@@ -32,6 +32,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.44.0 | 修复真机联调暴露的 3 个 originate 链路缺陷（job 解析 / 过早 resolved / uuid_kill） | 修复 | 已完成 |
 | 2026-12-14 | v1.43.0 | P4-8 运维监控配置：Grafana dashboard + Prometheus 告警规则 | 新增 | 已完成 |
 | 2026-12-14 | v1.42.0 | P4-7 leader 激活时自动重建 Engine 运行态（消除重启需人工 resync） | 新增 | 已完成 |
 | 2026-12-14 | v1.41.2 | 修复空闲队列 Gauge 指标不刷新 + 真机端到端验证 7 组指标 | 修复 | 已完成 |
@@ -47,6 +48,49 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.44.0（2026-12-14）
+
+**修复真机联调暴露的 3 个 originate 链路缺陷**（提交 `9740a77`）
+
+### 验证方式
+环境无任何 SIP 分机注册（`sofia status profile internal reg` 返回 0），无法真实拨号。改为向 Redis 注入「就绪坐席 + 排队呼叫」，让 dispatcher 真实撮合并发起 originate，借分机不存在必然失败的特性验证回滚链路。
+
+### 缺陷 1：job UUID 解析不匹配真实返回格式
+`originateAgent` 只识别小写 `job-uuid=`，而 FreeSWITCH 实际返回 `+OK Job-UUID: 4c4d7837-...`（大写 + 冒号）。结果 jobUUID 恒为空，追踪表未登记，后续 `BACKGROUND_JOB` 无法关联，回滚永不触发。
+
+**修复**：改为大小写无关匹配，并兼容 `:` / `=` / `<...>` 三种分隔形式。
+
+### 缺陷 2：bgapi `+OK` 被误判为「坐席已接听」
+`onBackgroundJob` 收到非 `-ERR` 即标记 `Resolved = true`。但 `+OK` 只表示命令被 FreeSWITCH 接受，不代表呼叫接通。追踪被提前关闭后，90s 超时兜底不再处理该呼叫，坐席永久停在 `busy`。
+
+**修复**：不再在此处标记 resolved，改由 `CHANNEL_BRIDGE → onBridge → resolveOrigTrace` 确认真实接通；未接通则由 `sweepOriginateTimeout` 兜底回滚。
+
+### 缺陷 3：回滚使用不存在的 `uuid_hangup` 命令
+实测对比：
+```
+uuid_hangup → -ERR uuid_hangup Command not found!
+uuid_kill   → -ERR No such channel!          （命令有效）
+```
+原代码导致回滚时 parked 主叫无法被挂断，在真实环境会造成主叫永久停留在 park。
+
+**修复**：改用 `uuid_kill`，并对 `-ERR No such channel` 降级为 info 日志（通道已自行挂断属正常）。
+
+### 附带加固
+`sweepOriginateTimeout` 新增 `isBridged` 判断：已桥接的通话持续超过 90s 属正常业务，不得被误判为 originate 超时而回滚。
+
+### 真机验证结果
+```
+04:16:05  acd match success queue=q-sales call=e2e-call-0001 agent=a1001
+04:16:05  acd originate queued ... job=8d7a113e-...        ← 缺陷1 已修复
+04:16:05  acd originate bgapi accepted ...                  ← 缺陷2 已修复
+04:17:37  acd originate TIMEOUT ...                         ← 90s 兜底生效
+04:17:37  acd originate ROLLBACK agent=a1001 reason=timeout_after_1m30s
+          agent-runtimes: a1001 status 2 → 1（回归 idle）    ← 坐席成功释放
+```
+`go build` / `go vet` / `go test` 全绿。
 
 ---
 
