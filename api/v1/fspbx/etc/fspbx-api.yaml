@@ -9,6 +9,13 @@ MaxBytes: 104857600
 Timeout: 30000
 CorsAllowOrigins: ["http://127.0.0.1:8080"]
 
+# Prometheus 指标暴露（ACD 撮合/溢出/坐席状态等，前缀 fspbx_acd_）
+# 配好 Host 后由 go-zero 在 Host:Port + Path 起独立抓取端点；Host 留空则完全关闭（打点自动 no-op）
+Prometheus:
+  Host: 0.0.0.0
+  Port: 9101
+  Path: /metrics
+
 # jwtAuth（自定义 JWT，不走 go-zero RestConf.Auth 内置鉴权）
 JwtAuth:
   AccessSecret: change-me-to-a-random-secret

@@ -279,6 +279,11 @@ func (d *Dispatcher) sweepWaiting(ctx context.Context) {
 
 	for _, item := range expired {
 		logx.Infof("acd waiting timeout queue=%s call=%s waited=%dms", item.QueueNo, item.CallUuid, item.WaitedMs)
+		if item.OverflowRuleId > 0 {
+			metricsOverflow(item.QueueNo, item.OverflowType)
+		} else {
+			metricsAbandon(item.QueueNo)
+		}
 		d.broadcast(map[string]interface{}{
 			"type":     "call_timeout",
 			"queueNo":  item.QueueNo,
@@ -328,12 +333,15 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 		if err != nil {
 			if err != acd.ErrDisabled && err != acd.ErrQueueDisabled {
 				logx.Errorf("acd match queue=%s err=%v", queueNo, err)
+				metricsMatchResult(queueNo, "error")
 			}
 			return
 		}
 		if !res.Matched {
+			metricsMatchResult(queueNo, "empty")
 			return
 		}
+		metricsMatchResult(queueNo, "success")
 		logx.Infof("acd match success queue=%s call=%s agent=%s", queueNo, res.CallUuid, res.AgentNo)
 
 		// 算 waitMs：call 跟踪里的 enqueueAt → now
@@ -345,6 +353,7 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 		if enqueueAt > 0 {
 			waitMs = time.Now().UnixMilli() - enqueueAt
 		}
+		metricsMatchWait(queueNo, waitMs)
 
 		d.broadcast(map[string]interface{}{
 			"type":      "match_success",
@@ -373,6 +382,7 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 		}
 
 		// 补推一条 originate 结果事件（方便前端监控面板看撮合后的呼叫是否真发起）
+		metricsOriginate(originateStatus)
 		d.broadcast(map[string]interface{}{
 			"type":             "match_originate",
 			"queueNo":          queueNo,
@@ -489,6 +499,7 @@ func (d *Dispatcher) onBackgroundJob(ctx context.Context, ev esl.Event) {
 // rollbackOriginate originate 失败后回滚：释放 agent / 清理 call 跟踪 / hangup parked 主叫 / 广播事件。
 // 由 onBackgroundJob（bgapi 异步回调）或 sweepOriginateTimeout（超时兜底）调用。
 func (d *Dispatcher) rollbackOriginate(ctx context.Context, trace originateTrace, reason string) {
+	metricsOriginate("rollback")
 	logx.Errorf("acd originate ROLLBACK agent=%s call=%s queue=%s reason=%s",
 		trace.AgentNo, trace.CallUuid, trace.QueueNo, reason)
 
@@ -846,6 +857,7 @@ func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, call
 		// 排队中被挂断：累计放弃数并刷新队列统计
 		logx.Infof("acd call abandoned queue=%s call=%s", info.QueueNo, callUuid)
 		_ = d.engine.RecordAbandoned(ctx, info.QueueNo, 1)
+		metricsAbandon(info.QueueNo)
 		d.notifyStat(ctx, info.QueueNo)
 		return
 	}
@@ -980,11 +992,16 @@ func (d *Dispatcher) resolveOrigTrace(callUuid string) (string, string) {
 
 // notifyStat 刷新并广播队列统计。
 func (d *Dispatcher) notifyStat(ctx context.Context, queueNo string) {
-	if queueNo == "" || d.hub == nil {
+	if queueNo == "" {
 		return
 	}
 	stat, err := d.engine.QueueStat(ctx, queueNo)
 	if err != nil {
+		return
+	}
+	// 指标刷新不依赖 WS：即使 hub 未启用也更新 Gauge，便于 Prometheus 抓取
+	metricsQueueSnapshot(queueNo, stat.Waiting, stat.ReadyAgents, stat.BusyAgents, stat.PausedAgents)
+	if d.hub == nil {
 		return
 	}
 	d.hub.NotifyQueueStat(*stat)

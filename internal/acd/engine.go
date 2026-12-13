@@ -1363,14 +1363,15 @@ func (e *Engine) WaitingCalls(ctx context.Context, queueNo string, limit int64) 
 
 // ExpiredCall 一条等待超时/溢出的呼叫。
 type ExpiredCall struct {
-	QueueNo          string `json:"queueNo"`
-	CallUuid         string `json:"callUuid"`
-	Caller           string `json:"caller"`
-	WaitedMs         int64  `json:"waitedMs"`
+	QueueNo  string `json:"queueNo"`
+	CallUuid string `json:"callUuid"`
+	Caller   string `json:"caller"`
+	WaitedMs int64  `json:"waitedMs"`
 	// 溢出相关：若由溢出规则处理则填 RuleId/Action/Target，否则为零值（兜底放弃）
-	OverflowRuleId   uint64 `json:"overflowRuleId,omitempty"`
-	OverflowAction   string `json:"overflowAction,omitempty"`   // transfer/ringback/voicemail
-	OverflowTarget   string `json:"overflowTarget,omitempty"`   // queueNo/extensionNo/...
+	OverflowRuleId     uint64 `json:"overflowRuleId,omitempty"`
+	OverflowType       string `json:"overflowType,omitempty"`       // wait_time/no_agent
+	OverflowAction     string `json:"overflowAction,omitempty"`     // transfer/ringback/voicemail
+	OverflowTarget     string `json:"overflowTarget,omitempty"`     // queueNo/extensionNo/...
 	OverflowTargetType string `json:"overflowTargetType,omitempty"` // queue/ivr/transfer/extension/voicemail
 }
 
@@ -1424,6 +1425,7 @@ func (e *Engine) executeOverflow(ctx context.Context, queueNo, member string, ru
 		CallUuid:           callUuid,
 		Caller:             caller,
 		OverflowRuleId:     rule.Id,
+		OverflowType:       rule.OverflowType,
 		OverflowAction:     rule.Action,
 		OverflowTarget:     rule.TargetNo,
 		OverflowTargetType: rule.TargetType,
@@ -1888,9 +1890,9 @@ func asString(v interface{}) string {
 // EstimateWait 返回队列预计等待秒数（EWT，Erlang-C 近似模型）。
 //
 // 公式：ceil(waiting / max(readyAgents, 1) × avgHandleSec)
-//  - avgHandleSec 取 AvgWaitMs（接通呼叫的平均等待时间）做 proxy，至少 1 秒
-//  - 无就绪坐席时返回队列 max_wait_sec（有配置）或 3600（兜底上限）
-//  - 无等待时返回 0
+//   - avgHandleSec 取 AvgWaitMs（接通呼叫的平均等待时间）做 proxy，至少 1 秒
+//   - 无就绪坐席时返回队列 max_wait_sec（有配置）或 3600（兜底上限）
+//   - 无等待时返回 0
 func (e *Engine) EstimateWait(ctx context.Context, queueNo string) (int64, error) {
 	if err := e.available(); err != nil {
 		return 0, err
