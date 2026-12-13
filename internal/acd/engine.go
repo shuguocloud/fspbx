@@ -1361,16 +1361,97 @@ func (e *Engine) WaitingCalls(ctx context.Context, queueNo string, limit int64) 
 	return out, nil
 }
 
-// ExpiredCall 一条等待超时被溢出的呼叫。
+// ExpiredCall 一条等待超时/溢出的呼叫。
 type ExpiredCall struct {
-	QueueNo  string `json:"queueNo"`
-	CallUuid string `json:"callUuid"`
-	Caller   string `json:"caller"`
-	WaitedMs int64  `json:"waitedMs"`
+	QueueNo          string `json:"queueNo"`
+	CallUuid         string `json:"callUuid"`
+	Caller           string `json:"caller"`
+	WaitedMs         int64  `json:"waitedMs"`
+	// 溢出相关：若由溢出规则处理则填 RuleId/Action/Target，否则为零值（兜底放弃）
+	OverflowRuleId   uint64 `json:"overflowRuleId,omitempty"`
+	OverflowAction   string `json:"overflowAction,omitempty"`   // transfer/ringback/voicemail
+	OverflowTarget   string `json:"overflowTarget,omitempty"`   // queueNo/extensionNo/...
+	OverflowTargetType string `json:"overflowTargetType,omitempty"` // queue/ivr/transfer/extension/voicemail
 }
 
-// ExpireWaiting 扫描各队列等待列表，把超过 max_wait_sec 的呼叫移出等待队列、
-// 清理呼叫跟踪并计入「放弃」，由 Dispatcher 定时调用（审计 022）。
+// hasReadyAgents 队列是否有至少一个 ready（status=1）坐席。
+// 轻量遍历：取 queue:agents ZSET 成员，逐个 HGET status 字段；队列表通常很小（<50），O(n) 可接受。
+func (e *Engine) hasReadyAgents(ctx context.Context, queueNo string) bool {
+	members, err := e.rds.ZrangeCtx(ctx, e.queueAgentsKey(queueNo), 0, -1)
+	if err != nil || len(members) == 0 {
+		return false
+	}
+	for _, agentNo := range members {
+		val, err := e.rds.HgetCtx(ctx, e.agentKey(agentNo), "status")
+		if err != nil || val == "" {
+			continue
+		}
+		if val == "1" { // StatusIdle
+			return true
+		}
+	}
+	return false
+}
+
+// executeOverflow 执行一条溢出规则对一条呼叫的处理。
+// Engine 层只做 Redis 运行态变更：从源队列移除、转移到目标队列（若 action=transfer+target=queue）、清理/更新跟踪记录。
+// 具体的 ESL Originate/Voicemail 由 Dispatcher 拿到返回的 ExpiredCall 后执行。
+func (e *Engine) executeOverflow(ctx context.Context, queueNo, member string, rule QueueOverflow, out *[]ExpiredCall) {
+	// 从源队列 waiting 移除
+	_, _ = e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), member)
+
+	callUuid, caller := member, ""
+	if idx := strings.Index(member, "|"); idx > 0 {
+		callUuid, caller = member[:idx], member[idx+1:]
+	}
+
+	// 转移到目标队列（仅当 action=transfer 且 target_type=queue 时 Engine 可直接处理）
+	if rule.Action == "transfer" && rule.TargetType == "queue" {
+		// 先确保目标队列已注册运行态
+		_ = e.RegisterQueue(ctx, rule.TargetNo)
+		// 加入目标队列 waiting
+		now := nowMs()
+		_, _ = e.rds.ZaddCtx(ctx, e.queueWaitingKey(rule.TargetNo), now, callUuid)
+		// 更新 call 跟踪的 queue_no
+		_ = e.rds.HsetCtx(ctx, e.callKey(callUuid), "queue_no", rule.TargetNo)
+	} else {
+		// ringback / voicemail / transfer 到非 queue → 清理释放，由 Dispatcher 后续做 ESL 动作
+		_, _, _ = e.ReleaseCall(ctx, callUuid)
+	}
+
+	*out = append(*out, ExpiredCall{
+		QueueNo:            queueNo,
+		CallUuid:           callUuid,
+		Caller:             caller,
+		OverflowRuleId:     rule.Id,
+		OverflowAction:     rule.Action,
+		OverflowTarget:     rule.TargetNo,
+		OverflowTargetType: rule.TargetType,
+	})
+}
+
+// handleAbandon 兜底放弃：无匹配溢出规则且超 maxWaitSec。
+func (e *Engine) handleAbandon(ctx context.Context, queueNo, member string, now, enqueuedAtMs int64, out *[]ExpiredCall) {
+	_, _ = e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), member)
+
+	callUuid, caller := member, ""
+	if idx := strings.Index(member, "|"); idx > 0 {
+		callUuid, caller = member[:idx], member[idx+1:]
+	}
+	_, _, _ = e.ReleaseCall(ctx, callUuid)
+	_ = e.incrDaily(ctx, queueNo, statFieldAbandoned, 1)
+
+	*out = append(*out, ExpiredCall{
+		QueueNo:  queueNo,
+		CallUuid: callUuid,
+		Caller:   caller,
+		WaitedMs: now - enqueuedAtMs,
+	})
+}
+
+// ExpireWaiting 扫描各队列等待列表，优先执行溢出规则，兜底放弃超 max_wait_sec 的呼叫。
+// 溢出规则按 Priority 从高到低匹配，每条呼叫只被第一条匹配规则处理。
+// 由 Dispatcher 每 5 秒调用（审计 022）。
 func (e *Engine) ExpireWaiting(ctx context.Context, limit int64) ([]ExpiredCall, error) {
 	if err := e.available(); err != nil {
 		return nil, err
@@ -1389,37 +1470,62 @@ func (e *Engine) ExpireWaiting(ctx context.Context, limit int64) ([]ExpiredCall,
 	for _, queueNo := range queues {
 		conf, err := e.GetQueueConfig(ctx, queueNo)
 		if err != nil {
-			return nil, err
-		}
-		if conf == nil || conf.MaxWaitSec <= 0 {
 			continue
 		}
 
-		cutoff := now - conf.MaxWaitSec*1000
+		// 拿溢出规则（按 Priority 排序，Engine 层已排好）
+		overflows, err := e.GetQueueOverflows(ctx, queueNo)
+		if err != nil {
+			continue
+		}
+
+		// no_agent 规则需要：队列是否有 ready 坐席
+		hasReady := e.hasReadyAgents(ctx, queueNo)
+
+		maxWaitMs := int64(300 * 1000) // 兜底默认 5 分钟
+		if conf != nil && conf.MaxWaitSec > 0 {
+			maxWaitMs = conf.MaxWaitSec * 1000
+		}
+
 		pairs, err := e.rds.ZrangeWithScoresCtx(ctx, e.queueWaitingKey(queueNo), 0, limit-1)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		for _, p := range pairs {
-			if p.Score > cutoff {
+			waitedMs := now - p.Score
+			handled := false
+
+			// 优先级 1：溢出规则（按 Priority 从高到低）
+			for _, rule := range overflows {
+				switch rule.OverflowType {
+				case "wait_time":
+					if rule.ThresholdSec > 0 && waitedMs >= rule.ThresholdSec*1000 {
+						e.executeOverflow(ctx, queueNo, p.Key, rule, &out)
+						handled = true
+						break
+					}
+				case "no_agent":
+					if !hasReady {
+						e.executeOverflow(ctx, queueNo, p.Key, rule, &out)
+						handled = true
+						break
+					}
+				}
+				if handled {
+					break
+				}
+			}
+
+			// 优先级 2：兜底放弃
+			if !handled && waitedMs >= maxWaitMs {
+				e.handleAbandon(ctx, queueNo, p.Key, now, p.Score, &out)
+				handled = true
+			}
+
+			// 都没匹配 → 还没到时间（ZSET score 递增，后面的更久），停止扫描
+			if !handled {
 				break
 			}
-			if _, err := e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), p.Key); err != nil {
-				return nil, err
-			}
-			callUuid, caller := p.Key, ""
-			if idx := strings.Index(p.Key, "|"); idx > 0 {
-				callUuid, caller = p.Key[:idx], p.Key[idx+1:]
-			}
-			// 清理跟踪记录（若已撮合则不在等待队列，这里只处理排队中的呼叫）
-			_, _, _ = e.ReleaseCall(ctx, callUuid)
-			_ = e.incrDaily(ctx, queueNo, statFieldAbandoned, 1)
-			out = append(out, ExpiredCall{
-				QueueNo:  queueNo,
-				CallUuid: callUuid,
-				Caller:   caller,
-				WaitedMs: now - p.Score,
-			})
 		}
 	}
 

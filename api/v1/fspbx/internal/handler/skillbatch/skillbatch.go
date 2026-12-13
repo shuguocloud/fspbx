@@ -75,3 +75,11 @@ func GetQueueSkillProfileHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		xhttp.HttpResult(r, w, resp, err)
 	}
 }
+
+func GetSkillUtilizationHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := skillbatch.NewSkillBatchLogic(r.Context(), ctx)
+		resp, err := l.GetSkillUtilization()
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}

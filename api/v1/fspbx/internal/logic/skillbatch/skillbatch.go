@@ -6,6 +6,7 @@ import (
 	"fspbx/api/v1/fspbx/internal/svc"
 	"fspbx/api/v1/fspbx/internal/types"
 	"fspbx/internal/pbx/model"
+	"fspbx/internal/pbx/service"
 
 	"github.com/shuguocloud/go-zero/core/logx"
 )
@@ -89,4 +90,35 @@ func (l *SkillBatchLogic) GetQueueSkillProfile(req *types.GetQueueSkillProfileRe
 		}
 	}
 	return resp, nil
+}
+
+// GetSkillUtilization 全量技能利用率聚合（P4-2）。
+func (l *SkillBatchLogic) GetSkillUtilization() (*types.SkillUtilizationResp, error) {
+	agg, err := l.svcCtx.SkillService.GetSkillUtilization(l.ctx)
+	if err != nil {
+		return nil, err
+	}
+	toVo := func(src []service.SkillUtilization) []types.SkillUtilizationVo {
+		out := make([]types.SkillUtilizationVo, len(src))
+		for i, s := range src {
+			out[i] = types.SkillUtilizationVo{
+				SkillKey: s.SkillKey, QueueCount: s.QueueCount,
+				AgentCount: s.AgentCount, TotalAgents: s.TotalAgents,
+				CoveredQueues: s.CoveredQueues, GapQueues: s.GapQueues,
+				MaxLevel: s.MaxLevel, AvgLevel: s.AvgLevel,
+				RequiredMin: s.RequiredMin, RedundantCount: s.RedundantCount,
+			}
+		}
+		return out
+	}
+	return &types.SkillUtilizationResp{
+		TotalSkills:   agg.TotalSkills,
+		QueueCount:    agg.QueueCount,
+		AgentCount:    agg.AgentCount,
+		GapSkills:     toVo(agg.GapSkills),
+		PartialSkills: toVo(agg.PartialSkills),
+		FullSkills:    toVo(agg.FullSkills),
+		TopQueued:     toVo(agg.TopQueued),
+		TopRedundant:  toVo(agg.TopRedundant),
+	}, nil
 }

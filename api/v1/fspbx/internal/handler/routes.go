@@ -556,6 +556,9 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 
 			// P3-6：队列技能画像
 			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo/skill-profile", Handler: skillbatch.GetQueueSkillProfileHandler(serverCtx)},
+
+			// P4-2：技能利用率聚合
+			{Method: http.MethodGet, Path: "/api/v1/acd/skills/utilization", Handler: skillbatch.GetSkillUtilizationHandler(serverCtx)},
 		},
 	)
 }

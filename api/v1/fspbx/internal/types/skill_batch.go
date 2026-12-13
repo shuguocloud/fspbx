@@ -69,3 +69,29 @@ type RouteGroupVo struct {
 	Priority int64    `json:"priority"`
 	Skills   []string `json:"skills"`
 }
+
+// ---------- 技能利用率（P4-2） ----------
+
+type SkillUtilizationVo struct {
+	SkillKey       string   `json:"skillKey"`
+	QueueCount     int      `json:"queueCount"`
+	AgentCount     int      `json:"agentCount"`
+	TotalAgents    int      `json:"totalAgents"`
+	CoveredQueues  []string `json:"coveredQueues"`
+	GapQueues      []string `json:"gapQueues"`
+	MaxLevel       int64    `json:"maxLevel"`
+	AvgLevel       float64  `json:"avgLevel"`
+	RequiredMin    int64    `json:"requiredMin"`
+	RedundantCount int      `json:"redundantCount"`
+}
+
+type SkillUtilizationResp struct {
+	TotalSkills   int                  `json:"totalSkills"`
+	QueueCount    int                  `json:"queueCount"`
+	AgentCount    int                  `json:"agentCount"`
+	GapSkills     []SkillUtilizationVo `json:"gapSkills"`
+	PartialSkills []SkillUtilizationVo `json:"partialSkills"`
+	FullSkills    []SkillUtilizationVo `json:"fullSkills"`
+	TopQueued     []SkillUtilizationVo `json:"topQueued"`
+	TopRedundant  []SkillUtilizationVo `json:"topRedundant"`
+}

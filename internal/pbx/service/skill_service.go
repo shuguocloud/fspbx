@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"regexp"
+	"sort"
 	"unicode/utf8"
 
 	"fspbx/internal/acd"
@@ -1317,4 +1318,196 @@ func (s *SkillService) GetQueueSkillProfile(ctx context.Context, queueNo string)
 	}
 
 	return profile, nil
+}
+
+// ---------- 技能利用率统计（P4-2） ----------
+
+// SkillUtilization 单个技能的利用率画像（聚合 DB + Engine 运行态）。
+type SkillUtilization struct {
+	SkillKey       string   `json:"skillKey"`
+	QueueCount     int      `json:"queueCount"`     // 被多少队列要求（含技能路由展开）
+	AgentCount     int      `json:"agentCount"`     // 就绪坐席中 level>=队列minLevel 的人数
+	TotalAgents    int      `json:"totalAgents"`    // 就绪坐席总数
+	CoveredQueues  []string `json:"coveredQueues"`  // 覆盖队列（agentCount>=需求）
+	GapQueues      []string `json:"gapQueues"`      // 缺口队列
+	MaxLevel       int64    `json:"maxLevel"`       // 就绪坐席中最高 level
+	AvgLevel       float64  `json:"avgLevel"`       // 就绪坐席平均 level
+	RequiredMin    int64    `json:"requiredMin"`    // 各队列要求的 minLevel 最大值
+	RedundantCount int      `json:"redundantCount"` // level >= RequiredMin*3 的冗余坐席数
+}
+
+// SkillUtilizationAggregate 全量技能利用率聚合结果。
+type SkillUtilizationAggregate struct {
+	TotalSkills  int                  `json:"totalSkills"`
+	GapSkills    []SkillUtilization   `json:"gapSkills"`     // 缺口技能（AgentCount==0）
+	PartialSkills []SkillUtilization  `json:"partialSkills"` // 部分覆盖技能
+	FullSkills   []SkillUtilization   `json:"fullSkills"`    // 全覆盖技能
+	TopQueued    []SkillUtilization   `json:"topQueued"`     // 被最多队列要求的 Top-N 技能
+	TopRedundant []SkillUtilization   `json:"topRedundant"`  // 冗余最多的 Top-N 技能
+	QueueCount   int                  `json:"queueCount"`
+	AgentCount   int                  `json:"agentCount"`
+}
+
+// GetSkillUtilization 构建全量技能利用率聚合。
+// 数据源：DB 全量队列（直接技能+路由展开）+ 全量就绪坐席的 Engine skills。
+func (s *SkillService) GetSkillUtilization(ctx context.Context) (*SkillUtilizationAggregate, error) {
+	// 1. 收集所有队列 + 每个队列的合并技能要求
+	allQueues, err := s.queueRepo.ListAllQueueNos(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// skillKey → [{queueNo, minLevel}] （队列直接要求 + 路由展开技能组）
+	type queueReq struct {
+		queueNo  string
+		minLevel int64
+	}
+	skillReqs := make(map[string][]queueReq) // skillKey → 队列需求列表
+
+	for _, qNo := range allQueues {
+		// 直接技能
+		qSkills, _ := s.skillRepo.ListQueueSkills(ctx, qNo)
+		for _, sk := range qSkills {
+			reqs := skillReqs[sk.SkillKey]
+			found := false
+			for i, r := range reqs {
+				if r.queueNo == qNo {
+					if sk.MinLevel > r.minLevel {
+						reqs[i].minLevel = sk.MinLevel
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				reqs = append(reqs, queueReq{queueNo: qNo, minLevel: sk.MinLevel})
+			}
+			skillReqs[sk.SkillKey] = reqs
+		}
+
+		// 路由展开
+		routes, _ := s.skillRepo.ListQueueRoutes(ctx, qNo)
+		for _, r := range routes {
+			items, _ := s.skillRepo.ListGroupItems(ctx, r.GroupKey)
+			for _, gi := range items {
+				reqs := skillReqs[gi.SkillKey]
+				found := false
+				for i, rr := range reqs {
+					if rr.queueNo == qNo {
+						if gi.DefaultLevel > rr.minLevel {
+							reqs[i].minLevel = gi.DefaultLevel
+						}
+						found = true
+						break
+					}
+				}
+				if !found {
+					reqs = append(reqs, queueReq{queueNo: qNo, minLevel: gi.DefaultLevel})
+				}
+				skillReqs[gi.SkillKey] = reqs
+			}
+		}
+	}
+
+	// 2. 就绪坐席（Engine 运行态）
+	type agentSkills struct {
+		AgentNo string
+		Skills  map[string]int64
+	}
+	readyAgents := make([]agentSkills, 0)
+	if s.acd != nil && s.acd.Enabled() {
+		states, _ := s.acd.AgentStates(ctx)
+		for _, st := range states {
+			if st.Status != 1 {
+				continue
+			}
+			readyAgents = append(readyAgents, agentSkills{AgentNo: st.AgentNo, Skills: st.Skills})
+		}
+	}
+
+	// 3. 统计每个技能的利用率
+	agg := &SkillUtilizationAggregate{
+		TotalSkills: len(skillReqs),
+		QueueCount:  len(allQueues),
+		AgentCount:  len(readyAgents),
+	}
+
+	skillUtils := make([]SkillUtilization, 0, len(skillReqs))
+	for skKey, reqs := range skillReqs {
+		su := SkillUtilization{
+			SkillKey:   skKey,
+			QueueCount: len(reqs),
+		}
+		su.RequiredMin = 0
+		for _, r := range reqs {
+			if r.minLevel > su.RequiredMin {
+				su.RequiredMin = r.minLevel
+			}
+		}
+		su.TotalAgents = len(readyAgents)
+
+		// 覆盖每个队列需求
+		for _, r := range reqs {
+			covered := 0
+			var agentLevels []int64
+			for _, a := range readyAgents {
+				if level, ok := a.Skills[skKey]; ok && level >= r.minLevel {
+					covered++
+					agentLevels = append(agentLevels, level)
+				}
+			}
+			if covered > 0 {
+				su.AgentCount += covered
+				su.CoveredQueues = append(su.CoveredQueues, r.queueNo)
+				for _, lv := range agentLevels {
+					if lv > su.MaxLevel {
+						su.MaxLevel = lv
+					}
+					su.AvgLevel += float64(lv)
+					if lv >= su.RequiredMin*3 {
+						su.RedundantCount++
+					}
+				}
+			} else {
+				su.GapQueues = append(su.GapQueues, r.queueNo)
+			}
+		}
+		if su.AgentCount > 0 {
+			su.AvgLevel = su.AvgLevel / float64(su.AgentCount)
+		}
+
+		skillUtils = append(skillUtils, su)
+	}
+
+	// 4. 分类
+	for _, su := range skillUtils {
+		switch {
+		case su.AgentCount == 0:
+			agg.GapSkills = append(agg.GapSkills, su)
+		case len(su.GapQueues) > 0:
+			agg.PartialSkills = append(agg.PartialSkills, su)
+		default:
+			agg.FullSkills = append(agg.FullSkills, su)
+		}
+	}
+
+	// 5. Top-N 被最多队列要求（取前 10）
+	sort.Slice(skillUtils, func(i, j int) bool {
+		return skillUtils[i].QueueCount > skillUtils[j].QueueCount
+	})
+	topN := 10
+	if len(skillUtils) < topN {
+		topN = len(skillUtils)
+	}
+	agg.TopQueued = make([]SkillUtilization, topN)
+	copy(agg.TopQueued, skillUtils[:topN])
+
+	// 6. Top-N 冗余最多
+	sort.Slice(skillUtils, func(i, j int) bool {
+		return skillUtils[i].RedundantCount > skillUtils[j].RedundantCount
+	})
+	agg.TopRedundant = make([]SkillUtilization, topN)
+	copy(agg.TopRedundant, skillUtils[:topN])
+
+	return agg, nil
 }
