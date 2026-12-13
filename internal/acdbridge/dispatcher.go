@@ -1,4 +1,4 @@
-// Package acdbridge 把 FreeSWITCH ESL 事件桥接到 ACD 引擎。
+﻿// Package acdbridge 把 FreeSWITCH ESL 事件桥接到 ACD 引擎。
 //
 // 职责（选型差距表 P0 补齐项）：
 //  1. 呼叫进入队列 → 自动入队（订阅 CHANNEL_PARK 或自定义事件 pbx::queue_enter）
@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -85,6 +86,23 @@ type Dispatcher struct {
 	esl          ESLQuerier
 	syncInterval time.Duration
 	syncMax      int
+
+	// P4-4b：bgapi originate 异步任务追踪（jobUUID → originate 上下文）
+	// FreeSWITCH 异步执行 bgapi 命令，通过 BACKGROUND_JOB 事件返回 jobUUID 和执行结果。
+	origMu      sync.Mutex
+	origTraces  map[string]originateTrace // jobUUID → trace
+	origTimeout time.Duration             // originate 超时（坐席未接+桥接超时后回滚）
+}
+
+// originateTrace 一条 bgapi originate 的追踪上下文。
+type originateTrace struct {
+	JobUUID    string    `json:"jobUuid"`
+	CallUuid   string    `json:"callUuid"`
+	AgentNo    string    `json:"agentNo"`
+	Extension  string    `json:"extension"`
+	QueueNo    string    `json:"queueNo"`
+	CreatedAt  time.Time `json:"createdAt"`
+	Resolved   bool      `json:"resolved"`   // true 表示已收到 BACKGROUND_JOB 或已桥接/已回滚
 }
 
 // NewDispatcher 创建分发器。events 可为 nil（ESL 未启用时）。
@@ -99,6 +117,8 @@ func NewDispatcher(engine *acd.Engine, hub *ws.Hub, agents AgentBinding, events 
 		leaderRenew:   10 * time.Second,
 		syncInterval:  5 * time.Minute,
 		syncMax:       200,
+		origTraces:    make(map[string]originateTrace),
+		origTimeout:   90 * time.Second,
 	}
 	for _, opt := range opts {
 		opt(d)
@@ -191,10 +211,11 @@ func (d *Dispatcher) loop() {
 			d.refreshLeader(context.Background())
 		case <-ticker.C:
 			if d.leaderActive() {
-				// 2s 周期：撮合 → 释放超时 → 溢出（撮合优先，匹配后再清理）
+				// 2s 周期：撮合 → 释放超时 → 溢出 → originate 超时兜底（撮合优先，匹配后再清理）
 				d.matchLoop(context.Background())
 				d.sweepWrapUp(context.Background())
 				d.sweepWaiting(context.Background())
+				d.sweepOriginateTimeout(context.Background())
 			}
 		case <-reconcileTicker.C:
 			if d.leaderActive() {
@@ -331,10 +352,11 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 		// P4-4a：撮合成功 → ESL Originate 坐席分机，execute_on_answer 桥接 parked 主叫通道
 		originateStatus := "skipped"
 		var agentExten string
+		var originateJobUUID string
 		if d.esl != nil {
 			if ext, err := d.agents.FindExtension(ctx, res.AgentNo); err == nil && ext != "" {
 				agentExten = ext
-				originateStatus = d.originateAgent(ctx, res.CallUuid, res.AgentNo, ext)
+				originateStatus, originateJobUUID = d.originateAgent(ctx, res.CallUuid, res.AgentNo, ext, queueNo)
 			} else {
 				logx.Errorf("acd originate agent=%s extension lookup err=%v", res.AgentNo, err)
 				originateStatus = "no_extension"
@@ -351,6 +373,7 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 			"agentNo":          res.AgentNo,
 			"agentExtension":   agentExten,
 			"originateStatus":  originateStatus, // ok/skipped/no_extension/error
+			"originateJobUuid": originateJobUUID,
 			"ts":               time.Now().UnixMilli(),
 		})
 
@@ -365,12 +388,11 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 	}
 }
 
-// originateAgent 发起 ESL Originate 到坐席分机，坐席接听后自动桥接 parked 主叫通道。
-// 返回 originateStatus: ok / error / no_extension。
-// FreeSWITCH 命令：bgapi originate {execute_on_answer=uuid_bridge ${callUuid} $${origination_uuid},pbx_agent_no=${agentNo}}sofia/internal/${extension}
-func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, extension string) string {
+// originateAgent 发起 ESL Originate 到坐席分机，返回 (originateStatus, jobUUID)。
+// jobUUID 用于后续 BACKGROUND_JOB 事件回调关联；error/no_extension/skipped 时为空。
+func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, extension, queueNo string) (string, string) {
 	if d.esl == nil {
-		return "skipped"
+		return "skipped", ""
 	}
 	// execute_on_answer 用单引号或转义：FreeSWITCH ESL 里 {xxx,yyy} 大括号语法
 	cmd := fmt.Sprintf(
@@ -382,10 +404,156 @@ func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, exte
 	out, err := d.esl.Bgapi(ctx2, cmd)
 	if err != nil {
 		logx.Errorf("acd originate err agent=%s ext=%s err=%v", agentNo, extension, err)
-		return "error"
+		return "error", ""
 	}
-	logx.Infof("acd originate queued agent=%s ext=%s call=%s bgapi=%s", agentNo, extension, callUuid, out)
-	return "ok"
+
+	// 解析 bgapi 返回值，格式 "OK job-uuid=xxx-yyy-zzz"
+	jobUUID := ""
+	if idx := strings.Index(out, "job-uuid="); idx >= 0 {
+		jobUUID = strings.TrimSpace(out[idx+len("job-uuid="):])
+		if end := strings.IndexAny(jobUUID, " \r\n"); end > 0 {
+			jobUUID = jobUUID[:end]
+		}
+	}
+	if jobUUID != "" {
+		d.origMu.Lock()
+		d.origTraces[jobUUID] = originateTrace{
+			JobUUID:   jobUUID,
+			CallUuid:  callUuid,
+			AgentNo:   agentNo,
+			Extension: extension,
+			QueueNo:   queueNo,
+			CreatedAt: time.Now(),
+		}
+		d.origMu.Unlock()
+		logx.Infof("acd originate queued agent=%s ext=%s call=%s job=%s bgapi=%s", agentNo, extension, callUuid, jobUUID, out)
+	} else {
+		logx.Infof("acd originate no job uuid agent=%s call=%s bgapi=%s", agentNo, callUuid, out)
+	}
+	return "ok", jobUUID
+}
+
+// onBackgroundJob 处理 bgapi originate 的异步结果回调。
+// FreeSWITCH 每条 bgapi 命令执行完都会发 BACKGROUND_JOB 事件，Body 包含 "OK /-ERR xxx"。
+// originate 场景：成功时 FreeSWITCH 继续走呼叫流程（ring → answer → execute_on_answer=bridge），
+// 失败时（分机未注册/忙线/呼叫超时后挂断 origination leg）需主动回滚 Engine 状态 + 释放 parked 主叫。
+func (d *Dispatcher) onBackgroundJob(ctx context.Context, ev esl.Event) {
+	jobUUID := ev.Headers["job-uuid"]
+	if jobUUID == "" {
+		return
+	}
+	d.origMu.Lock()
+	trace, ok := d.origTraces[jobUUID]
+	if !ok || trace.Resolved {
+		d.origMu.Unlock()
+		return
+	}
+	body := strings.TrimSpace(ev.Body)
+	d.origTraces[jobUUID] = trace // 先标记，但失败才需要立即 resolved
+	d.origMu.Unlock()
+
+	// 判断成功/失败：FreeSWITCH originate 的 BACKGROUND_JOB body 是最后一条日志输出，
+	// 通常成功时是 "+OK" 或成功消息，失败时以 "-ERR" 开头
+	isFail := strings.HasPrefix(body, "-ERR") || strings.Contains(strings.ToLower(body), "error") || strings.Contains(strings.ToLower(body), "invalid")
+
+	if !isFail {
+		// 成功：FreeSWITCH 会继续走 → CHANNEL_BRIDGE → CHANNEL_HANGUP_COMPLETE，onHangup 会处理
+		// 标记 resolved 防止超时回滚重复处理
+		d.origMu.Lock()
+		trace.Resolved = true
+		d.origTraces[jobUUID] = trace
+		d.origMu.Unlock()
+		logx.Infof("acd originate bgapi success job=%s agent=%s call=%s", jobUUID, trace.AgentNo, trace.CallUuid)
+		return
+	}
+
+	// 失败：立即回滚
+	logx.Infof("acd originate bgapi FAILED job=%s agent=%s ext=%s call=%s body=%s",
+		jobUUID, trace.AgentNo, trace.Extension, trace.CallUuid, body)
+	d.rollbackOriginate(ctx, trace, "bgapi_fail: "+body)
+
+	d.origMu.Lock()
+	trace.Resolved = true
+	d.origTraces[jobUUID] = trace
+	d.origMu.Unlock()
+}
+
+// rollbackOriginate originate 失败后回滚：释放 agent / 清理 call 跟踪 / hangup parked 主叫 / 广播事件。
+// 由 onBackgroundJob（bgapi 异步回调）或 sweepOriginateTimeout（超时兜底）调用。
+func (d *Dispatcher) rollbackOriginate(ctx context.Context, trace originateTrace, reason string) {
+	logx.Errorf("acd originate ROLLBACK agent=%s call=%s queue=%s reason=%s",
+		trace.AgentNo, trace.CallUuid, trace.QueueNo, reason)
+
+	// 1. Engine：释放 agent 回 idle
+	if d.engine != nil {
+		if st, err := d.engine.ReleaseAgent(ctx, trace.AgentNo); err != nil {
+			logx.Errorf("acd rollback release agent=%s err=%v", trace.AgentNo, err)
+		} else if st != nil && st.Status == acd.StatusIdle && d.agents != nil {
+			// 回 idle 的 agent 重新加入绑定队列
+			if queues, err := d.agents.ListQueueNos(ctx, trace.AgentNo); err == nil {
+				for _, q := range queues {
+					_ = d.engine.AddAgentToQueue(ctx, q, trace.AgentNo)
+				}
+			}
+		}
+		// 2. Engine：清理 call 跟踪
+		if _, _, err := d.engine.ReleaseCall(ctx, trace.CallUuid); err != nil {
+			logx.Errorf("acd rollback release call=%s err=%v", trace.CallUuid, err)
+		}
+	}
+
+	// 3. ESL：hangup parked 主叫（否则主叫永远卡在 park 等不到 bridge）
+	if d.esl != nil {
+		ctx2, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if out, err := d.esl.Api(ctx2, "uuid_hangup "+trace.CallUuid); err != nil {
+			logx.Errorf("acd rollback hangup call=%s err=%v", trace.CallUuid, err)
+		} else {
+			logx.Infof("acd rollback hangup call=%s out=%s", trace.CallUuid, out)
+		}
+	}
+
+	// 4. WS 广播
+	d.broadcast(map[string]interface{}{
+		"type":            "match_originate_failed",
+		"queueNo":         trace.QueueNo,
+		"callUuid":        trace.CallUuid,
+		"agentNo":         trace.AgentNo,
+		"agentExtension":  trace.Extension,
+		"reason":          reason,
+		"ts":              time.Now().UnixMilli(),
+	})
+	if d.hub != nil {
+		if st, err := d.engine.GetAgentState(ctx, trace.AgentNo); err == nil && st != nil {
+			d.hub.NotifyAgentState(*st)
+		}
+	}
+	d.notifyStat(ctx, trace.QueueNo)
+}
+
+// sweepOriginateTimeout 90s 兜底：还未 resolved 的 originate trace → 主动回滚。
+// 由 ticker 每 10s 调用（循环内），处理 bgapi 没返回 / FreeSWITCH 异常 / 坐席振铃超时等场景。
+func (d *Dispatcher) sweepOriginateTimeout(ctx context.Context) {
+	now := time.Now()
+	var expired []originateTrace
+
+	d.origMu.Lock()
+	for jobUUID, tr := range d.origTraces {
+		if tr.Resolved {
+			delete(d.origTraces, jobUUID) // 清理已 resolved 的
+			continue
+		}
+		if now.Sub(tr.CreatedAt) > d.origTimeout {
+			expired = append(expired, tr)
+			delete(d.origTraces, jobUUID) // 直接删除，rollback 里不标记（已从 map 移除）
+		}
+	}
+	d.origMu.Unlock()
+
+	for _, tr := range expired {
+		logx.Infof("acd originate TIMEOUT agent=%s call=%s job=%s", tr.AgentNo, tr.CallUuid, tr.JobUUID)
+		d.rollbackOriginate(ctx, tr, "timeout_after_"+d.origTimeout.String())
+	}
 }
 
 // syncFromFS 断线重连/定时兜底对账（R3）：
@@ -558,6 +726,8 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev esl.Event) {
 				logx.Errorf("record orphan park err=%v", err)
 			}
 		}
+	case "BACKGROUND_JOB":
+		d.onBackgroundJob(ctx, ev)
 	case "CUSTOM":
 		if strings.EqualFold(ev.Headers["event-subclass"], "pbx::queue_enter") {
 			queueNo := firstNonEmpty(ev.Headers["pbx-queue-no"], headerVar(ev, "pbx_queue_no"))
