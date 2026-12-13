@@ -17,13 +17,13 @@
 |---|---|---|
 | 新增 | 62 | 2 |
 | 修改 | 27 | 0 |
-| 修复 | 24 | 0 |
+| 修复 | 25 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **121** | **2** |
+| **合计** | **122** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
@@ -32,6 +32,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.41.2 | 修复空闲队列 Gauge 指标不刷新 + 真机端到端验证 7 组指标 | 修复 | 已完成 |
 | 2026-12-14 | v1.41.0 | P4-6 ACD 指标埋点 Prometheus（撮合/等待/溢出/放弃/坐席状态） | 新增 | 已完成 |
 | 2026-12-14 | v1.40.0 | P4-5 前端技能组批量绑定坐席（坐席归属抽屉单选改多选） | 新增 | 已完成 |
 | 2026-12-14 | v1.39.0 | P4-4c 撮合状态机闭环：坐席腿挂断回溯 + CHANNEL_BRIDGE + 未接听主叫重新入队 | 修复 | 已完成 |
@@ -44,6 +45,33 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.41.2（2026-12-14）
+
+**修复空闲队列 Gauge 指标不刷新 + 真机端到端验证**（提交 `4cffe6c`）
+
+### 问题
+`matchOne` 在 `result=empty`（无可撮合）时提前 return，其后没有 `notifyStat` 调用。结果是在没有呼叫的队列上，`queue_waiting` 与 `agents` 两个 Gauge 永远不会被设置，Prometheus 抓不到序列 —— 而这恰恰是运维最需要看的常态指标。
+
+### 修复
+- 【Dispatcher】新增 `refreshStatMetrics(ctx, queueNo)`：只查 `QueueStat` 并刷新 Gauge，不做 WS 广播。
+- 【Dispatcher】`matchLoop` 每轮对每个队列调用 `refreshStatMetrics`，与 `matchOne` 是否撮合成功无关。
+
+### 真机端到端验证（`192.168.100.130` 环境）
+| 步骤 | 结果 |
+|---|---|
+| 新二进制启动 | `Starting prometheus agent at 0.0.0.0:9101`，`/metrics` 200 |
+| Leader 选举 | `acd leader changed leader=true`（约 20s 抢占 TTL 后生效） |
+| `POST /acd/resync` | `failed=0`，11 条全部执行（2 队列 × 4 项 + 3 坐席跳过） |
+| `GET /queues/:no/skill-profile` | 404 → 200（旧实例无此接口，新实例正常） |
+| `/metrics` 抓取 | 7 组 `fspbx_acd_*` 全部出现，含 `agents{status=ready/busy/paused}` 与 `queue_waiting` |
+
+### 重要运维发现
+**进程重启后，`acd:queues` 运行态索引不会自动从 DB 重建**。实测：新实例成为 leader 后撮合循环空转、指标为空；调用一次 `POST /api/v1/acd/resync` 后立即恢复（`match_total` 从 0 跳到 15）。
+
+即当前**每次部署重启都需人工执行一次 resync**，否则该实例不参与撮合。建议后续在 leader 由 false→true 时自动触发一次 resync。
 
 ---
 
