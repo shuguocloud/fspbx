@@ -10,36 +10,55 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.27.0（2026-12-13）
+### 当前版本：v1.28.0（2026-12-13）
 
 ### 本月统计（2026-12）
 > 说明：「数量」=本月该类型变更总条数；「其中进行中」=该类型下状态为进行中/待验证的条数。
 > 统计口径：仅统计本月（2026-12-01 ~ 2026-12-31）；历史月份数据见对应版本段落，不重复计入。
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 33 | 2 |
-| 修改 | 18 | 0 |
+| 新增 | 35 | 2 |
+| 修改 | 19 | 0 |
 | 修复 | 18 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
-| 配置 | 6 | 0 |
+| 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **76** | **2** |
+| **合计** | **80** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
 - v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
 
 ### 最近 5 条变更
-> 当前累计变更 79 条，不足 5 条按实际列出，超出后只保留最近 5 条。
+> 当前累计变更 83 条，不足 5 条按实际列出，超出后只保留最近 5 条。
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-13 | v1.28.0 | P3-1 xmlcurl 集成：CRUD 后自动 reloadxml 让 FS 真生效 | 新增 | 已完成 |
 | 2026-12-13 | v1.27.0 | P2-4 话务统计：KPI 环比 + 趋势/分布/TOP 排行 | 新增 | 已完成 |
 | 2026-12-13 | v1.26.0 | P2-3 IVR 语音菜单：菜单/按键 + dialplan XML 预览 | 新增 | 已完成 |
 | 2026-12-13 | v1.25.0 | P2-2 录音管理：目录扫描 + 在线播放 + Range 下载 | 新增 | 已完成 |
 | 2026-12-13 | v1.24.0 | P2-1 话机自动配置：模板匹配 + 变量渲染 + 签名下发 | 新增 | 已完成 |
-| 2026-12-13 | v1.23.0 | 话单查询/统计增强 + 服务端流式 CSV 导出与导出权限 | 新增 | 已完成 |
+
+---
+
+## v1.28.0（2026-12-13）
+
+### 新增 P3-1 xmlcurl 集成：CRUD 后自动 reloadxml 让 FreeSWITCH 真生效
+- 日期：2026-12-13
+- 类型：新增
+- 模块/文件：internal/{esl/esl.go（ReloadXml / ReloadXmlIfConnected / ReloadSofia 便捷方法）、pbx/service/common.go（ReloadXmlIfDirty 公共降级函数）}、internal/pbx/service/{extension_service.go、ivr_service.go、queue_service.go}（struct 加 esl 字段 + Create/Update/Delete/Bind/Unbind 末尾挂 reloadxml）、api/v1/fspbx/internal/svc/servicecontext.go（三个 Service 构造处传 eslClient）、api/v1/fspbx/etc/fspbx-api.yaml（ESL Enabled/Addr/Password 切远程）
+- 变更内容：
+  - ESL Client 补 `ReloadXml(ctx)` → `api reloadxml`、`ReloadXmlIfConnected(ctx)` → 在线执行/离线返回 ErrNotConnected（不阻塞调用方）、`ReloadSofia(ctx, profile)` → `api sofia profile <name> rescan reloadxml`。
+  - Service 公共函数 `ReloadXmlIfDirty(ctx, esl, action, target)`：esl=nil 或 offline 静默跳过（不返回错误）、在线执行记录结构化日志 `[xmlcurl] reloadxml ok/failed/skip`。
+  - ExtensionService / IvrService / QueueService struct 加可选 `esl *esl.Client`，构造函数新增 eslClient 参数（向后兼容，nil 时不触发）；Create/Update/Delete/Bind/UpdateBinding/Unbind 末尾统一调用 ReloadXmlIfDirty。
+  - 远程 192.168.100.130 环境：MySQL DDL 全部 18 张表就位、Redis 6.2.8 在线、ESL 8021 鉴权 sg1000T 成功、FreeSWITCH 两个 profile 都 RUNNING（internal SIP 5060、external SIP 5080）、真实网关 gw-FSB 在连 7060。
+- 原因/背景：P1/P2 全部 CRUD 只写 DB，FS XML 配置不热加载，需等下次查询或手动 reloadxml 才生效。P3-1 核心目标就是让管理面操作真的让 FS 同步生效。
+- 结果/影响：`gofmt` 无输出；`go build ./...`、`go vet ./...` 通过；`go test ./internal/... -count=1` 全部 PASS。运行时冒烟（远程 192.168.100.130）：登录 admin/admin123 → 创建 IVR → Update IVR → Delete IVR 每步末尾自动触发 reloadxml，FS 返回 `+OK [Success]`；直接调用 POST `/api/v1/fs/reloadxml` 也返回 `+OK [Success]`；ESL 直接 `sofia status` 返回 profile `internal` SIP 5060 RUNNING、`external` SIP 5080 RUNNING、alias `192.168.100.130 → internal`、gateway `gw-FSB sip:6666@192.168.100.130:7060 FAIL_WAIT`。
+- 状态：已完成
+- 关联：前端暂无需改动（纯后端基础设施增强）；后续 P3-2 网关/路由/P3-3 ACD 增强/P3-4 外呼任务均依赖此能力
+- 备注/风险：ESL 短暂断线时 ReloadXmlIfConnected 静默降级（不阻塞 CRUD），恢复后不会自动补刷——生产建议后续加 fs_pending_reload 表/Redis 队列在 ESL 重连时补偿；Gateway/Device Service 本次未挂钩（Gateway 复用 ExtensionRepo 已覆盖目录部分，Device 涉及话机 provisioning 与 FS XML 无关）；IVR 菜单号与 extension/context 重名冲突检测未做（避免 IVR 入口被分机号抢占）。
 
 ---
 

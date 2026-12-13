@@ -192,7 +192,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 		AuthService:      service.NewAuthService(userRepo),
 		UserService:      service.NewUserService(userRepo),
-		ExtensionService: service.NewExtensionService(extensionRepo),
+		ExtensionService: service.NewExtensionService(extensionRepo, eslClient),
 		GatewayService:   service.NewGatewayService(extensionRepo, eslClient),
 		LcrService:       service.NewLcrService(lcrRepo),
 		CdrService:       service.NewCdrService(cdrRepo),
@@ -208,14 +208,14 @@ func NewServiceContext(c config.Config) *ServiceContext {
 				SipPort:   c.Provisioning.SipPort,
 			}),
 		AgentService: agentService,
-		QueueService: service.NewQueueService(queueRepo, agentRepo),
+		QueueService: service.NewQueueService(queueRepo, agentRepo, eslClient),
 		SkillService: skillService,
 		RecordingService: service.NewRecordingService(service.RecordingConfig{
 			Enabled: c.Recording.Enabled,
 			Dir:     c.Recording.Dir,
 			MaxList: c.Recording.MaxList,
 		}),
-		IvrService:       service.NewIvrService(ivrRepo, queueRepo),
+		IvrService:       service.NewIvrService(ivrRepo, queueRepo, eslClient),
 		TrafficService:   service.NewTrafficService(trafficRepo),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 

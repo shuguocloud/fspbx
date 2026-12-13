@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 	"fspbx/pkg/xerr"
@@ -74,10 +75,12 @@ type IvrPreview struct {
 type IvrService struct {
 	repo   *repo.IvrRepo
 	queues *repo.QueueRepo
+	esl    *esl.Client
 }
 
-func NewIvrService(r *repo.IvrRepo, queues *repo.QueueRepo) *IvrService {
-	return &IvrService{repo: r, queues: queues}
+// NewIvrService 创建 IvrService。eslClient 可传 nil。
+func NewIvrService(r *repo.IvrRepo, queues *repo.QueueRepo, eslClient *esl.Client) *IvrService {
+	return &IvrService{repo: r, queues: queues, esl: eslClient}
 }
 
 // List 分页查询菜单并附带按键数量。
@@ -159,6 +162,7 @@ func (s *IvrService) Create(ctx context.Context, m *model.PbxIvrMenu,
 		return nil, err
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "ivr.Create", m.MenuNo)
 	return s.Get(ctx, m.MenuNo)
 }
 
@@ -195,6 +199,7 @@ func (s *IvrService) Update(ctx context.Context, m *model.PbxIvrMenu,
 		return nil, err
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "ivr.Update", m.MenuNo)
 	return s.Get(ctx, m.MenuNo)
 }
 
@@ -213,6 +218,7 @@ func (s *IvrService) Delete(ctx context.Context, menuNo string) error {
 		return ErrNotFound("IvrService.Delete", "menuNo="+menuNo)
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "ivr.Delete", menuNo)
 	return nil
 }
 
@@ -248,6 +254,7 @@ func (s *IvrService) SetEnabled(ctx context.Context, menuNo string, enabled int6
 		return nil, err
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "ivr.SetEnabled", menuNo)
 	return menu, nil
 }
 

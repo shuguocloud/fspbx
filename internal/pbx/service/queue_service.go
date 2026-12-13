@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"unicode/utf8"
 
+	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 )
@@ -32,10 +33,12 @@ var validStrategies = map[string]bool{
 type QueueService struct {
 	queueRepo *repo.QueueRepo
 	agentRepo *repo.AgentRepo
+	esl       *esl.Client
 }
 
-func NewQueueService(queueRepo *repo.QueueRepo, agentRepo *repo.AgentRepo) *QueueService {
-	return &QueueService{queueRepo: queueRepo, agentRepo: agentRepo}
+// NewQueueService 创建 QueueService。eslClient 可传 nil。
+func NewQueueService(queueRepo *repo.QueueRepo, agentRepo *repo.AgentRepo, eslClient *esl.Client) *QueueService {
+	return &QueueService{queueRepo: queueRepo, agentRepo: agentRepo, esl: eslClient}
 }
 
 // List 分页查询队列。
@@ -79,6 +82,7 @@ func (s *QueueService) Create(ctx context.Context, q *model.PbxQueue) (*model.Pb
 	}
 	q.Id = uint64(id)
 
+	ReloadXmlIfDirty(ctx, s.esl, "queue.Create", q.QueueNo)
 	return q, nil
 }
 
@@ -101,6 +105,7 @@ func (s *QueueService) Update(ctx context.Context, q *model.PbxQueue) (*model.Pb
 	}
 	q.Id = current.Id
 
+	ReloadXmlIfDirty(ctx, s.esl, "queue.Update", q.QueueNo)
 	return q, nil
 }
 
@@ -119,6 +124,7 @@ func (s *QueueService) Delete(ctx context.Context, queueNo string) error {
 		return ErrNotFound("QueueService.Delete", "queueNo="+queueNo)
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "queue.Delete", queueNo)
 	return nil
 }
 
@@ -162,6 +168,7 @@ func (s *QueueService) Bind(ctx context.Context, b *model.PbxQueueAgent) (*model
 	}
 	b.Id = uint64(id)
 
+	ReloadXmlIfDirty(ctx, s.esl, "queue.Bind", b.QueueNo)
 	return b, nil
 }
 
@@ -188,6 +195,7 @@ func (s *QueueService) UpdateBinding(ctx context.Context, b *model.PbxQueueAgent
 		return nil, err
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "queue.UpdateBinding", b.QueueNo)
 	return b, nil
 }
 
@@ -204,6 +212,7 @@ func (s *QueueService) Unbind(ctx context.Context, queueNo, agentNo string) erro
 		return ErrNotFound("QueueService.Unbind", "queueNo="+queueNo+" agentNo="+agentNo)
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "queue.Unbind", queueNo)
 	return nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 
+	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 )
@@ -11,13 +12,16 @@ import (
 // accountPattern 分机/网关账号允许的字符，避免写入可改变 bridge 语义的特殊字符。
 var accountPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
-// ExtensionService 分机管理。
+// ExtensionService 分机管理。分机与网关在 freeswitch 侧共用 directory 部分，
+// 任何一方的 Create/Update/Delete 后都会触发 reloadxml 让 FS 生效。
 type ExtensionService struct {
 	repo *repo.ExtensionRepo
+	esl  *esl.Client
 }
 
-func NewExtensionService(r *repo.ExtensionRepo) *ExtensionService {
-	return &ExtensionService{repo: r}
+// NewExtensionService 创建 ExtensionService。eslClient 可传 nil（离线降级，不影响 CRUD 本身）。
+func NewExtensionService(r *repo.ExtensionRepo, eslClient *esl.Client) *ExtensionService {
+	return &ExtensionService{repo: r, esl: eslClient}
 }
 
 // List 分页查询分机。
@@ -69,6 +73,7 @@ func (s *ExtensionService) Create(ctx context.Context, account, password string,
 		return nil, err
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "extension.Create", account)
 	return &model.SipAccount{Account: account, Password: password, Status: status}, nil
 }
 
@@ -101,6 +106,7 @@ func (s *ExtensionService) Update(ctx context.Context, account, password string,
 		return nil, err
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "extension.Update", account)
 	return &model.SipAccount{Id: current.Id, Account: account, Password: password, Status: status}, nil
 }
 
@@ -119,5 +125,6 @@ func (s *ExtensionService) Delete(ctx context.Context, account string) error {
 		return ErrNotFound("ExtensionService.Delete", "account="+account)
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "extension.Delete", account)
 	return nil
 }

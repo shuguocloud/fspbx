@@ -219,6 +219,34 @@ func (c *Client) SofiaContact(ctx context.Context, user string) (string, error) 
 	return out, nil
 }
 
+// ReloadXml 执行 api reloadxml，让 FreeSWITCH 重新加载 XML 配置（directory/dialplan/configuration 全部 section）。
+// 返回 FS 的原始回复，成功时以 "+OK" 开头。
+func (c *Client) ReloadXml(ctx context.Context) (string, error) {
+	return c.Api(ctx, "reloadxml")
+}
+
+// ReloadXmlIfConnected 在线则执行 reloadxml，离线返回 ErrNotConnected（调用方可据此走降级）。
+// 这个方法不做等待与重试，避免 Service 层 CRUD 被 ESL 短暂断线阻塞。
+func (c *Client) ReloadXmlIfConnected(ctx context.Context) (string, error) {
+	if !c.cfg.Enabled {
+		return "", ErrDisabled
+	}
+	if !c.isConnected() {
+		return "", ErrNotConnected
+	}
+
+	return c.ReloadXml(ctx)
+}
+
+// ReloadSofia 执行 api sofia profile <profile> rescan，让 Sofia 重新加载网关注册与 profile。
+// profile 为空时用 "internal"。
+func (c *Client) ReloadSofia(ctx context.Context, profile string) (string, error) {
+	if profile == "" {
+		profile = "internal"
+	}
+	return c.Api(ctx, "sofia profile "+profile+" rescan reloadxml")
+}
+
 // SetOnConnect 注册建链成功回调；回调在独立 goroutine 执行，避免阻塞事件读循环。
 func (c *Client) SetOnConnect(fn func()) {
 	c.mu.Lock()

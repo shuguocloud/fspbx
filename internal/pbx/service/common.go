@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
 	"strings"
 
+	"fspbx/internal/esl"
 	"fspbx/pkg/xerr"
+
+	"github.com/shuguocloud/go-zero/core/logx"
 )
 
 const (
@@ -12,6 +16,25 @@ const (
 	// MaxPageSize 单页上限，避免一次性拉取过多数据。
 	MaxPageSize = 500
 )
+
+// ReloadXmlIfDirty 当 ES L 在线时执行 reloadxml，离线或禁用时静默跳过。
+// 故意不返回错误：CRUD 语义只关心 DB 事务，FS 同步由运维关注。
+// 参数 action/target 用于结构化日志，帮助定位哪条 CRUD 触发了 reload。
+func ReloadXmlIfDirty(ctx context.Context, eslClient *esl.Client, action, target string) {
+	if eslClient == nil {
+		return
+	}
+	out, err := eslClient.ReloadXmlIfConnected(ctx)
+	if err != nil {
+		if err == esl.ErrNotConnected || err == esl.ErrDisabled {
+			logx.WithContext(ctx).Infof("[xmlcurl] skip reloadxml (esl offline), defer to next connect. action=%s target=%s", action, target)
+			return
+		}
+		logx.WithContext(ctx).Errorf("[xmlcurl] reloadxml failed. action=%s target=%s err=%v", action, target, err)
+		return
+	}
+	logx.WithContext(ctx).Infof("[xmlcurl] reloadxml ok: action=%s target=%s reply=%s", action, target, out)
+}
 
 // NormalizePage 归一化分页参数，返回 offset 与 limit。
 func NormalizePage(page, pageSize int64) (int64, int64) {

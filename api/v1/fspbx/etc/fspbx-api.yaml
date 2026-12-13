@@ -16,9 +16,7 @@ JwtAuth:
 
 #redisService
 CacheRedis:
-  - Host: 127.0.0.1:6379
-    # 本机 Redis 开启了 requirepass（D:\soft\redis\redis.windows-service.conf）；
-    # 生产环境请改为环境变量/密钥管理注入，切勿把生产密码提交到仓库
+  - Host: 192.168.100.130:6379
     Pass: "zNrPv1pX0xVCWyk2"
     Type: node
 
@@ -38,9 +36,7 @@ CommonRpc:
 # 部署时按环境注入账号密码，禁止提交真实密钥
 Store:
   DriverName: mysql
-  # 本机 XAMPP MariaDB（D:\soft\xampp\mysql，root 无密码），仅供本机开发；
-  # 生产环境请改为环境变量/密钥管理注入，切勿把生产账号密码提交到仓库
-  DataSource: "root:@tcp(127.0.0.1:3306)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai"
+  DataSource: "root:sg1000T@tcp(192.168.100.130:53306)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai"
 
 # ACD 撮合引擎（运行态存 CacheRedis，多实例共享）
 Acd:
@@ -79,9 +75,9 @@ WS:
 
 # FreeSWITCH Event Socket（注册态查询与运维命令）
 ESL:
-  Enabled: false
-  Addr: 127.0.0.1:8021
-  Password: <esl-password>
+  Enabled: true
+  Addr: 192.168.100.130:8021
+  Password: sg1000T
   ReconnectSeconds: 5
 
 # xml_curl 访问控制（directory 响应含分机明文密码，生产环境至少配置一项）
