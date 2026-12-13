@@ -15,7 +15,7 @@
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 64 | 2 |
+| 新增 | 65 | 2 |
 | 修改 | 27 | 0 |
 | 修复 | 26 | 0 |
 | 重构 | 0 | 0 |
@@ -23,7 +23,7 @@
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **125** | **2** |
+| **合计** | **126** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL 未连接真实 FreeSWITCH，`uuid_answer` / `uuid_kill` / `uuid_hold` / `uuid_audio` / `uuid_transfer` / `originate` 的实际下发与「坐席分机 → 通道」匹配规则待现场验证（当前用假 ESL 单测 + WS 协议冒烟覆盖命令拼接、归属校验与错误码）。
@@ -32,6 +32,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-14 | v1.44.2 | 补充 originate 桥接状态机单元测试（job 解析 / isBridged 保护 / 提前 resolved） | 新增 | 已完成 |
 | 2026-12-14 | v1.44.0 | 修复真机联调暴露的 3 个 originate 链路缺陷（job 解析 / 过早 resolved / uuid_kill） | 修复 | 已完成 |
 | 2026-12-14 | v1.43.0 | P4-8 运维监控配置：Grafana dashboard + Prometheus 告警规则 | 新增 | 已完成 |
 | 2026-12-14 | v1.42.0 | P4-7 leader 激活时自动重建 Engine 运行态（消除重启需人工 resync） | 新增 | 已完成 |
@@ -48,6 +49,38 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.44.2（2026-12-14）
+
+**补充 originate 桥接状态机单元测试**
+
+### 背景
+v1.44.0 的三个缺陷修复依赖真机联调才暴露，但当前测试环境无任何 SIP 分机注册
+（`sofia status profile internal reg` 返回 0，`originate sofia/internal/<ext>` 与
+`loopback/xxx inline 'park'` 均无法建立通道），「真实接通 → 挂断释放」链路无法端到端验证。
+改为用单元测试锁定状态机分支，避免后续改动回归。
+
+### 新增测试
+| 用例 | 覆盖点 |
+|---|---|
+| `TestOriginateJobUUIDParsing` | `+OK Job-UUID: xxx` / `OK job-uuid=xxx` / `OK job-uuid=<xxx>` 三种返回均能解析 jobUUID 并登记追踪 |
+| `TestSweepSkipsBridgedTrace` | 已桥接通话超过 90s 超时，扫描**不得**回滚（坐席仍 busy、call 保留、桥接标记保留） |
+| `TestSweepRollsBackUnbridgedTrace` | 未桥接且超时 → 回滚：坐席回 idle、call 跟踪清理、追踪出表 |
+| `TestOnBridgeResolvesTrace` | `CHANNEL_BRIDGE` → trace 标记 resolved + 桥接标记，后续扫描不再回滚 |
+| `TestBackgroundJobAcceptedNotResolved` | bgapi 返回 `+OK` 不得提前 resolved（否则超时兜底失效、坐席永久 busy） |
+
+配套改动：`fakeESL` 增加可配置字段 `bgapiOut`，用于模拟 FreeSWITCH 各种 bgapi 返回格式。
+
+### 验证
+```
+go vet ./internal/acdbridge/...                                     OK
+go test ./internal/acdbridge/... ./internal/acd/...                OK
+go test -run "TestOriginateJobUUIDParsing|TestSweep|TestOnBridge|TestBackgroundJob" -v
+  5 个用例 / 7 个子用例全部 PASS
+```
+同时清理了联调期间的临时探测工具 `tmp_probe/`。
 
 ---
 
