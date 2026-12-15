@@ -101,10 +101,10 @@ func TestControlCommands(t *testing.T) {
 		}, "uuid_kill uuid-agent-1001 USER_BUSY"},
 		{"hold", func(c *Controller) (string, error) {
 			return c.Hold(ctx, "1001", "1001", "uuid-agent-1001", true)
-		}, "uuid_hold uuid-agent-1001"},
+		}, "uuid_broadcast uuid-agent-1001 hold::"},
 		{"unhold", func(c *Controller) (string, error) {
 			return c.Hold(ctx, "1001", "1001", "uuid-agent-1001", false)
-		}, "uuid_hold off uuid-agent-1001"},
+		}, "uuid_broadcast uuid-agent-1001 unhold::"},
 		{"mute", func(c *Controller) (string, error) {
 			return c.Mute(ctx, "1001", "1001", "uuid-agent-1001", true)
 		}, "uuid_audio uuid-agent-1001 start read mute 0"},
@@ -198,7 +198,7 @@ func TestMakeCall(t *testing.T) {
 func TestFSErrorPropagated(t *testing.T) {
 	f := &fakeESL{
 		channels: channelsJSON,
-		apiFail:  map[string]string{"uuid_hold uuid-agent-1001": "-ERR no reply"},
+		apiFail:  map[string]string{"uuid_broadcast uuid-agent-1001 hold::": "-ERR no reply"},
 	}
 	c := New(f)
 

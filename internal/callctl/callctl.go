@@ -342,16 +342,21 @@ func (c *Controller) Hangup(ctx context.Context, agentNo, extension, uuid, cause
 	return c.api(ctx, "uuid_kill "+uuid+" "+cause)
 }
 
-// Hold 保持 / 取消保持（uuid_hold [off] <uuid>）。
+// Hold 保持 / 取消保持（uuid_broadcast <uuid> hold:: / unhold::）。
+//
+// 不用 uuid_hold：在 uuid_bridge 拓扑下 uuid_hold 虽然返回 +OK，但 hold 实际没生效
+// （通道 application 不会切到 hold，对端也听不到 MOH），随后 uuid_hold off 返回 -ERR。
+// uuid_broadcast 直接向通道发送 hold:: / unhold:: 桥接消息，在 park + uuid_bridge 拓扑下
+// 也能正确切换 hold 状态。
 func (c *Controller) Hold(ctx context.Context, agentNo, extension, uuid string, on bool) (string, error) {
 	if err := c.checkOwned(ctx, agentNo, extension, uuid); err != nil {
 		return "", err
 	}
 	if on {
-		return c.api(ctx, "uuid_hold "+uuid)
+		return c.api(ctx, "uuid_broadcast "+uuid+" hold::")
 	}
 
-	return c.api(ctx, "uuid_hold off "+uuid)
+	return c.api(ctx, "uuid_broadcast "+uuid+" unhold::")
 }
 
 // Mute 静音 / 取消静音（uuid_audio <uuid> start read mute | stop）。

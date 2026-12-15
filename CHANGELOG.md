@@ -10,37 +10,37 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.3（2026-12-15）
+### 当前版本：v1.45.4（2026-12-15）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 70 | 2 |
-| 修改 | 28 | 0 |
-| 修复 | 31 | 0 |
+| 新增 | 70 | 1 |
+| 修改 | 29 | 0 |
+| 修复 | 32 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **137** | **2** |
+| **合计** | **139** | **1** |
 
 ### 进行中 / 待验证清单
-- v1.20.0 坐席软电话通话控制：本机 ESL **已连接真实 FreeSWITCH**（192.168.100.130:8021），
-  `originate`（含 `&park()`、job UUID 解析、超时/失败回滚）、`uuid_answer`、`uuid_bridge`、`uuid_kill`
-  已于 2026-12-14 真机端到端验证通过（见 v1.45.1）；
-  `uuid_hold` / `uuid_audio` / `uuid_transfer` 已于 2026-12-14 真机验证（见 v1.45.2），
-  仅 `uuid_hold off`（取消保持）在 FS 1.10.11 + `uuid_bridge` 拓扑下返回 `-ERR`，需现场按桥接实现复验。
-- v1.21.0 实时通话监控与监听/强插/强拆：`eavesdrop` 三种模式（listen/whisper/barge）已于 2026-12-14 真机
-  验证（督导腿 `application=eavesdrop`、通道变量生效、目标 uuid 不存在时不发起），
-  并把督导腿地址从 `user/<分机>` 改为 `sofia_contact` 解析（见 v1.45.3）；仍需真人听感确认耳语/强插音路。
-- v1.41.0 ACD 指标告警阈值：`docs/monitoring/prometheus-acd-alerts.yml` 中 10 条规则阈值为经验值，需按生产话务量（进线量/并发/平均通话时长）校准后再上线。
+- v1.20.0 坐席软电话通话控制：**全部真机验证通过** ✅（见 v1.45.1-v1.45.4）
+  - `originate`（含 `&park()`、job UUID 解析、超时/失败回滚）
+  - `uuid_answer`、`uuid_bridge`、`uuid_kill`
+  - `uuid_broadcast hold:: / unhold::`（原 `uuid_hold off` 在 uuid_bridge 拓扑下返回 -ERR，已修复）
+  - `uuid_audio <uuid> start read mute 0 / stop`（原 `uuid_audio ... start read mute` 被 FS 1.10.11 拒绝，补占位 level）
+  - `uuid_transfer`
+- v1.21.0 实时通话监控与监听/强插/强拆：`eavesdrop` 三种模式 listen/whisper/barge 真机验证通过（督导腿 app=eavesdrop + 通道变量生效），督导腿改用 sofia_contact 解析。仍需真人听感确认耳语/强插音路。
+- v1.41.0 ACD 指标告警阈值：`docs/monitoring/prometheus-acd-alerts.yml` 中 10 条规则阈值为经验值，需按生产话务量校准。
 
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
-| 2026-12-15 | v1.45.3 | 真机验证监听/耳语/强插：督导腿改用 sofia_contact 解析，未注册不发起呼叫 | 修复 | 已完成 |
-| 2026-12-14 | v1.45.2 | 真机验证保持/静音/转接：修复 mute 命令被 FS 拒绝、`-USAGE` 误判为成功 | 修复 | 已完成 |
+| 2026-12-15 | v1.45.4 | 修复保持/取消保持：改用 uuid_broadcast hold::/unhold:: 解决 uuid_bridge 拓扑下 hold off 返回 -ERR | 修复 | 已完成 |
+| 2026-12-15 | v1.45.3 | 真机验证监听/耳语/强插：督导腿改用 sofia_contact 解析 | 修复 | 已完成 |
+| 2026-12-14 | v1.45.2 | 真机验证保持/静音/转接：修复 mute 命令被 FS 拒绝、-USAGE 误判成功 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.1 | 真机接通闭环 PASS + 修复已桥接通话被 bgapi 失败回调误回滚 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.0 | 真机拨号验证：修复 originate 缺应用/-USAGE 漏判，桥接改为 CHANNEL_ANSWER 驱动 | 修复 | 已完成 |
 | 2026-12-14 | v1.44.2 | 补充 originate 桥接状态机单元测试（job 解析 / isBridged 保护 / 提前 resolved） | 新增 | 已完成 |
@@ -60,6 +60,48 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.4（2026-12-15）
+
+**修复保持/取消保持：改用 uuid_broadcast hold::/unhold:: 解决 uuid_bridge 拓扑下 hold off 返回 -ERR**
+
+### 背景
+v1.45.2 真机验证发现 `uuid_hold off` 在 `uuid_bridge` 桥接拓扑下返回 `-ERR Operation failed`，因此 v1.20.0 待验证清单中仍保留这一项。本轮深入排查发现 `uuid_hold` 本身就在该拓扑下没真正生效：虽然返回 `+OK Success`，但通道 `current_application` 一直停留在 `park`，不会切到 `hold`；这导致 `uuid_hold off` 因为「根本没 hold」而报 -ERR。
+
+### 真机对比测试（FreeSWITCH 1.10.11）
+
+| 方案 | hold 命令回复 | hold 后通道 app | hold off 回复 | hold off 后通道 app |
+|---|---|---|---|---|
+| `uuid_hold` / `uuid_hold off` | `+OK Success` | **park（未生效）** | `-ERR Operation failed` | park |
+| `uuid_broadcast <uuid> hold::` / `unhold::` | `+OK Message sent` | **hold ✅** | `+OK Message sent` | **unhold ✅** |
+
+loopback 单腿、uuid_bridge 桥接腿两种拓扑下 `uuid_broadcast hold::` 都正确生效。
+
+### 修复
+`Hold(on/off)` 从 `uuid_hold [off] <uuid>` 改为 `uuid_broadcast <uuid> hold:: / unhold::`。
+`uuid_broadcast` 直接向通道发送桥接消息，不依赖 bridge 应用的循环处理，
+在 `park + uuid_bridge` 拓扑下也能正确切换 hold 状态。
+
+### 真机回归
+用真实分机 5001 发起坐席腿并 `uuid_bridge` 成桥接通话，经 `callctl.Hold` 下发：
+
+```
+Hold(on) => "+OK Message sent"   agent app: hold
+Hold(off) => "+OK Message sent"  agent app: unhold
+Mute(on) => "+OK"
+Mute(off) => "+OK"
+Transfer => "+OK"
+```
+
+全部通过。v1.20.0 坐席软电话通话控制 **全部命令真机验证通过** ✅。
+
+### 新增单元测试
+更新 `TestControlCommands` 中 hold/unhold 的命令断言。
+
+### 验证
+`go build ./...`、`go vet ./internal/callctl/`、`go test ./internal/callctl/ ./internal/ws/ -count=1` 全绿。
 
 ---
 
