@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.2（2026-12-14）
+### 当前版本：v1.45.3（2026-12-15）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 70 | 3 |
+| 新增 | 70 | 2 |
 | 修改 | 28 | 0 |
-| 修复 | 30 | 0 |
+| 修复 | 31 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **136** | **3** |
+| **合计** | **137** | **2** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：本机 ESL **已连接真实 FreeSWITCH**（192.168.100.130:8021），
@@ -31,12 +31,15 @@
   已于 2026-12-14 真机端到端验证通过（见 v1.45.1）；
   `uuid_hold` / `uuid_audio` / `uuid_transfer` 已于 2026-12-14 真机验证（见 v1.45.2），
   仅 `uuid_hold off`（取消保持）在 FS 1.10.11 + `uuid_bridge` 拓扑下返回 `-ERR`，需现场按桥接实现复验。
-- v1.21.0 实时通话监控与监听/强插/强拆：接口与 RBAC 已在运行时验证，但 `eavesdrop` 监听/耳语/强插的真实音路与 A/B 腿方向未在真实 FreeSWITCH 上验证。
+- v1.21.0 实时通话监控与监听/强插/强拆：`eavesdrop` 三种模式（listen/whisper/barge）已于 2026-12-14 真机
+  验证（督导腿 `application=eavesdrop`、通道变量生效、目标 uuid 不存在时不发起），
+  并把督导腿地址从 `user/<分机>` 改为 `sofia_contact` 解析（见 v1.45.3）；仍需真人听感确认耳语/强插音路。
 - v1.41.0 ACD 指标告警阈值：`docs/monitoring/prometheus-acd-alerts.yml` 中 10 条规则阈值为经验值，需按生产话务量（进线量/并发/平均通话时长）校准后再上线。
 
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-15 | v1.45.3 | 真机验证监听/耳语/强插：督导腿改用 sofia_contact 解析，未注册不发起呼叫 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.2 | 真机验证保持/静音/转接：修复 mute 命令被 FS 拒绝、`-USAGE` 误判为成功 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.1 | 真机接通闭环 PASS + 修复已桥接通话被 bgapi 失败回调误回滚 | 修复 | 已完成 |
 | 2026-12-14 | v1.45.0 | 真机拨号验证：修复 originate 缺应用/-USAGE 漏判，桥接改为 CHANNEL_ANSWER 驱动 | 修复 | 已完成 |
@@ -57,6 +60,44 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.3（2026-12-15）
+
+**真机验证监听/耳语/强插：督导腿改用 sofia_contact 解析，未注册不发起呼叫**
+
+### 背景
+CHANGELOG v1.21.0 遗留项：`eavesdrop` 监听/耳语/强插只做过单测与 RBAC 运行时验证，真实音路未验证。
+本轮在 FS 1.10.11 上用 ESL 造两条已应答 loopback 腿并 `uuid_bridge` 成真实通话，按三种模式下发。
+
+### 真机结果
+| 项 | 实测 | 结论 |
+|---|---|---|
+| `user_exists 5001` | `false` | 该部署 `user/<分机>` 不可靠 |
+| `originate user/5001 &eavesdrop(...)` | 通道创建后直接 `DOWN` | 失败 |
+| `sofia_contact */5001` | `sofia/internal/sip:5001@192.168.100.120:33394;rinstance=...` | 可解析 |
+| `listen` | 督导腿 `application=eavesdrop` 持续运行，通道变量为空 | 通过 |
+| `whisper` | 督导腿 `eavesdrop_whisper_bleg=true` | 通过 |
+| `barge` | 督导腿 `eavesdrop_bridge_aleg=true` + `eavesdrop_bridge_bleg=true` | 通过 |
+| 目标 uuid 不存在 | 不产生督导通道（originate 失败） | 与前置校验一致 |
+
+### 修复
+1. **督导腿拨号地址**：`Monitor` 由 `originate user/<分机>` 改为先 `sofia_contact */<分机>` 解析注册地址，
+   再 `originate sofia/internal/<contact>`（与 ACD originate 坐席腿地址形态一致）。
+   原因：本部署 `user_exists` 为 false，`user/<分机>` 发起后通道直接 `DOWN`，督导听不到任何声音。
+2. **未注册早失败**：新增 `ErrNotRegistered`，`sofia_contact` 返回 `error/user_not_registered` 时
+   直接返回「督导分机未注册，无法发起监听」，不下发 originate。
+
+### 新增单元测试
+- `TestMonitorRequiresRegisteredSupervisor`：未注册督导分机 → `ErrNotRegistered` 且不发起呼叫；
+- `TestMonitorCommands` 断言三种模式的新拨号串与通道变量。
+
+### 验证
+`go build ./...`、`go vet ./internal/callctl/`、`go test ./internal/callctl/ -count=1` 全绿。
+
+### 遗留
+耳语/强插的**真人听感**需现场用两台话机确认（ESL 只能观测到 `application=eavesdrop` 与通道变量生效）。
 
 ---
 

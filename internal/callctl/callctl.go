@@ -26,6 +26,8 @@ var (
 	ErrNotOwned = errors.New("通道不属于当前坐席，拒绝操作")
 	// ErrNoCall 坐席当前没有通话。
 	ErrNoCall = errors.New("坐席当前没有通话")
+	// ErrNotRegistered 督导分机未注册（监听要求督导分机在线）。
+	ErrNotRegistered = errors.New("督导分机未注册，无法发起监听")
 )
 
 // 参数白名单：只允许这些形态的入参进入 ESL 命令行。
@@ -236,12 +238,38 @@ func (c *Controller) Monitor(ctx context.Context, targetUuid, supervisorExtensio
 	if c == nil || c.esl == nil {
 		return "", ErrDisabled
 	}
-	reply, err := c.esl.Bgapi(ctx, fmt.Sprintf("originate %suser/%s &eavesdrop(%s)", prefix, supervisorExtension, targetUuid))
+	dial, err := c.supervisorDial(ctx, supervisorExtension)
+	if err != nil {
+		return "", err
+	}
+	reply, err := c.esl.Bgapi(ctx, fmt.Sprintf("originate %s%s &eavesdrop(%s)", prefix, dial, targetUuid))
 	if err != nil {
 		return "", mapErr(err)
 	}
 
 	return strings.TrimSpace(reply), nil
+}
+
+// supervisorDial 解析督导分机的注册联系地址，拼出可拨号串。
+//
+// 不用 user/<ext>：该写法依赖 mod_sofia 用户目录，真机（1.10.11）实测
+// `user_exists 5001` 为 false，用 user/ 发起的通道直接落到 DOWN 状态；
+// sofia_contact 直接读注册表，返回 `sofia/internal/sip:<ext>@<ip>:<port>;rinstance=...`，
+// 与 ACD originate 坐席腿用的地址形态一致（已真机验证可用）。
+func (c *Controller) supervisorDial(ctx context.Context, extension string) (string, error) {
+	out, err := c.api(ctx, "sofia_contact */"+extension)
+	if err != nil {
+		return "", err
+	}
+	contact := strings.TrimSpace(out)
+	if strings.HasPrefix(contact, "sofia/") {
+		return contact, nil
+	}
+	if strings.HasPrefix(contact, "sip:") {
+		return "sofia/internal/" + contact, nil
+	}
+
+	return "", fmt.Errorf("%w：sofia_contact 返回 %q", ErrNotRegistered, contact)
 }
 
 // ForceHangup 强拆：对任意通道执行 uuid_kill，不做归属校验。

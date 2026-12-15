@@ -23,6 +23,9 @@ func (f *fakeESL) Api(_ context.Context, command string) (string, error) {
 	if out, ok := f.apiFail[command]; ok {
 		return out, nil
 	}
+	if strings.HasPrefix(command, "sofia_contact ") {
+		return "sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123", nil
+	}
 
 	return "+OK", nil
 }
@@ -251,9 +254,9 @@ func TestMonitorCommands(t *testing.T) {
 		mode string
 		want string
 	}{
-		{"listen", "originate user/8001 &eavesdrop(uuid-agent-1001)"},
-		{"whisper", "originate {eavesdrop_whisper_bleg=true}user/8001 &eavesdrop(uuid-agent-1001)"},
-		{"barge", "originate {eavesdrop_bridge_aleg=true,eavesdrop_bridge_bleg=true}user/8001 &eavesdrop(uuid-agent-1001)"},
+		{"listen", "originate sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
+		{"whisper", "originate {eavesdrop_whisper_bleg=true}sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
+		{"barge", "originate {eavesdrop_bridge_aleg=true,eavesdrop_bridge_bleg=true}sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
 	}
 
 	for _, tc := range cases {
@@ -286,6 +289,20 @@ func TestMonitorRejects(t *testing.T) {
 	}
 	if _, err := c.Monitor(ctx, "uuid-agent-1001", "8001;uuid_kill all", "listen"); !errors.Is(err, ErrParam) {
 		t.Fatalf("expect ErrParam for extension injection, got %v", err)
+	}
+	if len(f.bgCmds) != 0 {
+		t.Fatalf("no originate should be sent, got %v", f.bgCmds)
+	}
+}
+
+// TestMonitorRequiresRegisteredSupervisor 督导分机未注册时直接报错，不下发 originate。
+func TestMonitorRequiresRegisteredSupervisor(t *testing.T) {
+	c, f := newFake()
+	f.apiFail["sofia_contact */8001"] = "error/user_not_registered"
+
+	_, err := c.Monitor(context.Background(), "uuid-agent-1001", "8001", "listen")
+	if !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("expect ErrNotRegistered, got %v", err)
 	}
 	if len(f.bgCmds) != 0 {
 		t.Fatalf("no originate should be sent, got %v", f.bgCmds)
