@@ -9,6 +9,8 @@ import (
 	"fspbx/api/v1/fspbx/internal/svc"
 	"fspbx/internal/auth"
 	"fspbx/pkg/xhttp"
+
+	"github.com/shuguocloud/go-zero/core/logx"
 )
 
 var (
@@ -17,8 +19,9 @@ var (
 )
 
 // JwtMiddleware 全局 JWT 校验中间件。
-// - 白名单路径（login / logout / ping / xml_curl）直接放行
+// - 白名单路径（login / ping / xml_curl）直接放行
 // - 其它路径必须携带合法 Authorization: Bearer <token>
+// - 登出后的 token 通过 Redis 吊销名单（jti）判失效
 // - 校验通过后把 Claims 注入 context，供业务 handler 使用
 func JwtMiddleware(svcCtx *svc.ServiceContext) func(next http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
@@ -56,6 +59,15 @@ func JwtMiddleware(svcCtx *svc.ServiceContext) func(next http.HandlerFunc) http.
 				return
 			}
 
+			// 登出吊销校验：jti 命中 Redis 名单即视为无效 token（审计 071）
+			if revoked, rerr := svcCtx.TokenBlacklist.Revoked(r.Context(), claims.Jti); rerr != nil {
+				// Redis 异常时按未吊销放行，只记日志，避免缓存故障导致全员登出
+				logx.WithContext(r.Context()).Errorf("[JwtMiddleware] check revoked failed jti=%s err=%v", claims.Jti, rerr)
+			} else if revoked {
+				xhttp.ParamAuthorizeErrorResult("JwtMiddleware", r, w, auth.ErrTokenRevoked)
+				return
+			}
+
 			// 把 Claims 注入 context，handler 里通过 logic.ContextWithClaims 取值
 			ctx := logic.ContextWithClaims(r.Context(), claims)
 			next(w, r.WithContext(ctx))
@@ -68,8 +80,7 @@ func isWhitelisted(path string) bool {
 	switch path {
 	case "/api/v1/auth/login":
 		return true
-	case "/api/v1/auth/logout":
-		return true
+	// 登出不再白名单：需要解析 claims 拿到 jti 写入吊销名单（审计 071）
 	case "/api/v1/ping":
 		return true
 	case "/xml_curl":

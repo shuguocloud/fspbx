@@ -27,6 +27,8 @@ type Claims struct {
 	Exp int64 `json:"exp"`
 	// iat 签发时间
 	Iat int64 `json:"iat"`
+	// jti JWT 唯一标识：登出时写入 Redis 吊销名单，支持单 token 失效（审计 071）
+	Jti string `json:"jti,omitempty"`
 }
 
 // GenerateToken 生成一个 HS256 JWT，expire 单位：秒。

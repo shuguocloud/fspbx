@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"fspbx/api/v1/fspbx/internal/config"
 	"fspbx/internal/acd"
 	"fspbx/internal/acdbridge"
+	"fspbx/internal/auth"
 	"fspbx/internal/callctl"
 	"fspbx/internal/esl"
 	"fspbx/internal/pbx/repo"
@@ -90,10 +93,40 @@ type ServiceContext struct {
 	Dispatcher *acdbridge.Dispatcher
 	// WSTickets 坐席 WS 一次性票据存储（审计 FE-002）：避免长期 JWT 出现在 WS URL
 	WSTickets *ws.TicketStore
+	// TokenBlacklist JWT 吊销名单（审计 071）：登出后 jti 立即失效
+	TokenBlacklist *auth.Blacklist
+	// PermissionRepo 角色-权限点表（审计 071）：DB 优先，缺表/为空时回退静态表
+	PermissionRepo *repo.PermissionRepo
+
+	// permCache 角色权限点短时缓存，避免每个请求都查表
+	permMu    sync.Mutex
+	permCache map[string]permCacheEntry
+}
+
+// permCacheEntry 权限点缓存项。
+type permCacheEntry struct {
+	permissions []string
+	expireAt    time.Time
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
 	store := dao.NewAdapter(c.Store.DriverName, c.Store.DataSource)
+
+	// 部署必须覆盖 JWT 样值密钥：否则拿到仓库的人可直接伪造任意角色 token（审计 071）。
+	// 本地调试可显式设置 FSPBX_ALLOW_INSECURE_JWT=1 放行。
+	if err := checkJWTSecret(c.JwtAuth.AccessSecret); err != nil {
+		logx.Error(err.Error())
+		if !strings.EqualFold(os.Getenv("FSPBX_ALLOW_INSECURE_JWT"), "1") {
+			logx.Must(err)
+		}
+		logx.Error("FSPBX_ALLOW_INSECURE_JWT=1，跳过 JWT 密钥强度校验（仅限本地开发）")
+	}
+
+	// 旁路 Redis：WS 一次性票据 + JWT 吊销名单（与 ACD 运行态解耦）
+	auxRedis := newAuxRedis(c)
+	if auxRedis == nil {
+		logx.Error("no cache redis configured: ws ticket issuance and jwt revocation are disabled")
+	}
 
 	hostname, _ := os.Hostname()
 	instanceID := fmt.Sprintf("%s:%d", hostname, os.Getpid())
@@ -282,25 +315,45 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Acd:        acdEngine,
 		AgentHub:   agentHub,
 		Dispatcher: dispatcher,
-		WSTickets:  ws.NewTicketStore(newWSTicketRedis(c)),
+		WSTickets:  ws.NewTicketStore(auxRedis),
+		// 登出吊销与 WS 票据共用一个旁路 Redis 客户端（与 ACD 运行态解耦）
+		TokenBlacklist: auth.NewBlacklist(auxRedis),
+		PermissionRepo: repo.NewPermissionRepo(store),
 	}
 }
 
-// newWSTicketRedis 为 WS 一次性票据单独准备 Redis 客户端。
-// 票据与 ACD 运行态解耦：ACD 未启用时也要能签发（否则坐席工具条无法连接），
-// 未配置 CacheRedis 时返回 nil，由 TicketStore 降级并在接口层给出明确错误。
-func newWSTicketRedis(c config.Config) *redis.Redis {
+// newAuxRedis 为 WS 票据 / JWT 吊销等旁路能力单独准备 Redis 客户端。
+// 这些能力与 ACD 运行态解耦：ACD 未启用时也要可用，未配置 CacheRedis 时返回 nil 由调用方降级。
+func newAuxRedis(c config.Config) *redis.Redis {
 	if len(c.CacheRedis) == 0 {
 		return nil
 	}
 
 	rds, err := redis.NewRedis(c.CacheRedis[0].RedisConf)
 	if err != nil {
-		logx.Errorf("init ws ticket redis failed: %v", err)
+		logx.Errorf("init aux redis failed: %v", err)
 		return nil
 	}
 
 	return rds
+}
+
+// checkJWTSecret 校验 JWT 密钥：空值或 etc 样值一律视为不安全。
+func checkJWTSecret(secret string) error {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return errors.New("JwtAuth.AccessSecret 为空：请在 etc/fspbx-api.yaml 中配置随机密钥")
+	}
+	if secret == auth.DefaultInsecureSecret {
+		return errors.New("JwtAuth.AccessSecret 仍为仓库样值 change-me-to-a-random-secret，" +
+			"请覆盖为随机密钥（本地调试可设置 FSPBX_ALLOW_INSECURE_JWT=1）")
+	}
+	// 过短密钥容易暴力破解
+	if len(secret) < 16 {
+		return errors.New("JwtAuth.AccessSecret 长度不足 16 字节，请更换为随机密钥")
+	}
+
+	return nil
 }
 
 // newCommonRpc 创建 common RPC 客户端。

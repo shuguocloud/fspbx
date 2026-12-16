@@ -67,6 +67,10 @@ func requiredRank(method, path string) int {
 	if strings.HasPrefix(path, "/api/v1/audit-logs") {
 		return rankAdmin
 	}
+	// 登出只吊销自己的 token，任何角色都必须可用（审计 071：登出改为需鉴权）
+	if path == "/api/v1/auth/logout" {
+		return rankViewer
+	}
 	// 话单导出属批量导出敏感操作，虽为 GET 但要求 operator 及以上。
 	if path == "/api/v1/cdrs/export" {
 		return rankOperator

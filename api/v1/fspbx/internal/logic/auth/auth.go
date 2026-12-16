@@ -8,7 +8,6 @@ import (
 	"fspbx/api/v1/fspbx/internal/svc"
 	"fspbx/api/v1/fspbx/internal/types"
 	"fspbx/internal/auth"
-	"fspbx/internal/pbx/service"
 	"fspbx/pkg/xerr"
 
 	"github.com/shuguocloud/go-zero/core/logx"
@@ -46,6 +45,8 @@ func (l *AuthLogic) Login(req *types.LoginReq) (*types.LoginResp, error) {
 		Iss:  "fspbx",
 		Exp:  time.Now().Unix() + expire,
 		Iat:  time.Now().Unix(),
+		// jti 用于登出时精确吊销当前 token（审计 071）
+		Jti: auth.NewJti(),
 	}
 	token, err := auth.GenerateToken(l.svcCtx.Config.JwtAuth.AccessSecret, claims, expire)
 	if err != nil {
@@ -64,8 +65,17 @@ func (l *AuthLogic) Login(req *types.LoginReq) (*types.LoginResp, error) {
 	}, nil
 }
 
-// Logout 当前 JWT 无状态，返回 logoutAt 占位；后续可加 Redis 黑名单。
+// Logout 把当前 token 的 jti 写入吊销名单，剩余有效期内该 token 立即失效。
+// 未配置 Redis 时吊销降级为空操作（token 只能等自然过期），错误只记日志不影响登出。
 func (l *AuthLogic) Logout() (*types.LogoutResp, error) {
+	if claims, ok := ClaimsFromContext(l.ctx); ok {
+		if err := l.svcCtx.TokenBlacklist.Revoke(l.ctx, claims.Jti, claims.Exp); err != nil {
+			l.Errorf("revoke token failed jti=%s err=%v", claims.Jti, err)
+		}
+	} else {
+		l.Errorf("logout without claims in context, token cannot be revoked")
+	}
+
 	return &types.LogoutResp{LogoutAt: time.Now().Unix()}, nil
 }
 
@@ -100,7 +110,7 @@ func (l *AuthLogic) Permissions() (*types.GetPermissionsResp, error) {
 
 	return &types.GetPermissionsResp{
 		Role:        claims.Role,
-		Permissions: service.PermissionsForRole(claims.Role),
+		Permissions: l.svcCtx.PermissionsForRole(l.ctx, claims.Role),
 	}, nil
 }
 
