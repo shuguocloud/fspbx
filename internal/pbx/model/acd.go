@@ -40,6 +40,8 @@ type PbxQueue struct {
 	Strategy     string    `db:"strategy" json:"strategy"`
 	MaxWaitSec   int64     `db:"max_wait_sec" json:"maxWaitSec"`
 	MaxQueueSize int64     `db:"max_queue_size" json:"maxQueueSize"`
+	// MaxCallSec 队列级最长通话时长（秒），0 表示沿用全局 Acd.MaxCallSeconds（审计 068）
+	MaxCallSec int64     `db:"max_call_sec" json:"maxCallSec"`
 	MohFile      string    `db:"moh_file" json:"mohFile"`
 	Enabled      int64     `db:"enabled" json:"enabled"`
 	Remark       string    `db:"remark" json:"remark"`

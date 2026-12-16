@@ -17,6 +17,9 @@ var queueNoPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 // mohFileIllegalChars 等待音文件不允许的字符：XML 元字符会破坏 dialplan，空白与 .. 也不允许（审计 053）。
 const mohFileIllegalChars = "<>\"'& \t\r\n"
 
+// maxCallSecLimit 队列级最长通话时长上限（秒），0 表示沿用全局 Acd.MaxCallSeconds（审计 068）。
+const maxCallSecLimit = 86400
+
 // 队列分配策略（差异化调度由 internal/acd/matchScript 实现）。
 const (
 	StrategyLongestIdle   = "longest-idle"
@@ -245,6 +248,10 @@ func (s *QueueService) normalizeAndValidate(q *model.PbxQueue, where string) err
 	}
 	if q.MaxQueueSize < 0 || q.MaxQueueSize > 1000 {
 		return ErrParam(where, "maxQueueSize 取值范围 0~1000")
+	}
+	// maxCallSec 队列级最长通话时长（审计 068）：0 表示沿用全局 Acd.MaxCallSeconds
+	if q.MaxCallSec < 0 || q.MaxCallSec > maxCallSecLimit {
+		return ErrParam(where, "maxCallSec 取值范围 0~86400 秒（0 表示沿用全局）")
 	}
 	if q.Enabled != 0 && q.Enabled != 1 {
 		return ErrParam(where, "enabled 只能为 0 或 1")

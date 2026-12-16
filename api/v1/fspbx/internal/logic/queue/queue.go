@@ -67,6 +67,7 @@ func (l *QueueLogic) Create(req types.CreateQueueReq) (*types.QueueResp, error) 
 		Strategy:     req.Strategy,
 		MaxWaitSec:   req.MaxWaitSec,
 		MaxQueueSize: req.MaxQueueSize,
+		MaxCallSec:   req.MaxCallSec,
 		MohFile:      req.MohFile,
 		Enabled:      normalizeQueueEnabled(req.Enabled),
 		Remark:       req.Remark,
@@ -87,6 +88,7 @@ func (l *QueueLogic) Update(req types.UpdateQueueReq) (*types.QueueResp, error) 
 		Strategy:     req.Strategy,
 		MaxWaitSec:   req.MaxWaitSec,
 		MaxQueueSize: req.MaxQueueSize,
+		MaxCallSec:   req.MaxCallSec,
 		MohFile:      req.MohFile,
 		Enabled:      normalizeQueueEnabled(req.Enabled),
 		Remark:       req.Remark,
@@ -235,6 +237,7 @@ func (l *QueueLogic) syncQueue(row *model.PbxQueue) {
 		Enabled:      row.Enabled,
 		MaxWaitSec:   row.MaxWaitSec,
 		MaxQueueSize: row.MaxQueueSize,
+		MaxCallSec:   row.MaxCallSec,
 		Strategy:     row.Strategy,
 	}); err != nil {
 		l.Errorf("sync queue %s config to acd err=%s", row.QueueNo, err.Error())

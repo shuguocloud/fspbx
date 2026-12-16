@@ -147,6 +147,8 @@ type QueueConfig struct {
 	MaxWaitSec   int64  `json:"maxWaitSec"`
 	MaxQueueSize int64  `json:"maxQueueSize"`
 	Strategy     string `json:"strategy"`
+	// MaxCallSec 队列级最长通话时长（秒），0 表示沿用全局 Acd.MaxCallSeconds（审计 068）
+	MaxCallSec int64 `json:"maxCallSec"`
 }
 
 // Overview ACD 全局概览。
@@ -840,6 +842,7 @@ func (e *Engine) SetQueueConfig(ctx context.Context, queueNo string, conf QueueC
 		"enabled", strconv.FormatInt(conf.Enabled, 10),
 		"max_wait_sec", strconv.FormatInt(conf.MaxWaitSec, 10),
 		"max_queue_size", strconv.FormatInt(conf.MaxQueueSize, 10),
+		"max_call_sec", strconv.FormatInt(conf.MaxCallSec, 10),
 		"strategy", conf.Strategy,
 	})
 }
@@ -862,6 +865,7 @@ func (e *Engine) GetQueueConfig(ctx context.Context, queueNo string) (*QueueConf
 	conf.Enabled, _ = strconv.ParseInt(fields["enabled"], 10, 64)
 	conf.MaxWaitSec, _ = strconv.ParseInt(fields["max_wait_sec"], 10, 64)
 	conf.MaxQueueSize, _ = strconv.ParseInt(fields["max_queue_size"], 10, 64)
+	conf.MaxCallSec, _ = strconv.ParseInt(fields["max_call_sec"], 10, 64)
 
 	return conf, nil
 }
@@ -1789,11 +1793,9 @@ func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	now := nowMs()
 	out := &ReconcileResult{}
 
-	// 对账阈值：StaleBusySeconds 与 MaxCallSeconds 取较大值，并基于实际通话开始时间判断（R2）
-	threshold := e.cfg.StaleBusySeconds
-	if e.cfg.MaxCallSeconds > threshold {
-		threshold = e.cfg.MaxCallSeconds
-	}
+	// 对账阈值：队列级 max_call_sec 优先，未配置（0）时取全局 StaleBusySeconds/MaxCallSeconds 较大值；
+	// 均基于实际通话开始时间判断（R2/审计 068）。
+	thresholdMemo := make(map[string]int64, 8)
 
 	states, err := e.AgentStates(ctx)
 	if err != nil {
@@ -1803,6 +1805,7 @@ func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 		if st.Status != StatusBusy {
 			continue
 		}
+		threshold := e.busyReleaseThreshold(ctx, st.QueueNo, thresholdMemo)
 		startedAt := st.CallStartedAt
 		if startedAt == 0 {
 			// 兼容旧数据/手工置忙：回退到状态更新时间
@@ -1875,6 +1878,31 @@ func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	}
 
 	return out, nil
+}
+
+// busyReleaseThreshold 计算通话中坐席的兜底释放阈值（秒）。
+// 队列配置了 max_call_sec 时按队列优先，否则回落到全局 StaleBusySeconds/MaxCallSeconds 较大值；
+// memo 缓存本轮已解析的队列阈值，避免同一队列重复读取运行态配置（审计 068）。
+func (e *Engine) busyReleaseThreshold(ctx context.Context, queueNo string, memo map[string]int64) int64 {
+	if queueNo != "" {
+		if v, ok := memo[queueNo]; ok {
+			return v
+		}
+		if conf, err := e.GetQueueConfig(ctx, queueNo); err == nil && conf != nil && conf.MaxCallSec > 0 {
+			memo[queueNo] = conf.MaxCallSec
+			return conf.MaxCallSec
+		}
+	}
+
+	threshold := e.cfg.StaleBusySeconds
+	if e.cfg.MaxCallSeconds > threshold {
+		threshold = e.cfg.MaxCallSeconds
+	}
+	if queueNo != "" {
+		memo[queueNo] = threshold
+	}
+
+	return threshold
 }
 
 // callScanBatch 呼叫跟踪批量读取的单次 Pipeline 大小。

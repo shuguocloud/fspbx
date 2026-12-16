@@ -1,6 +1,9 @@
 package acd
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // TestUpdateAgentSkillsOffline 覆盖审计 066：
 // 运行态仍存在（status=offline）的坐席，技能变更直接写入；
@@ -159,6 +162,22 @@ func TestRemoveWaitingByCallTrack(t *testing.T) {
 	}
 	if calls, err := e.WaitingCalls(ctx, "q1", 10); err != nil || len(calls) != 0 {
 		t.Fatalf("等待队列应已清空: %+v err=%v", calls, err)
+	}
+}
+
+// TestBusyReleaseThresholdFallback 覆盖审计 068：队列未配置 max_call_sec 时，
+// 阈值取全局 StaleBusySeconds / MaxCallSeconds 的较大值。
+func TestBusyReleaseThresholdFallback(t *testing.T) {
+	memo := map[string]int64{}
+
+	e := NewEngine(nil, Config{StaleBusySeconds: 7200, MaxCallSeconds: 3600})
+	if got := e.busyReleaseThreshold(context.Background(), "", memo); got != 7200 {
+		t.Fatalf("阈值应为 StaleBusySeconds=7200, got=%d", got)
+	}
+
+	e2 := NewEngine(nil, Config{StaleBusySeconds: 100, MaxCallSeconds: 500})
+	if got := e2.busyReleaseThreshold(context.Background(), "", memo); got != 500 {
+		t.Fatalf("阈值应为 MaxCallSeconds=500, got=%d", got)
 	}
 }
 

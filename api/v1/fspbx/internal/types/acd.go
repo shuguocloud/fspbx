@@ -141,9 +141,11 @@ type CreateQueueReq struct {
 	Strategy     string `json:"strategy,optional"`
 	MaxWaitSec   int64  `json:"maxWaitSec,optional"`
 	MaxQueueSize int64  `json:"maxQueueSize,optional"`
-	MohFile      string `json:"mohFile,optional"`
-	Enabled      int64  `json:"enabled,optional"`
-	Remark       string `json:"remark,optional"`
+	// MaxCallSec 队列级最长通话时长（秒），0 表示沿用全局；需先执行 docs/sql/16_pbx_queue_max_call_sec.sql
+	MaxCallSec int64  `json:"maxCallSec,optional"`
+	MohFile    string `json:"mohFile,optional"`
+	Enabled    int64  `json:"enabled,optional"`
+	Remark     string `json:"remark,optional"`
 }
 
 type UpdateQueueReq struct {
@@ -152,6 +154,7 @@ type UpdateQueueReq struct {
 	Strategy     string `json:"strategy,optional"`
 	MaxWaitSec   int64  `json:"maxWaitSec,optional"`
 	MaxQueueSize int64  `json:"maxQueueSize,optional"`
+	MaxCallSec   int64  `json:"maxCallSec,optional"`
 	MohFile      string `json:"mohFile,optional"`
 	Enabled      int64  `json:"enabled,optional"`
 	Remark       string `json:"remark,optional"`

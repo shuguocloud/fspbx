@@ -197,6 +197,7 @@ func (s *SkillService) ResyncRuntime(ctx context.Context, queueNos []string, age
 				Enabled:      q.Enabled,
 				MaxWaitSec:   q.MaxWaitSec,
 				MaxQueueSize: q.MaxQueueSize,
+				MaxCallSec:   q.MaxCallSec,
 				Strategy:     q.Strategy,
 			}, nil
 		},

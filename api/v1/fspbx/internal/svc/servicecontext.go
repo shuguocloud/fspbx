@@ -347,6 +347,7 @@ func (s *ServiceContext) SyncQueuesToAcd(ctx context.Context) {
 				Enabled:      row.Enabled,
 				MaxWaitSec:   row.MaxWaitSec,
 				MaxQueueSize: row.MaxQueueSize,
+				MaxCallSec:   row.MaxCallSec,
 				Strategy:     row.Strategy,
 			}); err != nil {
 				logx.Errorf("sync queue %s config to acd err=%v", row.QueueNo, err)

@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS `pbx_queue` (
                    COMMENT '分配策略：longest-idle / round-robin / fewest-calls',
   `max_wait_sec`   INT             NOT NULL DEFAULT 300    COMMENT '最大等待时长（秒）',
   `max_queue_size` INT             NOT NULL DEFAULT 200    COMMENT '最大排队数，0 不限',
+  `max_call_sec`   INT             NOT NULL DEFAULT 0      COMMENT '队列级最长通话时长（秒），0 沿用全局（审计 068）',
   `moh_file`       VARCHAR(255)    NOT NULL DEFAULT ''     COMMENT '排队等待音文件',
   `enabled`        TINYINT         NOT NULL DEFAULT 1      COMMENT '1 启用 0 停用',
   `remark`         VARCHAR(255)    NOT NULL DEFAULT ''     COMMENT '备注',

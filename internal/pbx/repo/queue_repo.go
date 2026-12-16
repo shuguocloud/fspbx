@@ -41,7 +41,7 @@ func NewQueueRepo(conn sqlx.SqlConn) *QueueRepo {
 	return &QueueRepo{conn: conn}
 }
 
-const queueColumns = "id, queue_no, name, strategy, max_wait_sec, max_queue_size, moh_file, enabled, remark, updated_at"
+const queueColumns = "id, queue_no, name, strategy, max_wait_sec, max_queue_size, max_call_sec, moh_file, enabled, remark, updated_at"
 
 // FindByQueueNo 按队列号查询。
 func (r *QueueRepo) FindByQueueNo(ctx context.Context, queueNo string) (*model.PbxQueue, error) {
@@ -97,8 +97,8 @@ func (r *QueueRepo) List(ctx context.Context, q QueueQuery) ([]model.PbxQueue, i
 // Insert 新增队列。
 func (r *QueueRepo) Insert(ctx context.Context, q *model.PbxQueue) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"INSERT INTO pbx_queue (queue_no, name, strategy, max_wait_sec, max_queue_size, moh_file, enabled, remark) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		q.QueueNo, q.Name, q.Strategy, q.MaxWaitSec, q.MaxQueueSize, q.MohFile, q.Enabled, q.Remark)
+		"INSERT INTO pbx_queue (queue_no, name, strategy, max_wait_sec, max_queue_size, max_call_sec, moh_file, enabled, remark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		q.QueueNo, q.Name, q.Strategy, q.MaxWaitSec, q.MaxQueueSize, q.MaxCallSec, q.MohFile, q.Enabled, q.Remark)
 	if err != nil {
 		return 0, err
 	}
@@ -109,8 +109,8 @@ func (r *QueueRepo) Insert(ctx context.Context, q *model.PbxQueue) (int64, error
 // Update 按队列号更新。
 func (r *QueueRepo) Update(ctx context.Context, q *model.PbxQueue) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"UPDATE pbx_queue SET name = ?, strategy = ?, max_wait_sec = ?, max_queue_size = ?, moh_file = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE queue_no = ?",
-		q.Name, q.Strategy, q.MaxWaitSec, q.MaxQueueSize, q.MohFile, q.Enabled, q.Remark, q.QueueNo)
+		"UPDATE pbx_queue SET name = ?, strategy = ?, max_wait_sec = ?, max_queue_size = ?, max_call_sec = ?, moh_file = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE queue_no = ?",
+		q.Name, q.Strategy, q.MaxWaitSec, q.MaxQueueSize, q.MaxCallSec, q.MohFile, q.Enabled, q.Remark, q.QueueNo)
 	if err != nil {
 		return 0, err
 	}
