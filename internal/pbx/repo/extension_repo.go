@@ -65,8 +65,9 @@ func (r *ExtensionRepo) List(ctx context.Context, q ExtensionQuery) ([]model.Sip
 	}
 
 	var rows []model.SipAccount
-	// 列表不查询 password：响应不回传明文口令，避免无谓的敏感数据出库（审计 004）
-	listSQL := "SELECT id, account, status FROM tb_sip_account" + cond +
+	// 必须与 model.SipAccount 的字段数一致（sqlx 逐列扫描，少一列会报 not matching destination to scan）；
+	// 明文口令不外泄由结构体的 json:"-" 保证（审计 004）
+	listSQL := "SELECT id, account, password, status FROM tb_sip_account" + cond +
 		" ORDER BY id ASC LIMIT ? OFFSET ?"
 	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
 	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
