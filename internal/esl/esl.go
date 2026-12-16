@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand"
 	"net"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shuguocloud/go-zero/core/logx"
@@ -93,6 +95,8 @@ type Client struct {
 	startOnce sync.Once
 	stopOnce  sync.Once
 	stopCh    chan struct{}
+	// started run 循环是否已启动：决定 events 通道由谁关闭（审计 059）
+	started atomic.Bool
 }
 
 // NewClient 创建 ESL 客户端。
@@ -117,8 +121,8 @@ func NewClient(cfg Config) *Client {
 	}
 }
 
-// Start 启动后台连接与事件循环，非阻塞。
-func (c *Client) Start(_ context.Context) error {
+// Start 启动后台连接与事件循环，非阻塞。ctx 取消等价于 Stop（审计 059）。
+func (c *Client) Start(ctx context.Context) error {
 	if !c.cfg.Enabled {
 		logx.Info("esl disabled, skip start")
 		return nil
@@ -126,25 +130,45 @@ func (c *Client) Start(_ context.Context) error {
 	if c.cfg.Addr == "" {
 		return errors.New("esl addr is empty")
 	}
+	select {
+	case <-c.stopCh:
+		return errors.New("esl client already stopped")
+	default:
+	}
 
 	c.startOnce.Do(func() {
+		c.started.Store(true)
 		go c.run()
+		if ctx != nil {
+			go func() {
+				select {
+				case <-ctx.Done():
+					c.Stop()
+				case <-c.stopCh:
+				}
+			}()
+		}
 	})
 
 	return nil
 }
 
-// Stop 关闭客户端。
+// Stop 关闭客户端，并保证事件通道最终被关闭，让消费方（dispatcher）能收到停机信号。
 func (c *Client) Stop() {
 	c.stopOnce.Do(func() {
 		close(c.stopCh)
-	})
 
-	c.mu.Lock()
-	if c.conn != nil {
-		_ = c.conn.Close()
-	}
-	c.mu.Unlock()
+		c.mu.Lock()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+		c.mu.Unlock()
+
+		// run 循环退出时负责关闭 events；未启动 run（未调用 Start / ESL 未启用）时由 Stop 关闭
+		if !c.started.Load() {
+			close(c.events)
+		}
+	})
 }
 
 // Status 返回当前状态快照。
@@ -265,8 +289,18 @@ func (c *Client) SetOnConnect(fn func()) {
 	c.mu.Unlock()
 }
 
-// run 连接循环，按 ReconnectInterval 重连。
+// run 连接循环：指数退避（带抖动）重连，退出时关闭事件通道。
+// 连接稳定超过 1 分钟后重置退避，避免长时间在线后偶发断线直接按最大间隔等待（审计 059）。
 func (c *Client) run() {
+	defer close(c.events)
+
+	base := c.cfg.ReconnectInterval
+	if base <= 0 {
+		base = 5 * time.Second
+	}
+	const maxDelay = time.Minute
+	delay := base
+
 	for {
 		select {
 		case <-c.stopCh:
@@ -274,17 +308,37 @@ func (c *Client) run() {
 		default:
 		}
 
+		start := time.Now()
 		if err := c.connectAndServe(); err != nil {
 			c.setOffline(err.Error())
 			logx.Errorf("esl connect err: %v", err)
+		}
+		if time.Since(start) >= time.Minute {
+			delay = base
 		}
 
 		select {
 		case <-c.stopCh:
 			return
-		case <-time.After(c.cfg.ReconnectInterval):
+		case <-time.After(jitterDelay(delay)):
+		}
+
+		delay *= 2
+		if delay > maxDelay {
+			delay = maxDelay
 		}
 	}
+}
+
+// jitterDelay 给退避加 ±20% 抖动，避免多实例同时重连把 FS 打满。
+func jitterDelay(d time.Duration) time.Duration {
+	if d <= time.Second {
+		return d
+	}
+	delta := int64(d / 5)
+	offset := rand.Int63n(2*delta+1) - delta
+
+	return d + time.Duration(offset)
 }
 
 // connectAndServe 建立一次连接、完成握手并进入读循环。

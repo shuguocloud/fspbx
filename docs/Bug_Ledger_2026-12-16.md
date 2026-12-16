@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 47（后端 46 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 46（后端 28 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 48（后端 47 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 45（后端 27 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -132,7 +132,7 @@
 | BUG-BE-056 | 2026-12-16 | 后端 `queue_overflow_service.go:296-298`、`transfer_service.go:223-225`、`lcr_service.go:169-171`、`xmlconfig_service.go:157-159` | 新增登记 | 非法 `enabled` 值被静默改写为 1，而 queue/agent 服务返回参数错误 → 脏入参被静默启用，排障困难 | 统一返回 `ErrParam` | 编码规范 | 已修复（2026-12-16） |
 | BUG-BE-057 | 2026-12-16 | 后端 `internal/ws/actions.go:99-104` | 新增登记 | `ping` 中 `TouchAgent` 错误被 `_ =` 丢弃，Redis 抖动致 TTL 过期，坐席被判离线且前端无提示 | 记日志+计数；连续 N 次失败下发 `error` 事件 | Bug | 已修复（2026-12-16：失败即推送 error 事件） |
 | BUG-BE-058 | 2026-12-16 | 后端 `internal/callctl/callctl.go:300-303` | 新增登记 | `show channels as json` 解析失败被包装为 `ErrParam` → 前端文案「通话控制参数非法」，误导排障 | 新增 `ErrFSReply`/`ErrInternal` 并在 `fetchChannels` 使用 | 编码规范 | 已修复（2026-12-16：新增 ErrInternal） |
-| BUG-BE-059 | 2026-12-16 | 后端 `internal/esl/esl.go:2,121-148,269-288,479-491` | 新增登记 | 包注释称「指数退避重连」实际是固定间隔；`Start(ctx)` 忽略 ctx；`Stop()` 不关闭 `events` → 消费方（`dispatcher.go:257-262`）永远收不到关闭信号，停机协程无法退出 | 改指数退避+抖动；`Start` 尊重 ctx；提供 `Done()` 或在 `Stop` 关闭 events（仅由 publish 方关闭） | 架构隐患 | 待修复 |
+| BUG-BE-059 | 2026-12-16 | 后端 `internal/esl/esl.go:2,121-148,269-288,479-491` | 新增登记 | 包注释称「指数退避重连」实际是固定间隔；`Start(ctx)` 忽略 ctx；`Stop()` 不关闭 `events` → 消费方（`dispatcher.go:257-262`）永远收不到关闭信号，停机协程无法退出 | 改指数退避+抖动；`Start` 尊重 ctx；提供 `Done()` 或在 `Stop` 关闭 events（仅由 publish 方关闭） | 架构隐患 | 已修复（2026-12-16） |
 | BUG-BE-060 | 2026-12-16 | 后端 `internal/auth/claims.go:74-111` | 新增登记 | 不校验 header `alg/typ`，不校验 `iss/aud`；`Exp==0` 被视为永不过期 → 误签/无 exp 的 token 可长期使用 | 断言 `alg=="HS256"`，校验 `iss=="fspbx"`，`Exp==0` 直接拒绝 | 安全风险 | 已修复（2026-12-16） |
 | BUG-BE-061 | 2026-12-16 | 后端 `internal/ws/websocket.go:52-66,176-201`、`hub.go:323-329` | 新增登记 | `Upgrade` 未校验 `Sec-WebSocket-Version: 13` 与 Key 格式；读超时在 `ReadMessage` 前一次性设置，ping 帧不刷新 deadline → 只发心跳的客户端 90s 被踢 | 补版本/Key 校验；收到 ping/pong 时刷新 deadline | 编码规范 | 已修复（2026-12-16） |
 | BUG-BE-062 | 2026-12-16 | 后端 `internal/xmlcurl/directory.go:277-294,298-318` | 新增登记 | 模板内容原样拼进 `<document>`，只用 `strings.Contains(trimmed,"<document")` 判断是否完整文档 → 模板含 `</section></document>` 可注入任意 XML（含跨 domain 覆盖） | 用 `xml.Decoder` 解析校验片段结构，只允许单个 `<user>`/`<section>` 节点，其余拒绝 | 安全风险 | 待修复 |
@@ -273,4 +273,5 @@
 | 2026-12-16 | BUG-BE-051 | `internal/acd/engine.go` 新增 `ClaimEvent`（`SETNX <prefix>:event:<name>:<uuid>` + TTL，Redis 不可用返回 `ErrDisabled`）；`internal/acdbridge/dispatcher.go` 的 `HandleEvent` 开头增加 `eventTaken`：有 `instanceID` 时按「事件名 + Unique-ID」抢先处理，抢不到直接跳过，`BACKGROUND_JOB` 与无 Unique-ID 事件不做去重，Redis 出错按「未抢占」继续处理（宁重复不丢事件） | 此前只把定时任务 leader 化，ESL 事件仍由各实例同时消费，多实例下 `queue_enter`/挂断/桥接被重复处理，导致运行态计数、放弃数与 WS 广播事件重复 |
 | 2026-12-16 | BUG-BE-056 | `queue_overflow_service.go`/`transfer_service.go`/`lcr_service.go`/`xmlconfig_service.go` 的 `enabled` 校验由「非法值静默改写为 1」改为 `ErrParam("…", "enabled 只能为 0 或 1")` | 脏入参被静默改成启用，前端以为保存成功、实际配置语义被篡改，排障时无从发现；与 queue/agent 服务返回参数错误的口径也不一致 |
 | 2026-12-16 | BUG-BE-061 | `internal/ws/websocket.go`：`Upgrade` 增加 `Sec-WebSocket-Version` 必须为 13、`Sec-WebSocket-Key` 必须是 16 字节 base64 的校验；`Conn` 增加 `readIdle` 与 `SetReadIdle`/`touchReadDeadline`，`ReadMessage` 收到 ping/pong 后顺延读超时；`internal/ws/hub.go` 的 `Serve` 调用 `conn.SetReadIdle(readTimeout)` | 握手不校验版本/Key，异常客户端可建立连接；读超时只在每轮读循环前设置一次，而 `ReadMessage` 内部处理 ping/pong 不返回，导致只发心跳的客户端 90s 后被误判断线 |
+| 2026-12-16 | BUG-BE-059 | `internal/esl/esl.go`：`run` 改为指数退避（基准 `ReconnectInterval`，上限 60s，`jitterDelay` 加 ±20% 抖动，连接稳定 ≥1 分钟后重置），退出时 `close(c.events)`；`Start(ctx)` 尊重 ctx（取消等价 Stop，已 Stop 后再 Start 返回错误）；`Stop` 在未启动 run 时（ESL 未启用/未调用 Start）负责关闭 events，保证 dispatcher 的 `case ev, ok := <-d.events` 能收到关闭信号退出 | 包注释宣称指数退避实为固定间隔，FS 长时间不可用时多实例按固定节奏重连；`Start(ctx)` 忽略 ctx，`Stop()` 不关 events，dispatcher 停机协程只能靠 `stopCh` 兜底，消费方永远收不到通道关闭 |
 
