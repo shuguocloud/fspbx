@@ -20,6 +20,8 @@ import (
 
 	"github.com/shuguocloud/go-zero/core/logx"
 	"github.com/shuguocloud/go-zero/core/stores/redis"
+
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // 坐席运行态常量与迁移矩阵见 state.go（P1 状态机）。
@@ -680,6 +682,11 @@ func (e *Engine) GetAgentState(ctx context.Context, agentNo string) (*AgentState
 		return nil, nil
 	}
 
+	return agentStateFromHash(m), nil
+}
+
+// agentStateFromHash 把坐席运行态 HASH 解码为 AgentState。
+func agentStateFromHash(m map[string]string) *AgentState {
 	status, _ := strconv.ParseInt(m["status"], 10, 64)
 	updatedAt, _ := strconv.ParseInt(m["updated_at"], 10, 64)
 	wrapUpUntil, _ := strconv.ParseInt(m["wrapup_until"], 10, 64)
@@ -697,7 +704,7 @@ func (e *Engine) GetAgentState(ctx context.Context, agentNo string) (*AgentState
 		CallStartedAt: callStartedAt,
 		Skills:        decodeSkills(m["skills"]),
 		Groups:        decodeGroups(m["groups"]),
-	}, nil
+	}
 }
 
 // TouchAgent 续期坐席状态 TTL（WS 心跳时调用）。
@@ -1004,7 +1011,11 @@ func (e *Engine) GetQueueRoutes(ctx context.Context, queueNo string) ([]QueueRou
 	return out, nil
 }
 
+// agentStatesScanBatch 单次 Pipeline 批量读取的坐席数，避免一次 Pipeline 过大。
+const agentStatesScanBatch = 200
+
 // AgentStates 扫描全部已登录坐席运行态（技能队列监控用）。
+// 逐个 HGETALL 会产生 O(坐席数) 次网络往返，改为分片 Pipeline 批量读取（审计 067）。
 func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
 	if err := e.available(); err != nil {
 		return nil, err
@@ -1014,14 +1025,35 @@ func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(members) == 0 {
+		return []AgentState{}, nil
+	}
 
 	out := make([]AgentState, 0, len(members))
-	for _, agentNo := range members {
-		st, err := e.GetAgentState(ctx, agentNo)
-		if err != nil || st == nil {
-			continue
+	for start := 0; start < len(members); start += agentStatesScanBatch {
+		end := start + agentStatesScanBatch
+		if end > len(members) {
+			end = len(members)
 		}
-		out = append(out, *st)
+		batch := members[start:end]
+
+		cmds := make([]*goredis.MapStringStringCmd, len(batch))
+		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+			for i, agentNo := range batch {
+				cmds[i] = pipe.HGetAll(ctx, e.agentKey(agentNo))
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+
+		for _, cmd := range cmds {
+			m, err := cmd.Result()
+			if err != nil || len(m) == 0 {
+				continue
+			}
+			out = append(out, *agentStateFromHash(m))
+		}
 	}
 
 	return out, nil
