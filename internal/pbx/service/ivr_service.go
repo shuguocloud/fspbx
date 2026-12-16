@@ -273,7 +273,8 @@ func checkIvrRefs(menuNo string, refs repo.IvrRefs) error {
 
 	used := ""
 	if refs.Submenus > 0 {
-		used = itoa(uint64(refs.Submenus)) + " 个按键动作（子菜单）"
+		// 数字前留一个空格，避免中文与数字粘连成「仍被1 个」
+		used = " " + itoa(uint64(refs.Submenus)) + " 个按键动作（子菜单）"
 	}
 	if refs.Overflows > 0 {
 		if used != "" {
