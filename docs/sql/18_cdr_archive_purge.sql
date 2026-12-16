@@ -11,6 +11,7 @@
 -- 说明：
 --   - 归档表 cdr_archive 与 cdr 同结构但「非分区」，归档后可按需转存/导出再删除；
 --   - 整分区 DROP 只删数据不释放磁盘，需要时低峰 OPTIMIZE TABLE cdr；
+--   - 只处理 pYYYYMMDD 日分区，p_init 兜底桶（< 2020-01-01）永远不归档/不删除；
 --   - 归档 INSERT 会回放数据量，务必在低峰执行（默认凌晨 02:30）。
 -- =====================================================================
 
@@ -50,6 +51,9 @@ BEGIN
        AND TABLE_NAME = 'cdr'
        AND PARTITION_NAME IS NOT NULL
        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
+       -- 只处理 pYYYYMMDD 形式的日分区；p_init（VALUES < 2020-01-01 的兜底桶，
+       -- 可能承载历史话单）不参与归档/删除，避免误删（2026-12-17 确认）
+       AND PARTITION_NAME REGEXP '^p[0-9]{8}$'
      ORDER BY PARTITION_ORDINAL_POSITION;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
 

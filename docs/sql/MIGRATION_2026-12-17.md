@@ -89,6 +89,7 @@ DROP TABLE IF EXISTS pbx_role_permission;   -- 删除后权限点回退代码静
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 分区滚动自动化：`SET GLOBAL event_scheduler=ON`，创建 `ev_cdr_roll_partition`（每日 01:00 `cdr_roll_partitions(7)`）与 `ev_audit_roll_partition`（每日 01:10 `audit_roll_partitions(3)`），均为 ENABLED。**注意 `event_scheduler` 不持久**，MySQL 重启后需在 `my.cnf/my.ini` 写 `event_scheduler=ON` 或改由 OS 定时任务调用 |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 执行 **15 号**（溢出规则唯一键）：盘点 `GROUP BY queue_no, overflow_type, priority HAVING COUNT(*)>1` 返回空（表内仅 1 条规则），随后成功创建 `uk_queue_type_priority(queue_no, overflow_type, priority)`（Non_unique=0，三列均参与） |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 部署 **18 号**（cdr 归档清理）：建 `cdr_archive`（同结构、已 REMOVE PARTITIONING）、部署 `cdr_archive_old_partitions(retention_days, keep_archive)`；**未启用**定时事件、未调用清理过程（保留期与归档策略待业务确认）。巡检：`oldest_partition_date=2019-12-31`（最早分区为 `p_init`，`VALUES LESS THAN (2020-01-01)` 的兜底桶）、`archive_rows=0`、`partition_count=39` |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 启用 18 号自动清理（业务确认保留 **365 天**）：过程游标加 `PARTITION_NAME REGEXP '^p[0-9]{8}$'`，`p_init` 兜底桶永不归档/删除；重新部署后 `CALL cdr_archive_old_partitions(365,1)` 空跑返回 `archived_partitions=0`，分区数仍 39、`p_init` 仍在；创建事件 `ev_cdr_archive_old`（每日 02:30 `CALL cdr_archive_old_partitions(365,1)`，ENABLED） |
 
 > 16 号迁移本不在原清单内，是重启后端时被运行期 SQL 暴露的缺失项（代码 Select 已包含该列）。执行后日志 `stat backfill done days=30 failed=0`、`acd dispatcher started` 正常，`/api/v1/exports` 与 `/api/v1/acd/overview` 均返回 200。
 
