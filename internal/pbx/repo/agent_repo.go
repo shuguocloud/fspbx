@@ -28,7 +28,7 @@ func NewAgentRepo(conn sqlx.SqlConn) *AgentRepo {
 	return &AgentRepo{conn: conn}
 }
 
-const agentColumns = "id, agent_no, name, extension, max_concurrent, enabled, remark, updated_at"
+const agentColumns = "id, agent_no, name, extension, bound_username, max_concurrent, enabled, remark, updated_at"
 
 // FindByAgentNo 按坐席工号查询。
 func (r *AgentRepo) FindByAgentNo(ctx context.Context, agentNo string) (*model.PbxAgent, error) {
@@ -88,8 +88,8 @@ func (r *AgentRepo) List(ctx context.Context, q AgentQuery) ([]model.PbxAgent, i
 // Insert 新增坐席。
 func (r *AgentRepo) Insert(ctx context.Context, a *model.PbxAgent) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"INSERT INTO pbx_agent (agent_no, name, extension, max_concurrent, enabled, remark) VALUES (?, ?, ?, ?, ?, ?)",
-		a.AgentNo, a.Name, a.Extension, a.MaxConcurrent, a.Enabled, a.Remark)
+		"INSERT INTO pbx_agent (agent_no, name, extension, bound_username, max_concurrent, enabled, remark) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		a.AgentNo, a.Name, a.Extension, a.BoundUsername, a.MaxConcurrent, a.Enabled, a.Remark)
 	if err != nil {
 		return 0, err
 	}
@@ -100,8 +100,8 @@ func (r *AgentRepo) Insert(ctx context.Context, a *model.PbxAgent) (int64, error
 // Update 按坐席工号更新。
 func (r *AgentRepo) Update(ctx context.Context, a *model.PbxAgent) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"UPDATE pbx_agent SET name = ?, extension = ?, max_concurrent = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE agent_no = ?",
-		a.Name, a.Extension, a.MaxConcurrent, a.Enabled, a.Remark, a.AgentNo)
+		"UPDATE pbx_agent SET name = ?, extension = ?, bound_username = ?, max_concurrent = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE agent_no = ?",
+		a.Name, a.Extension, a.BoundUsername, a.MaxConcurrent, a.Enabled, a.Remark, a.AgentNo)
 	if err != nil {
 		return 0, err
 	}

@@ -195,6 +195,17 @@ func (c *Client) Api(ctx context.Context, command string) (string, error) {
 	return strings.TrimRight(fr.body, "\r\n"), nil
 }
 
+// Raw 发送原生 ESL 命令（不加 api/bgapi 前缀），用于 sendmsg/status/event 等 ESL 原生命令。
+// 返回 frame.body 文本。
+func (c *Client) Raw(ctx context.Context, command string) (string, error) {
+	fr, err := c.execute(ctx, command)
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimRight(fr.body, "\r\n"), nil
+}
+
 // Bgapi 执行后台 API 命令并返回 Job-UUID 回复。
 func (c *Client) Bgapi(ctx context.Context, command string) (string, error) {
 	fr, err := c.execute(ctx, "bgapi "+command)
@@ -406,12 +417,31 @@ func (c *Client) execute(ctx context.Context, command string) (*frame, error) {
 		}
 		return fr, nil
 	case <-time.After(defaultTimeout):
+		// 超时后本连接不再复用：迟到回复会留在读循环里，被下一条命令当成自己的回复（审计 011）
+		c.dropConn("command timeout: " + command)
 		return nil, ErrTimeout
 	case <-ctx.Done():
+		c.dropConn("command canceled: " + command)
 		return nil, ctx.Err()
 	case <-c.stopCh:
 		return nil, ErrNotConnected
 	}
+}
+
+// dropConn 主动断开当前连接并标记离线，由 run 循环按 ReconnectInterval 重建。
+// 命令超时/被取消后必须断连：否则该命令的迟到回复会被后续命令误判为成功（请求/回复错位）。
+func (c *Client) dropConn(reason string) {
+	c.mu.Lock()
+	conn := c.conn
+	c.connected = false
+	c.lastErr = reason
+	c.updatedAt = time.Now()
+	c.mu.Unlock()
+
+	if conn != nil {
+		_ = conn.Close()
+	}
+	logx.Errorf("esl drop connection: %s", reason)
 }
 
 func (c *Client) write(s string) error {
@@ -502,12 +532,19 @@ func readFrame(reader *bufio.Reader) (*frame, error) {
 	if length, ok := headers["content-length"]; ok {
 		n, err := strconv.Atoi(length)
 		if err == nil && n > 0 {
-			if n > maxFrameBody {
-				n = maxFrameBody
+			read := n
+			if read > maxFrameBody {
+				read = maxFrameBody
 			}
-			buf := make([]byte, n)
+			buf := make([]byte, read)
 			if _, err := io.ReadFull(reader, buf); err != nil {
 				return nil, err
+			}
+			// 超出上限的剩余字节必须排空：留在 bufio 里会让下一帧解析错位（审计 010）
+			if n > read {
+				if _, err := io.CopyN(io.Discard, reader, int64(n-read)); err != nil {
+					return nil, err
+				}
 			}
 			fr.body = string(buf)
 		}

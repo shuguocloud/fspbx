@@ -108,6 +108,9 @@ type Hub struct {
 	actions   *actionRegistry
 	rateLimit int64 // 单连接每秒动作数，<=0 表示不限流
 	rateBurst int64 // 单连接允许的瞬时突发数
+
+	// droppedEvents 广播丢弃累计数（慢客户端缓冲区满），用于限频告警与排障（审计 034）
+	droppedEvents int64
 }
 
 // NewHub 创建 Hub。
@@ -253,6 +256,14 @@ func (h *Hub) unregister(c *Client) {
 	delete(h.all, c)
 }
 
+// hasClients 该工号是否还有其它在线连接（多端登录时避免一条断开就把坐席置离线，审计 033）。
+func (h *Hub) hasClients(agentNo string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	return len(h.clients[agentNo]) > 0
+}
+
 // Broadcast 向所有连接广播一条事件（慢客户端丢弃，不阻塞）。
 func (h *Hub) Broadcast(v interface{}) {
 	data, err := json.Marshal(v)
@@ -268,7 +279,11 @@ func (h *Hub) Broadcast(v interface{}) {
 		select {
 		case c.send <- data:
 		default:
-			logx.Errorf("ws client %s send buffer full, drop event", c.agentNo)
+			// 丢弃计数 + 限频日志：高事件量下不能对每个慢客户端都打一条 Error（审计 034）
+			n := atomic.AddInt64(&h.droppedEvents, 1)
+			if n%100 == 1 {
+				logx.Errorf("ws broadcast drop events total=%d client=%s buffer full", n, c.agentNo)
+			}
 		}
 	}
 }
@@ -301,7 +316,8 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 	h.register(c)
 	defer func() {
 		h.unregister(c)
-		if atomic.LoadInt32(&c.loggedIn) == 1 {
+		// 多端登录：只有该工号再无其它连接时才置离线，否则会把仍在线端点的状态清掉（审计 033）
+		if atomic.LoadInt32(&c.loggedIn) == 1 && !h.hasClients(agentNo) {
 			h.offline(ctx, agentNo)
 		}
 		close(c.send)

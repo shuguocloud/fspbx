@@ -178,8 +178,28 @@ func (d *Dispatcher) refreshLeader(ctx context.Context) {
 }
 
 // leaderActive 当前实例是否允许执行定时扫描/对账。
-func (d *Dispatcher) leaderActive() bool {
-	return d.instanceID == "" || d.isLeader.Load()
+// 有 instanceID 时必须去 Redis 二次确认租约仍归本实例：本地 isLeader 只是缓存，
+// 续租线程被阻塞超过租约时长后新 leader 已接管，仅看本地标记会出现双 leader（审计 016）。
+func (d *Dispatcher) leaderActive(ctx context.Context) bool {
+	if d.instanceID == "" {
+		return d.isLeader.Load()
+	}
+	if !d.isLeader.Load() {
+		return false
+	}
+	ok, err := d.engine.AcquireLeadership(ctx, d.instanceID, d.leaderLeaseMs)
+	if err != nil {
+		logx.Errorf("acd leader lease check failed instance=%s err=%v", d.instanceID, err)
+		d.isLeader.Store(false)
+		return false
+	}
+	if !ok {
+		d.isLeader.Store(false)
+		logx.Errorf("acd leader lease lost instance=%s, stop scheduled tasks", d.instanceID)
+		return false
+	}
+
+	return true
 }
 
 // Start 启动事件消费循环（非阻塞）。
@@ -239,7 +259,7 @@ func (d *Dispatcher) loop() {
 		case <-leaderTicker.C:
 			d.refreshLeader(context.Background())
 		case <-ticker.C:
-			if d.leaderActive() {
+			if d.leaderActive(context.Background()) {
 				// 2s 周期：撮合 → 释放超时 → 溢出 → originate 超时兜底（撮合优先，匹配后再清理）
 				d.matchLoop(context.Background())
 				d.sweepWrapUp(context.Background())
@@ -247,11 +267,11 @@ func (d *Dispatcher) loop() {
 				d.sweepOriginateTimeout(context.Background())
 			}
 		case <-reconcileTicker.C:
-			if d.leaderActive() {
+			if d.leaderActive(context.Background()) {
 				d.reconcile(context.Background())
 			}
 		case <-syncTicker.C:
-			if d.leaderActive() {
+			if d.leaderActive(context.Background()) {
 				d.syncFromFS(context.Background())
 			}
 		case ev, ok := <-d.events:
@@ -330,7 +350,7 @@ func (d *Dispatcher) sweepWaiting(ctx context.Context) {
 // 每轮每个队列最多撮合 N 次（默认 1），避免 Lua 脚本在 Redis 侧忙等太久。
 // leader 模式下仅 leader 执行（单实例/测试默认全量执行）。
 func (d *Dispatcher) matchLoop(ctx context.Context) {
-	if !d.leaderActive() {
+	if !d.leaderActive(ctx) {
 		return
 	}
 	queues, err := d.engine.ListQueues(ctx)
@@ -419,6 +439,12 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 			"ts":               time.Now().UnixMilli(),
 		})
 
+		// originate 没真正发起时回滚：坐席置空闲、呼叫放回等待队列，
+		// 否则主叫会在 park 干等到超时/溢出（审计 050）。
+		if originateStatus != "ok" {
+			d.rollbackMatch(ctx, queueNo, res.CallUuid, res.AgentNo, enqueueAt, originateStatus)
+		}
+
 		// 撮合成功 → 坐席状态已由 Engine.Match 内部更新 → 广播 AgentState
 		if d.hub != nil {
 			if st, err := d.engine.GetAgentState(ctx, res.AgentNo); err == nil && st != nil {
@@ -428,6 +454,39 @@ func (d *Dispatcher) matchOne(ctx context.Context, queueNo string) {
 		// 撮合成功 → 更新队列运行态
 		d.notifyStat(ctx, queueNo)
 	}
+}
+
+// rollbackMatch 撮合后 originate 未发起时的回滚：坐席恢复空闲并回到绑定队列，
+// 呼叫按原入队时间放回等待队列（至少延迟 5s，避免 originate 持续失败时紧循环）。
+// 触发条件：ESL 离线/坐席无分机号/bgapi 报错（审计 050）。
+func (d *Dispatcher) rollbackMatch(ctx context.Context, queueNo, callUuid, agentNo string, enqueueAt int64, reason string) {
+	if agentNo != "" {
+		if _, err := d.engine.ForceAgentStatus(ctx, agentNo, acd.StatusIdle, "originate_"+reason); err != nil {
+			logx.Errorf("acd rollback release agent=%s err=%v", agentNo, err)
+		}
+		if d.agents != nil {
+			if queues, err := d.agents.ListQueueNos(ctx, agentNo); err == nil {
+				for _, q := range queues {
+					_ = d.engine.AddAgentToQueue(ctx, q, agentNo)
+				}
+			}
+		}
+	}
+	if callUuid != "" {
+		if err := d.engine.RequeueHead(ctx, queueNo, callUuid, enqueueAt, 5000); err != nil {
+			logx.Errorf("acd rollback requeue call=%s err=%v", callUuid, err)
+		}
+	}
+	metricsMatchResult(queueNo, "rollback")
+	logx.Errorf("acd match rollback queue=%s call=%s agent=%s reason=%s", queueNo, callUuid, agentNo, reason)
+	d.broadcast(map[string]interface{}{
+		"type":     "match_rollback",
+		"queueNo":  queueNo,
+		"callUuid": callUuid,
+		"agentNo":  agentNo,
+		"reason":   reason,
+		"ts":       time.Now().UnixMilli(),
+	})
 }
 
 // originateAgent 发起 ESL Originate 到坐席分机，返回 (originateStatus, jobUUID)。
@@ -644,7 +703,7 @@ func (d *Dispatcher) sweepOriginateTimeout(ctx context.Context) {
 // syncFromFS 断线重连/定时兜底对账（R3）：
 // 以 FreeSWITCH 实际通道为准，补偿断线窗口内丢失的入队事件，并清理 FS 已不存在的等待呼叫。
 func (d *Dispatcher) syncFromFS(ctx context.Context) {
-	if d.esl == nil || !d.leaderActive() {
+	if d.esl == nil || !d.leaderActive(ctx) {
 		return
 	}
 

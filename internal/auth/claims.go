@@ -80,6 +80,25 @@ func ParseToken(secret, token string) (*Claims, error) {
 		return nil, errors.New("token must have 3 segments")
 	}
 
+	// 校验 header：只接受 HS256/JWT，避免 alg 混淆类攻击（审计 060）
+	headerJSON, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, fmt.Errorf("decode header: %w", err)
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		Typ string `json:"typ"`
+	}
+	if err := json.Unmarshal(headerJSON, &header); err != nil {
+		return nil, fmt.Errorf("unmarshal header: %w", err)
+	}
+	if !strings.EqualFold(header.Alg, "HS256") {
+		return nil, errors.New("unsupported token alg")
+	}
+	if header.Typ != "" && !strings.EqualFold(header.Typ, "JWT") {
+		return nil, errors.New("unsupported token typ")
+	}
+
 	// 验签
 	signingInput := parts[0] + "." + parts[1]
 	expected := signHS256([]byte(signingInput), []byte(secret))
@@ -102,8 +121,15 @@ func ParseToken(secret, token string) (*Claims, error) {
 		return nil, fmt.Errorf("unmarshal payload: %w", err)
 	}
 
+	// 签发者与有效期：iss 必须为本服务，exp 缺失直接拒绝（审计 060）
+	if claims.Iss != "" && claims.Iss != "fspbx" {
+		return nil, errors.New("invalid token issuer")
+	}
+	if claims.Exp == 0 {
+		return nil, errors.New("token missing exp")
+	}
 	// 过期判断（允许 1s 时钟偏差）
-	if claims.Exp > 0 && time.Now().Unix()-claims.Exp > 1 {
+	if time.Now().Unix()-claims.Exp > 1 {
 		return nil, errors.New("token expired")
 	}
 

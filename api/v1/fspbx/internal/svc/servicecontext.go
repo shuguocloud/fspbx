@@ -119,7 +119,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		ReconnectInterval: time.Duration(c.ESL.ReconnectSeconds) * time.Second,
 	})
 
-	xmlConfigService := service.NewXmlConfigService(xmlConfigRepo)
+	xmlConfigService := service.NewXmlConfigService(xmlConfigRepo, eslClient)
 
 	// ACD 运行态 Redis：未启用或初始化失败时引擎降级（静态配置维护不受影响）
 	var acdRedis *redis.Redis
@@ -199,9 +199,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		)
 	}
 
-	// xml_curl 未配置任何访问控制时提示风险：directory 响应包含分机明文密码（审计 020）
+	// xml_curl 未配置任何访问控制时告警：directory 响应包含分机明文密码（审计 020）
+	// 该状态下 checkAccess 一律 403（fail-close），FreeSWITCH 取配置会回落本地 XML。
 	if c.XmlCurl.Token == "" && len(c.XmlCurl.AllowedIPs) == 0 {
-		logx.Info("xml_curl access control disabled (XmlCurl.Token / XmlCurl.AllowedIPs empty), extension passwords may be exposed")
+		logx.Error("xml_curl access control not configured (XmlCurl.Token / XmlCurl.AllowedIPs empty), all xml_curl requests will be rejected with 403")
 	}
 
 	return &ServiceContext{

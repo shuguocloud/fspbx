@@ -115,10 +115,7 @@ func (s *AgentService) Delete(ctx context.Context, agentNo string) error {
 		return ErrNotFound("AgentService.Delete", "agentNo="+agentNo)
 	}
 
-	if _, err := s.queueRepo.DeleteBindingsByAgent(ctx, agentNo); err != nil {
-		return err
-	}
-
+	// pbx_queue_agent 已在 agentRepo.Delete 的事务内清理，这里不再重复删除（审计 055）
 	s.RemoveAgentRuntime(ctx, agentNo)
 	return nil
 }
@@ -142,6 +139,7 @@ func (s *AgentService) normalizeAndValidate(ctx context.Context, a *model.PbxAge
 	a.AgentNo = Trimmed(a.AgentNo)
 	a.Name = Trimmed(a.Name)
 	a.Extension = Trimmed(a.Extension)
+	a.BoundUsername = Trimmed(a.BoundUsername)
 
 	if !agentNoPattern.MatchString(a.AgentNo) {
 		return ErrParam(where, "agentNo 仅允许字母、数字、下划线和中划线，长度 1~32")
@@ -175,6 +173,11 @@ func (s *AgentService) normalizeAndValidate(ctx context.Context, a *model.PbxAge
 	}
 	if row.Status != 0 {
 		return ErrParam(where, "extension="+a.Extension+" 已停用")
+	}
+
+	// 归属账号可留空（空表示仅 admin 可连接该坐席的 WS），非空时必须是合法登录账号
+	if a.BoundUsername != "" && !usernamePattern.MatchString(a.BoundUsername) {
+		return ErrParam(where, "boundUsername 仅允许字母、数字、下划线、点和中划线，长度 1~64")
 	}
 
 	return nil

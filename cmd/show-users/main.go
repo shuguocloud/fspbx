@@ -2,14 +2,29 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/shuguocloud/go-zero/core/stores/sqlx"
 )
 
+// 运维排查脚本：列出 pbx_user 账号的基本信息。
+// DSN 不再硬编码，按「-dsn 参数 > 环境变量 FSPBX_DSN > etc 配置」的顺序获取，避免凭据入仓。
 func main() {
-	dsn := "root:sg1000T@tcp(192.168.100.130:53306)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai"
+	dsnFlag := flag.String("dsn", "", "MySQL DSN，如 user:pass@tcp(host:3306)/freeswitch?charset=utf8mb4&parseTime=true")
+	flag.Parse()
+
+	dsn := *dsnFlag
+	if dsn == "" {
+		dsn = os.Getenv("FSPBX_DSN")
+	}
+	if dsn == "" {
+		fmt.Println("DSN 未提供：请用 -dsn 参数或环境变量 FSPBX_DSN 指定")
+		os.Exit(2)
+	}
+
 	conn := sqlx.NewMysql(dsn)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

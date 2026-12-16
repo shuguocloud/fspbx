@@ -19,11 +19,13 @@ type PbxDevice struct {
 }
 
 // PbxAgent 坐席台账。status 是运行态，存 Redis（acd 引擎），本表只存静态配置。
+// BoundUsername 为绑定的登录账号（pbx_user.username）：坐席 WS 握手据此校验归属（审计 006）。
 type PbxAgent struct {
 	Id            uint64    `db:"id" json:"id"`
 	AgentNo       string    `db:"agent_no" json:"agentNo"`
 	Name          string    `db:"name" json:"name"`
 	Extension     string    `db:"extension" json:"extension"`
+	BoundUsername string    `db:"bound_username" json:"boundUsername"`
 	MaxConcurrent int64     `db:"max_concurrent" json:"maxConcurrent"`
 	Enabled       int64     `db:"enabled" json:"enabled"`
 	Remark        string    `db:"remark" json:"remark"`

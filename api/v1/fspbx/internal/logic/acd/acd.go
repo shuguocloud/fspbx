@@ -263,8 +263,18 @@ func (l *AcdLogic) Enqueue(req types.AcdEnqueueReq) (*types.AcdEnqueueResp, erro
 	if strings.TrimSpace(req.CallUuid) == "" {
 		return nil, service.ErrParam("AcdLogic.Enqueue", "callUuid 不能为空")
 	}
+	// 队列号必须是 pbx_queue 中存在的配置，避免任意串注册出 `acd:queue::waiting` 之类的脏运行态（审计 036）
+	queueNo := strings.TrimSpace(req.QueueNo)
+	if queueNo == "" {
+		return nil, service.ErrParam("AcdLogic.Enqueue", "queueNo 不能为空")
+	}
+	if l.svcCtx.QueueService != nil {
+		if _, err := l.svcCtx.QueueService.Get(l.ctx, queueNo); err != nil {
+			return nil, service.ErrParam("AcdLogic.Enqueue", "queueNo 不存在："+queueNo)
+		}
+	}
 
-	position, err := eng.Enqueue(l.ctx, req.QueueNo, req.CallUuid, strings.TrimSpace(req.Caller))
+	position, err := eng.Enqueue(l.ctx, queueNo, req.CallUuid, strings.TrimSpace(req.Caller))
 	if err != nil {
 		if err == acd.ErrQueueFull {
 			return nil, service.ErrParam("AcdLogic.Enqueue", "队列已满")
@@ -273,21 +283,6 @@ func (l *AcdLogic) Enqueue(req types.AcdEnqueueReq) (*types.AcdEnqueueResp, erro
 	}
 
 	return &types.AcdEnqueueResp{Position: position, Waiting: position}, nil
-}
-
-// Match 触发一次撮合。
-func (l *AcdLogic) Match(req types.AcdMatchReq) (*types.AcdMatchResp, error) {
-	eng, err := l.engine()
-	if err != nil {
-		return nil, err
-	}
-
-	result, err := eng.Match(l.ctx, req.QueueNo)
-	if err != nil {
-		return nil, err
-	}
-
-	return &types.AcdMatchResp{Match: result}, nil
 }
 
 // Waiting 等待呼叫列表。

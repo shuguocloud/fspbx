@@ -49,6 +49,15 @@ func (r *UserRepo) Count(ctx context.Context) (int64, error) {
 	return total, err
 }
 
+// CountEnabledAdmins 统计启用中的管理员数量（防止删光管理员导致无法登录）。
+func (r *UserRepo) CountEnabledAdmins(ctx context.Context) (int64, error) {
+	var total int64
+	err := r.conn.QueryRowCtx(ctx, &total,
+		"SELECT COUNT(*) FROM pbx_user WHERE role = 'admin' AND enabled = 1")
+
+	return total, err
+}
+
 // List 分页查询用户。
 func (r *UserRepo) List(ctx context.Context, q UserQuery) ([]model.PbxUser, int64, error) {
 	var (

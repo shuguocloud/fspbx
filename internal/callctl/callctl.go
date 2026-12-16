@@ -28,6 +28,10 @@ var (
 	ErrNoCall = errors.New("坐席当前没有通话")
 	// ErrNotRegistered 督导分机未注册（监听要求督导分机在线）。
 	ErrNotRegistered = errors.New("督导分机未注册，无法发起监听")
+	// ErrFSReply FreeSWITCH 拒绝执行命令（返回 -ERR/-USAGE）。
+	ErrFSReply = errors.New("FreeSWITCH 拒绝执行")
+	// ErrInternal FreeSWITCH 返回内容无法解析（非前端参数问题）。
+	ErrInternal = errors.New("FreeSWITCH 返回内容无法解析")
 )
 
 // 参数白名单：只允许这些形态的入参进入 ESL 命令行。
@@ -247,7 +251,7 @@ func (c *Controller) Monitor(ctx context.Context, targetUuid, supervisorExtensio
 		return "", mapErr(err)
 	}
 
-	return strings.TrimSpace(reply), nil
+	return checkBgapiReply(reply)
 }
 
 // supervisorDial 解析督导分机的注册联系地址，拼出可拨号串。
@@ -261,15 +265,23 @@ func (c *Controller) supervisorDial(ctx context.Context, extension string) (stri
 	if err != nil {
 		return "", err
 	}
-	contact := strings.TrimSpace(out)
-	if strings.HasPrefix(contact, "sofia/") {
-		return contact, nil
-	}
-	if strings.HasPrefix(contact, "sip:") {
-		return "sofia/internal/" + contact, nil
+	if dial, ok := contactDial(strings.TrimSpace(out)); ok {
+		return dial, nil
 	}
 
-	return "", fmt.Errorf("%w：sofia_contact 返回 %q", ErrNotRegistered, contact)
+	return "", fmt.Errorf("%w：sofia_contact 返回 %q", ErrNotRegistered, strings.TrimSpace(out))
+}
+
+// contactDial 把 sofia_contact 的返回值转成可拨号串。
+func contactDial(contact string) (string, bool) {
+	switch {
+	case strings.HasPrefix(contact, "sofia/"):
+		return contact, true
+	case strings.HasPrefix(contact, "sip:"):
+		return "sofia/internal/" + contact, true
+	}
+
+	return "", false
 }
 
 // ForceHangup 强拆：对任意通道执行 uuid_kill，不做归属校验。
@@ -298,7 +310,7 @@ func (c *Controller) fetchChannels(ctx context.Context) ([]channelRow, error) {
 		Rows []channelRow `json:"rows"`
 	}
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
-		return nil, fmt.Errorf("%w：解析 show channels 失败", ErrParam)
+		return nil, fmt.Errorf("%w：解析 show channels 失败", ErrInternal)
 	}
 
 	return payload.Rows, nil
@@ -390,8 +402,11 @@ func (c *Controller) Transfer(ctx context.Context, agentNo, extension, uuid, des
 
 // MakeCall 外呼（先振铃坐席分机，接通后桥接被叫）：
 //
-//	bgapi originate {origination_caller_id_number=<callerId>,pbx_agent_no=<agentNo>}user/<extension> &bridge(user/<dest>)
+//	bgapi originate {origination_caller_id_number=<callerId>,pbx_agent_no=<agentNo>}<坐席注册地址> &bridge(<被叫拨号串>)
 //
+// 坐席腿与 supervisorDial 一致：先 sofia_contact 解析注册地址，不用 user/<ext>
+// （本 FS 实测 user_exists=false，user/ 腿直接落到 DOWN，审计 009）。
+// 被叫腿若为已注册分机同样走注册地址，否则保留 user/<dest> 由 dialplan 处理。
 // 返回 ESL 的 Job-UUID 回复。用 bgapi 避免 originate 最长 60s 阻塞命令通道。
 func (c *Controller) MakeCall(ctx context.Context, agentNo, extension, dest, callerId string) (string, error) {
 	extension = strings.TrimSpace(extension)
@@ -423,12 +438,25 @@ func (c *Controller) MakeCall(ctx context.Context, agentNo, extension, dest, cal
 	if c == nil || c.esl == nil {
 		return "", ErrDisabled
 	}
-	reply, err := c.esl.Bgapi(ctx, fmt.Sprintf("originate %suser/%s &bridge(user/%s)", prefix, extension, dest))
+
+	agentDial, err := c.supervisorDial(ctx, extension)
+	if err != nil {
+		return "", fmt.Errorf("坐席分机 %s 未注册，无法发起外呼：%w", extension, err)
+	}
+
+	destDial := "user/" + dest
+	if out, err := c.api(ctx, "sofia_contact */"+dest); err == nil {
+		if dial, ok := contactDial(strings.TrimSpace(out)); ok {
+			destDial = dial
+		}
+	}
+
+	reply, err := c.esl.Bgapi(ctx, fmt.Sprintf("originate %s%s &bridge(%s)", prefix, agentDial, destDial))
 	if err != nil {
 		return "", mapErr(err)
 	}
 
-	return strings.TrimSpace(reply), nil
+	return checkBgapiReply(reply)
 }
 
 // checkOwned 校验通道存在且归属当前坐席分机。
@@ -467,7 +495,20 @@ func (c *Controller) api(ctx context.Context, command string) (string, error) {
 	out = strings.TrimSpace(out)
 	if strings.HasPrefix(out, "-") {
 		reason := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(out, "-"), "ERR"))
-		return out, fmt.Errorf("FreeSWITCH 拒绝执行：%s", reason)
+		return out, fmt.Errorf("%w：%s", ErrFSReply, reason)
+	}
+
+	return out, nil
+}
+
+// checkBgapiReply 校验 bgapi 回复：命令非法时 FreeSWITCH 直接返回 -ERR/-USAGE。
+// 不校验会把「被拒绝」当成成功返回给前端（审计 032）。
+func checkBgapiReply(reply string) (string, error) {
+	out := strings.TrimSpace(reply)
+	if strings.HasPrefix(out, "-") {
+		reason := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(out, "-"), "ERR"))
+
+		return out, fmt.Errorf("%w：%s", ErrFSReply, reason)
 	}
 
 	return out, nil

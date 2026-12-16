@@ -84,6 +84,7 @@ func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRep
 // Resolve 处理 directory 请求。
 // 返回 (xml, true, nil) 表示命中并应返回 XML；
 // 返回 ("", false, nil) 表示未命中，应让 FreeSWITCH fail-open 回落本地 XML。
+// 账号停用时返回空 directory（true），显式拒绝注册，不留 fail-open 缺口（审计 030）。
 func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domain, user string) (string, bool, error) {
 	if section != "" && section != "directory" {
 		return "", false, nil
@@ -93,6 +94,16 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	if account == "" || domainName == "" {
 		logx.WithContext(ctx).Infof("[xmlcurl] missing user/domain, skip. user=%q key=%q domain=%q", user, key, domain)
 		return "", false, nil
+	}
+
+	// 账号状态优先校验：模板命中也不能绕过 tb_sip_account.status（审计 029）
+	row, rowErr := s.extRepo.FindByAccount(ctx, account)
+	if rowErr != nil && !repo.IsNotFound(rowErr) {
+		return "", false, rowErr
+	}
+	if row != nil && row.Status != 0 {
+		logx.WithContext(ctx).Infof("[xmlcurl] account %q disabled(status=%d), return empty directory", account, row.Status)
+		return emptyDirectoryXML(), true, nil
 	}
 
 	// 1) fs_xml_config 模板优先：先精确 user@domain，再退化到纯号码。
@@ -105,16 +116,8 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	}
 
 	// 2) 回落 tb_sip_account 动态生成。
-	row, err := s.extRepo.FindByAccount(ctx, account)
-	if err != nil {
-		if repo.IsNotFound(err) {
-			logx.WithContext(ctx).Infof("[xmlcurl] account %q not found, fallback to local xml", account)
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	if row.Status != 0 {
-		logx.WithContext(ctx).Infof("[xmlcurl] account %q disabled(status=%d), deny", account, row.Status)
+	if row == nil {
+		logx.WithContext(ctx).Infof("[xmlcurl] account %q not found, fallback to local xml", account)
 		return "", false, nil
 	}
 
@@ -129,6 +132,11 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	}
 
 	return xmlData, true, nil
+}
+
+// emptyDirectoryXML 显式拒绝注册：返回 200 + 空 directory，FreeSWITCH 不会回落本地 XML。
+func emptyDirectoryXML() string {
+	return `<section name="directory"></section>`
 }
 
 // ResolveXml 处理任意 section 的 xml_curl 请求：

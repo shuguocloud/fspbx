@@ -90,6 +90,7 @@ type CreateAgentReq struct {
 	AgentNo       string `json:"agentNo"`
 	Name          string `json:"name"`
 	Extension     string `json:"extension"`
+	BoundUsername string `json:"boundUsername,optional"`
 	MaxConcurrent int64  `json:"maxConcurrent,optional"`
 	Enabled       int64  `json:"enabled,optional"`
 	Remark        string `json:"remark,optional"`
@@ -99,6 +100,7 @@ type UpdateAgentReq struct {
 	AgentNo       string `path:"agentNo"`
 	Name          string `json:"name"`
 	Extension     string `json:"extension"`
+	BoundUsername string `json:"boundUsername,optional"`
 	MaxConcurrent int64  `json:"maxConcurrent,optional"`
 	Enabled       int64  `json:"enabled,optional"`
 	Remark        string `json:"remark,optional"`
@@ -271,14 +273,6 @@ type AcdEnqueueReq struct {
 type AcdEnqueueResp struct {
 	Position int `json:"position"`
 	Waiting  int `json:"waiting"`
-}
-
-type AcdMatchReq struct {
-	QueueNo string `path:"queueNo"`
-}
-
-type AcdMatchResp struct {
-	Match *acd.MatchResult `json:"match"`
 }
 
 type AcdWaitingReq struct {

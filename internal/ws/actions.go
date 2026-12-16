@@ -3,6 +3,7 @@ package ws
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,7 +99,11 @@ func (h *Hub) buildRegistry() *actionRegistry {
 // handlePing 心跳：续期坐席状态并回 pong。
 func (h *Hub) handlePing(ctx context.Context, c *Client, _ inbound) {
 	if h.engine != nil && c.agentNo != "" {
-		_ = h.engine.TouchAgent(ctx, c.agentNo)
+		// 续期失败必须暴露出来：否则 Redis 抖动导致 TTL 过期、坐席被判离线而前端无感（审计 057）
+		if err := h.engine.TouchAgent(ctx, c.agentNo); err != nil {
+			logx.Errorf("[agent-ws] touch agent failed agent=%s err=%v", c.agentNo, err)
+			c.errorf("心跳续期失败，坐席可能被判离线：" + err.Error())
+		}
 	}
 	c.push(outbound{Type: "pong", Ts: time.Now().UnixMilli()})
 }
@@ -257,9 +262,11 @@ func (h *Hub) login(ctx context.Context, c *Client, agentNo string, msg inbound)
 		return false
 	}
 
+	// 绑定分机一律取坐席台账值：不接受上行消息覆盖（审计 006），
+	// 否则可把坐席绑定到他人分机，进而接听/挂断他人通话。
 	extension := agent.Extension
-	if msg.Extension != "" {
-		extension = msg.Extension
+	if msg.Extension != "" && strings.TrimSpace(msg.Extension) != extension {
+		logx.Infof("[agent-ws] ignore extension override. agent=%s ledger=%s requested=%s", agentNo, extension, msg.Extension)
 	}
 
 	queues, err := h.resolver.ListQueueNos(ctx, agentNo)
@@ -335,8 +342,17 @@ func (h *Hub) setStatus(ctx context.Context, c *Client, status int64, reason, ev
 }
 
 // offline 断开时释放坐席状态并广播。
+// 通话中（busy）断开不直接删除运行态：改走强制置离线，保留状态变更历史，
+// 由挂断事件/对账释放呼叫跟踪，避免「坐席直接消失、挂断后不回队列」（审计 039）。
 func (h *Hub) offline(ctx context.Context, agentNo string) {
 	if h.engine == nil || agentNo == "" {
+		return
+	}
+	if st, err := h.engine.GetAgentState(ctx, agentNo); err == nil && st != nil && st.Status == acd.StatusBusy {
+		if _, err := h.engine.ForceAgentStatus(ctx, agentNo, acd.StatusOffline, "ws_disconnect_busy"); err != nil {
+			logx.Errorf("ws offline(busy) agent=%s err: %v", agentNo, err)
+		}
+		h.NotifyAgentState(acd.AgentState{AgentNo: agentNo, Status: acd.StatusOffline, UpdatedAt: time.Now().UnixMilli()})
 		return
 	}
 	if err := h.engine.RemoveAgentState(ctx, agentNo); err != nil {

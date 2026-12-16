@@ -176,7 +176,7 @@ type Overview struct {
 // ARGV[1]=当前毫秒时间戳，ARGV[2]=坐席状态 key 前缀，
 // ARGV[3]=技能数量 N，随后 N 对(skillKey,minLevel)，
 // 再后 1 个路由数量 M，随后 M 对(groupKey,priority)，
-// 最后依次为 strategy、round-robin 计数器 key、当日分配计数 HASH key、计数 TTL 秒。
+// 最后依次为 strategy、round-robin 计数器 key、当日分配计数 HASH key、计数 TTL 秒、坐席状态 TTL 秒。
 const matchScript = `
 local call = redis.call('ZPOPMIN', KEYS[1])
 if #call == 0 then
@@ -214,6 +214,8 @@ idx = idx + 1
 local callsKey = ARGV[idx] or ''
 idx = idx + 1
 local callsTTL = tonumber(ARGV[idx]) or 0
+idx = idx + 1
+local agentTTL = tonumber(ARGV[idx]) or 0
 
 local function hashField(agentNo, field)
   return redis.call('HGET', prefix .. agentNo, field) or ''
@@ -325,8 +327,13 @@ end
 
 -- 原子占位：脚本返回前先把坐席置为通话中(2)，
 -- 其它队列并发的撮合脚本会因 status ~= '1' 跳过该坐席，消除双分配窗口。
-redis.call('HSET', prefix .. chosen, 'status', '2', 'call_started_at', ARGV[1])
+-- 必须同时写入 agent_no 并续期 TTL：若坐席 key 刚好过期被这里重建，
+-- 缺少 agent_no 会让 Go 侧 applyStatus 与对账都失效，留下无 TTL 的僵尸 busy（审计 012）。
+redis.call('HSET', prefix .. chosen, 'status', '2', 'call_started_at', ARGV[1], 'agent_no', chosen)
 redis.call('ZADD', KEYS[2], ARGV[1], chosen)
+if agentTTL > 0 then
+  redis.call('EXPIRE', prefix .. chosen, agentTTL)
+end
 -- 当日分配计数（fewest-calls 依据），随统计 TTL 自动过期
 if callsKey ~= '' then
   redis.call('HINCRBY', callsKey, chosen, 1)
@@ -751,30 +758,66 @@ func (e *Engine) UnregisterQueue(ctx context.Context, queueNo string) error {
 	return nil
 }
 
+// replaceHashScript 原子覆盖 HASH：DEL 与批量 HSET 在同一脚本内完成，
+// 读取方（撮合脚本、监控接口）不会读到「已删除但尚未写入」的空配置（审计 014）。
+// KEYS[1]=目标 key；ARGV 为 field/value 交替序列。
+const replaceHashScript = `
+redis.call('DEL', KEYS[1])
+for i = 1, #ARGV, 2 do
+  redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
+end
+return 1
+`
+
+// replaceHash 原子覆盖写入 HASH；fields 为空时等价于删除 key。
+func (e *Engine) replaceHash(ctx context.Context, key string, fields []interface{}) error {
+	if len(fields) == 0 {
+		_, err := e.rds.DelCtx(ctx, key)
+		return err
+	}
+
+	_, err := e.rds.EvalCtx(ctx, replaceHashScript, []string{key}, fields...)
+
+	return err
+}
+
+// RequeueHead 按原始入队时间把呼叫放回等待队列（撮合后 originate 失败回滚用）。
+// 为避免 originate 持续失败导致 2s 一轮的紧循环，实际 score 不早于 now+minDelayMs。
+func (e *Engine) RequeueHead(ctx context.Context, queueNo, callUuid string, enqueueAtMs, minDelayMs int64) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if callUuid == "" {
+		return errors.New("callUuid is empty")
+	}
+	if err := e.RegisterQueue(ctx, queueNo); err != nil {
+		return err
+	}
+	if enqueueAtMs <= 0 {
+		enqueueAtMs = nowMs()
+	}
+	if floor := nowMs() + minDelayMs; enqueueAtMs < floor {
+		enqueueAtMs = floor
+	}
+
+	_, err := e.rds.ZaddCtx(ctx, e.queueWaitingKey(queueNo), enqueueAtMs, callUuid)
+
+	return err
+}
+
 // SetQueueConfig 把队列静态配置写入运行态（审计 022）。
 func (e *Engine) SetQueueConfig(ctx context.Context, queueNo string, conf QueueConfig) error {
 	if err := e.available(); err != nil {
 		return err
 	}
 
-	key := e.queueConfigKey(queueNo)
-	// 先删后写，避免更新时残留旧字段
-	if _, err := e.rds.DelCtx(ctx, key); err != nil {
-		return err
-	}
-	fields := map[string]string{
-		"enabled":        strconv.FormatInt(conf.Enabled, 10),
-		"max_wait_sec":   strconv.FormatInt(conf.MaxWaitSec, 10),
-		"max_queue_size": strconv.FormatInt(conf.MaxQueueSize, 10),
-		"strategy":       conf.Strategy,
-	}
-	for k, v := range fields {
-		if err := e.rds.HsetCtx(ctx, key, k, v); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	// 单脚本覆盖写入：避免 DEL 与 HSET 之间撮合脚本读到空配置而忽略技能要求/enabled=0
+	return e.replaceHash(ctx, e.queueConfigKey(queueNo), []interface{}{
+		"enabled", strconv.FormatInt(conf.Enabled, 10),
+		"max_wait_sec", strconv.FormatInt(conf.MaxWaitSec, 10),
+		"max_queue_size", strconv.FormatInt(conf.MaxQueueSize, 10),
+		"strategy", conf.Strategy,
+	})
 }
 
 // GetQueueConfig 读取队列运行态配置；未写入过返回 nil, nil（按默认策略处理）。
@@ -839,20 +882,15 @@ func (e *Engine) SetQueueSkills(ctx context.Context, queueNo string, skills []Qu
 		return err
 	}
 
-	key := e.queueSkillsKey(queueNo)
-	if _, err := e.rds.DelCtx(ctx, key); err != nil {
-		return err
-	}
+	args := make([]interface{}, 0, len(skills)*2)
 	for _, skill := range skills {
 		if skill.SkillKey == "" {
 			continue
 		}
-		if err := e.rds.HsetCtx(ctx, key, skill.SkillKey, strconv.FormatInt(skill.MinLevel, 10)); err != nil {
-			return err
-		}
+		args = append(args, skill.SkillKey, strconv.FormatInt(skill.MinLevel, 10))
 	}
 
-	return nil
+	return e.replaceHash(ctx, e.queueSkillsKey(queueNo), args)
 }
 
 // GetQueueSkills 读取队列技能要求（按技能标识升序）。
@@ -912,20 +950,15 @@ func (e *Engine) SetQueueRoutes(ctx context.Context, queueNo string, routes []Qu
 		return err
 	}
 
-	key := e.queueRoutesKey(queueNo)
-	if _, err := e.rds.DelCtx(ctx, key); err != nil {
-		return err
-	}
+	args := make([]interface{}, 0, len(routes)*2)
 	for _, route := range routes {
 		if route.GroupKey == "" {
 			continue
 		}
-		if err := e.rds.HsetCtx(ctx, key, route.GroupKey, strconv.FormatInt(route.Priority, 10)); err != nil {
-			return err
-		}
+		args = append(args, route.GroupKey, strconv.FormatInt(route.Priority, 10))
 	}
 
-	return nil
+	return e.replaceHash(ctx, e.queueRoutesKey(queueNo), args)
 }
 
 // GetQueueRoutes 读取队列技能路由（按优先级升序）。
@@ -979,6 +1012,18 @@ func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
 
 // ---------- 呼叫排队 ----------
 
+// enqueueScript 原子入队：容量判定 + ZADD NX + 返回排位，避免 ZCARD/ZADD 两步之间的竞态。
+// KEYS[1]=等待队列 ZSET；ARGV[1]=入队毫秒时间戳，ARGV[2]=callUuid，ARGV[3]=容量上限（0 不限）。
+// 返回 >0 为入队后的排位数；-1 表示队列已满。ZADD NX 保证同一 callUuid 只占一个位置（审计 015）。
+const enqueueScript = `
+local maxSize = tonumber(ARGV[3]) or 0
+if maxSize > 0 and redis.call('ZCARD', KEYS[1]) >= maxSize then
+  return -1
+end
+redis.call('ZADD', KEYS[1], 'NX', ARGV[1], ARGV[2])
+return redis.call('ZCARD', KEYS[1])
+`
+
 // Enqueue 呼叫入队，返回当前排位（1 表示队首）。
 func (e *Engine) Enqueue(ctx context.Context, queueNo, callUuid, caller string) (int, error) {
 	if err := e.available(); err != nil {
@@ -1004,26 +1049,18 @@ func (e *Engine) Enqueue(ctx context.Context, queueNo, callUuid, caller string) 
 	if conf != nil && conf.MaxQueueSize > 0 {
 		maxSize = conf.MaxQueueSize
 	}
-	if maxSize > 0 {
-		waiting, err := e.rds.ZcardCtx(ctx, key)
-		if err != nil {
-			return 0, err
-		}
-		if int64(waiting) >= maxSize {
-			return 0, ErrQueueFull
-		}
-	}
 
-	// member 使用 callUuid|caller，便于等待列表直接展示主叫。
-	member := callUuid + "|" + caller
-	if _, err := e.rds.ZaddCtx(ctx, key, nowMs(), member); err != nil {
-		return 0, err
-	}
-
-	waiting, err := e.rds.ZcardCtx(ctx, key)
+	// 容量判定与写入在同一个脚本内完成，避免并发入队超限；
+	// member 只用 callUuid：带主叫的 member 会让同一呼叫产生两条等待成员而被双分配（审计 015）。
+	raw, err := e.rds.EvalCtx(ctx, enqueueScript, []string{key}, nowMs(), callUuid, maxSize)
 	if err != nil {
 		return 0, err
 	}
+	position, _ := strconv.Atoi(asString(raw))
+	if position < 0 {
+		return 0, ErrQueueFull
+	}
+	waiting := position
 
 	// 记录呼叫跟踪信息（挂断事件据此找到待释放的坐席）
 	_ = e.TrackCall(ctx, CallInfo{
@@ -1084,6 +1121,20 @@ func (e *Engine) BindCallAgent(ctx context.Context, callUuid, queueNo, agentNo s
 	}
 
 	return e.rds.ExpireCtx(ctx, key, int(e.cfg.CallTTLSeconds))
+}
+
+// callCaller 从呼叫跟踪记录读取主叫号码。
+// 等待队列 member 只存 callUuid（审计 015），展示层需要时从这里补全。
+func (e *Engine) callCaller(ctx context.Context, callUuid string) string {
+	if callUuid == "" {
+		return ""
+	}
+	val, err := e.rds.HgetCtx(ctx, e.callKey(callUuid), "caller")
+	if err != nil {
+		return ""
+	}
+
+	return val
 }
 
 // GetCall 读取呼叫跟踪，不存在返回 (nil, nil)。
@@ -1349,6 +1400,9 @@ func (e *Engine) WaitingCalls(ctx context.Context, queueNo string, limit int64) 
 		if idx := strings.Index(p.Key, "|"); idx > 0 {
 			callUuid, caller = p.Key[:idx], p.Key[idx+1:]
 		}
+		if caller == "" {
+			caller = e.callCaller(ctx, callUuid)
+		}
 		out = append(out, WaitingCall{
 			CallUuid:  callUuid,
 			Caller:    caller,
@@ -1394,16 +1448,23 @@ func (e *Engine) hasReadyAgents(ctx context.Context, queueNo string) bool {
 	return false
 }
 
-// executeOverflow 执行一条溢出规则对一条呼叫的处理。
+// executeOverflow 执行一条溢出规则对一条呼叫的处理，返回是否真正处理。
 // Engine 层只做 Redis 运行态变更：从源队列移除、转移到目标队列（若 action=transfer+target=queue）、清理/更新跟踪记录。
 // 具体的 ESL Originate/Voicemail 由 Dispatcher 拿到返回的 ExpiredCall 后执行。
-func (e *Engine) executeOverflow(ctx context.Context, queueNo, member string, rule QueueOverflow, out *[]ExpiredCall) {
+// 只有 ZREM 真正删掉成员（返回 1）才算处理成功：成员可能已被 Match 的 ZPOPMIN 撮合消费（审计 013）。
+func (e *Engine) executeOverflow(ctx context.Context, queueNo, member string, rule QueueOverflow, out *[]ExpiredCall) bool {
 	// 从源队列 waiting 移除
-	_, _ = e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), member)
+	removed, err := e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), member)
+	if err != nil || removed == 0 {
+		return false
+	}
 
 	callUuid, caller := member, ""
 	if idx := strings.Index(member, "|"); idx > 0 {
 		callUuid, caller = member[:idx], member[idx+1:]
+	}
+	if caller == "" {
+		caller = e.callCaller(ctx, callUuid)
 	}
 
 	// 转移到目标队列（仅当 action=transfer 且 target_type=queue 时 Engine 可直接处理）
@@ -1430,15 +1491,24 @@ func (e *Engine) executeOverflow(ctx context.Context, queueNo, member string, ru
 		OverflowTarget:     rule.TargetNo,
 		OverflowTargetType: rule.TargetType,
 	})
+
+	return true
 }
 
-// handleAbandon 兜底放弃：无匹配溢出规则且超 maxWaitSec。
-func (e *Engine) handleAbandon(ctx context.Context, queueNo, member string, now, enqueuedAtMs int64, out *[]ExpiredCall) {
-	_, _ = e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), member)
+// handleAbandon 兜底放弃：无匹配溢出规则且超 maxWaitSec。返回是否真正处理。
+func (e *Engine) handleAbandon(ctx context.Context, queueNo, member string, now, enqueuedAtMs int64, out *[]ExpiredCall) bool {
+	// 只有真正从 ZSET 删除成功才继续，避免把已撮合的呼叫当超时放弃（审计 013）
+	removed, err := e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), member)
+	if err != nil || removed == 0 {
+		return false
+	}
 
 	callUuid, caller := member, ""
 	if idx := strings.Index(member, "|"); idx > 0 {
 		callUuid, caller = member[:idx], member[idx+1:]
+	}
+	if caller == "" {
+		caller = e.callCaller(ctx, callUuid)
 	}
 	_, _, _ = e.ReleaseCall(ctx, callUuid)
 	_ = e.incrDaily(ctx, queueNo, statFieldAbandoned, 1)
@@ -1449,6 +1519,8 @@ func (e *Engine) handleAbandon(ctx context.Context, queueNo, member string, now,
 		Caller:   caller,
 		WaitedMs: now - enqueuedAtMs,
 	})
+
+	return true
 }
 
 // ExpireWaiting 扫描各队列等待列表，优先执行溢出规则，兜底放弃超 max_wait_sec 的呼叫。
@@ -1480,6 +1552,17 @@ func (e *Engine) ExpireWaiting(ctx context.Context, limit int64) ([]ExpiredCall,
 		if err != nil {
 			continue
 		}
+		// 过滤自环/空目标的 transfer 规则：否则每轮扫描都会重复溢出并计数，呼叫永不放弃（审计 040）
+		validOverflows := overflows[:0]
+		for _, rule := range overflows {
+			if rule.Action == "transfer" && rule.TargetType == "queue" &&
+				(strings.TrimSpace(rule.TargetNo) == "" || rule.TargetNo == queueNo) {
+				logx.Errorf("acd overflow rule skipped (target is source queue or empty) queue=%s rule=%d target=%q", queueNo, rule.Id, rule.TargetNo)
+				continue
+			}
+			validOverflows = append(validOverflows, rule)
+		}
+		overflows = validOverflows
 
 		// no_agent 规则需要：队列是否有 ready 坐席
 		hasReady := e.hasReadyAgents(ctx, queueNo)
@@ -1495,38 +1578,34 @@ func (e *Engine) ExpireWaiting(ctx context.Context, limit int64) ([]ExpiredCall,
 		}
 		for _, p := range pairs {
 			waitedMs := now - p.Score
-			handled := false
+			ruleMatched := false
 
 			// 优先级 1：溢出规则（按 Priority 从高到低）
 			for _, rule := range overflows {
 				switch rule.OverflowType {
 				case "wait_time":
 					if rule.ThresholdSec > 0 && waitedMs >= rule.ThresholdSec*1000 {
-						e.executeOverflow(ctx, queueNo, p.Key, rule, &out)
-						handled = true
-						break
+						ruleMatched = true
 					}
 				case "no_agent":
 					if !hasReady {
-						e.executeOverflow(ctx, queueNo, p.Key, rule, &out)
-						handled = true
-						break
+						ruleMatched = true
 					}
 				}
-				if handled {
+				if ruleMatched {
+					// 只有真正从 ZSET 移除成功才计入溢出；已被撮合消费的成员这里会返回 false，直接跳过
+					e.executeOverflow(ctx, queueNo, p.Key, rule, &out)
 					break
 				}
 			}
 
 			// 优先级 2：兜底放弃
-			if !handled && waitedMs >= maxWaitMs {
+			if !ruleMatched {
+				// 都没匹配 → 还没到时间（ZSET score 递增，后面的更久），停止扫描
+				if waitedMs < maxWaitMs {
+					break
+				}
 				e.handleAbandon(ctx, queueNo, p.Key, now, p.Score, &out)
-				handled = true
-			}
-
-			// 都没匹配 → 还没到时间（ZSET score 递增，后面的更久），停止扫描
-			if !handled {
-				break
 			}
 		}
 	}
@@ -1671,7 +1750,7 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 		strategy = conf.Strategy
 	}
 
-	args := make([]interface{}, 0, 3+len(skills)*2+1+len(routes)*2+4)
+	args := make([]interface{}, 0, 3+len(skills)*2+1+len(routes)*2+5)
 	args = append(args, nowMs(), e.agentKeyPrefix(), len(skills))
 	for _, skill := range skills {
 		args = append(args, skill.SkillKey, skill.MinLevel)
@@ -1680,7 +1759,7 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 	for _, route := range routes {
 		args = append(args, route.GroupKey, route.Priority)
 	}
-	args = append(args, strategy, e.queueRRKey(queueNo), e.callsKey(), e.cfg.StatsTTLSeconds)
+	args = append(args, strategy, e.queueRRKey(queueNo), e.callsKey(), e.cfg.StatsTTLSeconds, e.cfg.AgentTTLSeconds)
 
 	raw, err := e.rds.EvalCtx(ctx, matchScript,
 		[]string{e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)}, args...)
@@ -1709,7 +1788,11 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 
 	// 命中后把坐席状态置为通话中（TTL 续期），并从所有队列可用集合移除，
 	// 避免忙碌坐席继续留在 ZSET 中被其它队列重复选中。
-	if st, err := e.GetAgentState(ctx, agentNo); err == nil && st != nil && st.AgentNo == agentNo {
+	// 不用 st.AgentNo == agentNo 作为前置条件：Lua 占位可能重建了刚过期的坐席 key（审计 012）。
+	if st, err := e.GetAgentState(ctx, agentNo); err == nil && st != nil {
+		if st.AgentNo == "" {
+			st.AgentNo = agentNo
+		}
 		wasBusy := st.Status == StatusBusy
 		st.QueueNo = queueNo
 		_ = e.applyStatus(ctx, st, StatusBusy, "", "match")
@@ -1960,19 +2043,18 @@ func (e *Engine) SetQueueOverflows(ctx context.Context, queueNo string, rules []
 		return err
 	}
 
-	key := e.queueOverflowsKey(queueNo)
-	if _, err := e.rds.DelCtx(ctx, key); err != nil {
-		return err
-	}
-
+	args := make([]interface{}, 0, len(rules)*2)
 	for _, r := range rules {
 		data, err := json.Marshal(r)
 		if err != nil {
 			return err
 		}
-		if err := e.rds.HsetCtx(ctx, key, strconv.FormatUint(r.Id, 10), string(data)); err != nil {
-			return err
-		}
+		args = append(args, strconv.FormatUint(r.Id, 10), string(data))
+	}
+
+	key := e.queueOverflowsKey(queueNo)
+	if err := e.replaceHash(ctx, key, args); err != nil {
+		return err
 	}
 
 	return e.rds.ExpireCtx(ctx, key, int(e.cfg.StatsTTLSeconds))

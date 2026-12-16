@@ -20,7 +20,10 @@ const (
 )
 
 // 仅管理员可执行的路径/动作。
-var callKillPattern = regexp.MustCompile(`^/api/v1/acd/calls/[^/]+/kill$`)
+var (
+	callKillPattern      = regexp.MustCompile(`^/api/v1/acd/calls/[^/]+/kill$`)
+	agentForceStatusPath = regexp.MustCompile(`^/api/v1/acd/agents/[^/]+/force-status$`)
+)
 
 // RbacMiddleware 接口级角色鉴权（在 JWT 之后、业务 handler 之前执行）。
 //
@@ -77,6 +80,10 @@ func requiredRank(method, path string) int {
 		return rankOperator
 	}
 	if method == http.MethodPost && callKillPattern.MatchString(path) {
+		return rankAdmin
+	}
+	// 强制置状态绕过坐席状态机，属于管理员运维动作（审计 042）
+	if method == http.MethodPost && agentForceStatusPath.MatchString(path) {
 		return rankAdmin
 	}
 

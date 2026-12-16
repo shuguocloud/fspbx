@@ -17,8 +17,8 @@ import (
 // 命中返回 XML；未命中返回 404，让 FreeSWITCH 回落本地 XML（fail-open）。
 // 该接口直接返回 XML 正文，不走 xhttp 的 JSON 包装。
 //
-// 访问控制（审计 020）：配置了 XmlCurl.Token / XmlCurl.AllowedIPs 时强制校验，
-// 未配置时保持旧行为放行（启动日志会提示风险）。
+// 访问控制（审计 020）：配置了 XmlCurl.Token / XmlCurl.AllowedIPs 时强制校验；
+// 两者均未配置时一律 403（fail-close），不再放行。
 func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := checkAccess(ctx, r); err != nil {
@@ -54,8 +54,14 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 }
 
 // checkAccess 校验来源 IP 与共享 token；未配置的维度跳过。
+// 注意：两项均未配置时直接拒绝（fail-close），因为目录响应含分机明文 SIP 密码，
+// 放行等于任意可达 API 端口者都能枚举口令。
 func checkAccess(ctx *svc.ServiceContext, r *http.Request) error {
 	conf := ctx.Config.XmlCurl
+
+	if len(conf.AllowedIPs) == 0 && strings.TrimSpace(conf.Token) == "" {
+		return errors.New("xml_curl 未配置 Token 与 AllowedIPs，拒绝访问")
+	}
 
 	if len(conf.AllowedIPs) > 0 {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)

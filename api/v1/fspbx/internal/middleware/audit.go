@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -82,7 +83,7 @@ func AuditMiddleware(svcCtx *svc.ServiceContext) func(next http.HandlerFunc) htt
 				Code:      parseResponseCode(recorder.body),
 				Ip:        truncate(httpx.GetRemoteAddr(r), 64),
 				UserAgent: truncate(r.UserAgent(), 255),
-				Detail:    truncate(r.URL.RawQuery, 255),
+				Detail:    truncate(RedactQuery(r.URL.RawQuery), 255),
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), auditWriteSecond*time.Second)
@@ -92,6 +93,24 @@ func AuditMiddleware(svcCtx *svc.ServiceContext) func(next http.HandlerFunc) htt
 			}
 		}
 	}
+}
+
+// RedactQuery 对 query 中的敏感参数脱敏，避免 token/password 落入日志与审计表（审计 028）。
+func RedactQuery(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return "***"
+	}
+	for _, key := range []string{"token", "access_token", "password", "pwd"} {
+		if _, ok := values[key]; ok {
+			values.Set(key, "***")
+		}
+	}
+
+	return values.Encode()
 }
 
 // shouldAudit 仅写操作进入审计。

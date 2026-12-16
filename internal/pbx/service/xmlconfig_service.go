@@ -5,8 +5,10 @@ import (
 	"encoding/xml"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 
+	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 )
@@ -19,12 +21,15 @@ var (
 )
 
 // XmlConfigService fs_xml_config 配置模板管理，对应 mod_xml_mysql。
+// 任何写操作成功后都会触发 reloadxml，让 FreeSWITCH 侧立即生效（审计 005）。
 type XmlConfigService struct {
 	repo *repo.XmlConfigRepo
+	esl  *esl.Client
 }
 
-func NewXmlConfigService(r *repo.XmlConfigRepo) *XmlConfigService {
-	return &XmlConfigService{repo: r}
+// NewXmlConfigService 创建 XmlConfigService。eslClient 可传 nil（离线降级，不影响 CRUD 本身）。
+func NewXmlConfigService(r *repo.XmlConfigRepo, eslClient *esl.Client) *XmlConfigService {
+	return &XmlConfigService{repo: r, esl: eslClient}
 }
 
 // List 分页查询配置。
@@ -66,6 +71,7 @@ func (s *XmlConfigService) Create(ctx context.Context, cfg *model.FsXmlConfig) (
 		return nil, err
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "xmlconfig.Create", xmlConfigTarget(cfg.CfgSection, cfg.CfgTag, cfg.CfgKey))
 	return s.repo.FindById(ctx, uint64(id))
 }
 
@@ -94,6 +100,7 @@ func (s *XmlConfigService) Update(ctx context.Context, cfg *model.FsXmlConfig) (
 		return nil, ErrNotFound("XmlConfigService.Update", "id 不存在或内容未变化")
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "xmlconfig.Update", xmlConfigTarget(cfg.CfgSection, cfg.CfgTag, cfg.CfgKey))
 	return s.repo.FindById(ctx, cfg.Id)
 }
 
@@ -111,7 +118,13 @@ func (s *XmlConfigService) Delete(ctx context.Context, id uint64) error {
 		return ErrNotFound("XmlConfigService.Delete", "id 不存在")
 	}
 
+	ReloadXmlIfDirty(ctx, s.esl, "xmlconfig.Delete", "id="+strconv.FormatUint(id, 10))
 	return nil
+}
+
+// xmlConfigTarget 拼 reloadxml 日志/marker 的目标描述。
+func xmlConfigTarget(section, tag, key string) string {
+	return section + "/" + tag + "/" + key
 }
 
 // Resolve 按 (section, tag, key) 查询启用中的配置，供 xml_curl 探测与 dialplan 预览复用。

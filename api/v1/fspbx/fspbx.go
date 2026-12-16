@@ -52,8 +52,12 @@ func main() {
 		return func(w http.ResponseWriter, r *http.Request) {
 			ip := httpx.GetRemoteAddr(r)
 			method := r.Method
-			url := r.RequestURI
-			query := r.URL.RawQuery
+			// query 中的 token 等敏感参数先脱敏再入日志（审计 028）
+			query := middleware.RedactQuery(r.URL.RawQuery)
+			url := r.URL.Path
+			if query != "" {
+				url = url + "?" + query
+			}
 			userAgent := r.UserAgent()
 			contentLength := fmt.Sprintf("%v", r.ContentLength)
 

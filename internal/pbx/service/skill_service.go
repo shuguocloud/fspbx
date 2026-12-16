@@ -1185,11 +1185,13 @@ func (s *SkillService) BindGroupItemsBatch(ctx context.Context, groupKey string,
 
 // RequiredSkill 队列必需技能（来自 pbx_queue_skill + pbx_queue_skill_route 展开后的技能组）。
 type RequiredSkill struct {
-	SkillKey   string `json:"skillKey"`
-	MinLevel   int64  `json:"minLevel"`
-	Sources    []string `json:"sources"`   // "queue_direct" 或技能组 key
-	CoveredBy  int    `json:"coveredBy"` // 队列就绪坐席中能满足 level >= minLevel 的人数
-	Gap        int    `json:"gap"`       // coveredBy < required ? required - coveredBy : 0
+	SkillKey      string   `json:"skillKey"`
+	MinLevel      int64    `json:"minLevel"`
+	Sources       []string `json:"sources"`       // "queue_direct" 或技能组 key
+	RequiredCount int      `json:"requiredCount"` // 需求人数：绑定到该队列的启用坐席数
+	CoveredBy     int      `json:"coveredBy"`     // 队列就绪坐席中能满足 level >= minLevel 的人数
+	Gap           int      `json:"gap"`           // 人数缺口：requiredCount > coveredBy ? 差值 : 0
+	LevelGap      int64    `json:"levelGap"`      // 等级缺口：minLevel 与就绪坐席最高等级的差值，0 表示等级达标
 }
 
 // RouteGroupProfile 队列技能路由画像。
@@ -1274,7 +1276,7 @@ func (s *SkillService) GetQueueSkillProfile(ctx context.Context, queueNo string)
 		Skills  map[string]int64
 	}
 	readyAgents := make([]agentSkills, 0)
-	agentNos, _ := s.queueRepo.ListQueueNosByAgent(ctx, queueNo) // 绑定到该队列的坐席
+	agentNos, _ := s.queueRepo.ListAgentNosByQueue(ctx, queueNo) // 绑定到该队列的坐席
 	agentNoSet := make(map[string]struct{}, len(agentNos))
 	for _, a := range agentNos {
 		agentNoSet[a] = struct{}{}
@@ -1294,16 +1296,28 @@ func (s *SkillService) GetQueueSkillProfile(ctx context.Context, queueNo string)
 	profile.ReadyAgents = len(readyAgents)
 
 	// 4. 覆盖度计算
+	// 人数缺口以「绑定该队列的启用坐席数」为需求人数；技能等级差单独记 LevelGap，
+	// 避免把 1~10 的等级值当人数比较（审计 008）。
 	for skKey, req := range required {
 		covered := 0
+		var bestLevel int64
 		for _, a := range readyAgents {
-			if level, ok := a.Skills[skKey]; ok && level >= req.MinLevel {
-				covered++
+			if level, ok := a.Skills[skKey]; ok {
+				if level > bestLevel {
+					bestLevel = level
+				}
+				if level >= req.MinLevel {
+					covered++
+				}
 			}
 		}
+		req.RequiredCount = len(agentNos)
 		req.CoveredBy = covered
-		if int64(covered) < req.MinLevel {
-			req.Gap = int(req.MinLevel) - covered
+		if req.RequiredCount > covered {
+			req.Gap = req.RequiredCount - covered
+		}
+		if req.MinLevel > bestLevel {
+			req.LevelGap = req.MinLevel - bestLevel
 		}
 		profile.RequiredSkills = append(profile.RequiredSkills, *req)
 

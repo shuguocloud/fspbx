@@ -177,7 +177,7 @@ func TestNoCall(t *testing.T) {
 	}
 }
 
-// TestMakeCall 外呼命令格式与通道变量固定。
+// TestMakeCall 外呼命令格式与通道变量固定：坐席腿与被叫腿都用 sofia_contact 解析出的注册地址。
 func TestMakeCall(t *testing.T) {
 	c, f := newFake()
 
@@ -188,9 +188,26 @@ func TestMakeCall(t *testing.T) {
 	if !strings.HasPrefix(reply, "Job-UUID:") {
 		t.Fatalf("expect job uuid reply, got %q", reply)
 	}
-	want := "originate {pbx_agent_no=1001,origination_caller_id_number=01012345678}user/1001 &bridge(user/13900000002)"
+	contact := "sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123"
+	want := "originate {pbx_agent_no=1001,origination_caller_id_number=01012345678}" + contact + " &bridge(" + contact + ")"
 	if len(f.bgCmds) != 1 || f.bgCmds[0] != want {
 		t.Fatalf("expect %q, got %v", want, f.bgCmds)
+	}
+}
+
+// TestMakeCallAgentNotRegistered 坐席分机未注册时直接报错，不下发 originate。
+func TestMakeCallAgentNotRegistered(t *testing.T) {
+	f := &fakeESL{
+		channels: channelsJSON,
+		apiFail:  map[string]string{"sofia_contact */1001": "error/user_not_registered"},
+	}
+	c := New(f)
+
+	if _, err := c.MakeCall(context.Background(), "1001", "1001", "13900000002", ""); !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("expect ErrNotRegistered, got %v", err)
+	}
+	if len(f.bgCmds) != 0 {
+		t.Fatalf("no originate should be sent, got %v", f.bgCmds)
 	}
 }
 

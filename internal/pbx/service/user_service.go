@@ -64,6 +64,8 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*model.Pb
 
 	if _, err := s.repo.FindByUsername(ctx, username); err == nil {
 		return nil, ErrConflict("UserService.Create", "用户 "+username+" 已存在")
+	} else if !repo.IsNotFound(err) {
+		return nil, err
 	}
 
 	hash, err := HashPassword(in.Password)
@@ -103,6 +105,16 @@ func (s *UserService) Update(ctx context.Context, in UserUpdateInput) (*model.Pb
 	if err != nil {
 		return nil, ErrNotFound("UserService.Update", "用户 "+username+" 不存在")
 	}
+	// 不允许把最后一个启用中的管理员降级或停用（审计 026）
+	if u.Role == RoleAdmin && u.Enabled == 1 && (in.Role != RoleAdmin || in.Enabled == 0) {
+		admins, err := s.repo.CountEnabledAdmins(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if admins <= 1 {
+			return nil, ErrParam("UserService.Update", "不能降级或停用最后一个启用中的管理员")
+		}
+	}
 	u.Name = name
 	u.Role = in.Role
 	u.Remark = in.Remark
@@ -138,11 +150,25 @@ func (s *UserService) ResetPassword(ctx context.Context, username, password stri
 	return nil
 }
 
-// Delete 删除用户。
+// Delete 删除用户。禁止删除最后一个启用中的管理员，避免系统失去管理入口（审计 026）。
 func (s *UserService) Delete(ctx context.Context, username string) (int64, error) {
 	username = strings.TrimSpace(username)
-	if _, err := s.repo.FindByUsername(ctx, username); err != nil {
-		return 0, ErrNotFound("UserService.Delete", "用户 "+username+" 不存在")
+	current, err := s.repo.FindByUsername(ctx, username)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return 0, ErrNotFound("UserService.Delete", "用户 "+username+" 不存在")
+		}
+		return 0, err
+	}
+
+	if current.Role == RoleAdmin && current.Enabled == 1 {
+		admins, err := s.repo.CountEnabledAdmins(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if admins <= 1 {
+			return 0, ErrParam("UserService.Delete", "不能删除最后一个启用中的管理员")
+		}
 	}
 
 	return s.repo.Delete(ctx, username)

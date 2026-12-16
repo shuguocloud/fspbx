@@ -118,8 +118,8 @@ func (r *QueueRepo) Update(ctx context.Context, q *model.PbxQueue) (int64, error
 	return res.RowsAffected()
 }
 
-// Delete 按队列号删除，并在同一事务内清理绑定、技能要求、技能路由与溢出规则，
-// 避免中途失败留下「队列已删、关联行还在」的半清理状态（审计 018）。
+// Delete 按队列号删除，并在同一事务内清理绑定、技能要求、技能路由、溢出规则与转接规则，
+// 避免中途失败留下「队列已删、关联行还在」的半清理状态（审计 018/020）。
 func (r *QueueRepo) Delete(ctx context.Context, queueNo string) (int64, error) {
 	var affected int64
 	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
@@ -128,6 +128,8 @@ func (r *QueueRepo) Delete(ctx context.Context, queueNo string) (int64, error) {
 			"DELETE FROM pbx_queue_skill WHERE queue_no = ?",
 			"DELETE FROM pbx_queue_skill_route WHERE queue_no = ?",
 			"DELETE FROM pbx_queue_overflow_rule WHERE queue_no = ?",
+			// 转接规则按 queue_no 引用队列，不清理会留下悬空引用（审计 020）
+			"DELETE FROM pbx_transfer_rule WHERE queue_no = ?",
 		} {
 			if _, err := session.ExecCtx(ctx, sql, queueNo); err != nil {
 				return err
@@ -239,6 +241,24 @@ func (r *QueueRepo) ListQueueNosByAgent(ctx context.Context, agentNo string) ([]
 	out := make([]string, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, row.QueueNo)
+	}
+
+	return out, nil
+}
+
+// ListAgentNosByQueue 查询绑定到该队列的启用坐席工号（技能画像统计覆盖人数用）。
+func (r *QueueRepo) ListAgentNosByQueue(ctx context.Context, queueNo string) ([]string, error) {
+	var rows []struct {
+		AgentNo string `db:"agent_no"`
+	}
+	if err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT agent_no FROM pbx_queue_agent WHERE queue_no = ? AND enabled = 1", queueNo); err != nil {
+		return nil, err
+	}
+
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.AgentNo)
 	}
 
 	return out, nil
