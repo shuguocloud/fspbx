@@ -11,7 +11,6 @@ import (
 	"fspbx/internal/pbx/repo"
 
 	"github.com/shuguocloud/go-zero/core/logx"
-	"github.com/shuguocloud/go-zero/core/stores/sqlx"
 )
 
 // skillKeyPattern 技能标识允许的字符。
@@ -43,22 +42,28 @@ func NewSkillService(skillRepo *repo.SkillRepo, agentRepo *repo.AgentRepo, queue
 }
 
 // syncAgentAll 刷新坐席的 Engine 运行态：Skills + Groups（离线时静默跳过）。
+// 同步失败只记日志：DB 为权威，运行态由 ResyncRuntime 对账补齐（审计 054）。
 func (s *SkillService) syncAgentAll(ctx context.Context, agentNo string) {
 	if s.acd == nil || !s.acd.Enabled() {
 		return
 	}
 	skills, err := s.skillRepo.AgentSkillMap(ctx, agentNo)
 	if err != nil {
+		logx.WithContext(ctx).Errorf("[skill] load agent skills err=%v agent=%s", err, agentNo)
 		return
 	}
 	if err := s.acd.UpdateAgentSkills(ctx, agentNo, skills); err != nil {
+		logx.WithContext(ctx).Errorf("[skill] sync agent skills err=%v agent=%s", err, agentNo)
 		return
 	}
 	groups, err := s.skillRepo.AgentGroupKeys(ctx, agentNo)
 	if err != nil {
+		logx.WithContext(ctx).Errorf("[skill] load agent groups err=%v agent=%s", err, agentNo)
 		return
 	}
-	_ = s.acd.UpdateAgentGroups(ctx, agentNo, groups)
+	if err := s.acd.UpdateAgentGroups(ctx, agentNo, groups); err != nil {
+		logx.WithContext(ctx).Errorf("[skill] sync agent groups err=%v agent=%s", err, agentNo)
+	}
 }
 
 // syncAgentsRuntime 批量刷新多个坐席的 Engine 运行态：技能/技能组各一次批量查询，
@@ -108,7 +113,9 @@ func (s *SkillService) syncQueueSkills(ctx context.Context, queueNo string) {
 	for _, sk := range skills {
 		engineSkills = append(engineSkills, acd.QueueSkill{SkillKey: sk.SkillKey, MinLevel: sk.MinLevel})
 	}
-	_ = s.acd.SetQueueSkills(ctx, queueNo, engineSkills)
+	if err := s.acd.SetQueueSkills(ctx, queueNo, engineSkills); err != nil {
+		logx.WithContext(ctx).Errorf("[skill] sync queue skills err=%v queue=%s", err, queueNo)
+	}
 }
 
 // syncQueueRoutes 队列技能路由变更后刷新 Engine 运行态（覆盖式写入）。
@@ -118,13 +125,16 @@ func (s *SkillService) syncQueueRoutes(ctx context.Context, queueNo string) {
 	}
 	routes, err := s.skillRepo.ListQueueRoutes(ctx, queueNo)
 	if err != nil {
+		logx.WithContext(ctx).Errorf("[skill] load queue routes err=%v queue=%s", err, queueNo)
 		return
 	}
 	engineRoutes := make([]acd.QueueRoute, 0, len(routes))
 	for _, r := range routes {
 		engineRoutes = append(engineRoutes, acd.QueueRoute{GroupKey: r.GroupKey, Priority: r.Priority})
 	}
-	_ = s.acd.SetQueueRoutes(ctx, queueNo, engineRoutes)
+	if err := s.acd.SetQueueRoutes(ctx, queueNo, engineRoutes); err != nil {
+		logx.WithContext(ctx).Errorf("[skill] sync queue routes err=%v queue=%s", err, queueNo)
+	}
 }
 
 // ResyncRuntime 从 DB 全量重建 ACD Engine Redis 运行态（运维工具）。
@@ -307,28 +317,13 @@ func (s *SkillService) Delete(ctx context.Context, skillKey string) error {
 	affectedAgents, _ := s.skillRepo.AgentNosBySkill(ctx, skillKey)
 	affectedQueues, _ := s.skillRepo.QueueNosBySkill(ctx, skillKey)
 
-	// 同一事务内：删主表 + 所有引用关系
-	err := s.skillRepo.Conn().TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
-		for _, sql := range []string{
-			"DELETE FROM pbx_agent_skill WHERE skill_key = ?",
-			"DELETE FROM pbx_queue_skill WHERE skill_key = ?",
-			"DELETE FROM pbx_skill_group_item WHERE skill_key = ?",
-		} {
-			if _, err := session.ExecCtx(ctx, sql, skillKey); err != nil {
-				return err
-			}
-		}
-		_, err := session.ExecCtx(ctx, "DELETE FROM pbx_skill WHERE skill_key = ?", skillKey)
-		return err
-	})
-	if err != nil {
+	// 级联删除复用 repo 的事务实现，避免 service 侧再维护一份 SQL（审计 054）
+	if _, err := s.skillRepo.Delete(ctx, skillKey); err != nil {
 		return err
 	}
 
 	// Engine 同步：受影响坐席的 Skills/Groups + 受影响队列的 Skills
-	for _, agentNo := range affectedAgents {
-		s.syncAgentAll(ctx, agentNo)
-	}
+	s.syncAgentsRuntime(ctx, affectedAgents)
 	for _, queueNo := range affectedQueues {
 		s.syncQueueSkills(ctx, queueNo)
 	}
@@ -652,28 +647,13 @@ func (s *SkillService) DeleteGroup(ctx context.Context, groupKey string) (*model
 	affectedAgents, _ := s.skillRepo.ListGroupAgentNos(ctx, groupKey)
 	affectedQueues, _ := s.skillRepo.QueueNosByGroup(ctx, groupKey)
 
-	// 同一事务内：删主表 + 组成员技能 + 坐席归属 + 队列路由
-	err = s.skillRepo.Conn().TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
-		for _, sql := range []string{
-			"DELETE FROM pbx_skill_group_item WHERE group_key = ?",
-			"DELETE FROM pbx_agent_skill_group WHERE group_key = ?",
-			"DELETE FROM pbx_queue_skill_route WHERE group_key = ?",
-			"DELETE FROM pbx_skill_group WHERE group_key = ?",
-		} {
-			if _, err := session.ExecCtx(ctx, sql, groupKey); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	// 级联删除复用 repo 的事务实现，避免 service 侧再维护一份 SQL（审计 054）
+	if _, err := s.skillRepo.DeleteGroup(ctx, groupKey); err != nil {
 		return nil, err
 	}
 
 	// Engine 同步：受影响坐席重新计算 skills/groups + 受影响队列 routes
-	for _, agentNo := range affectedAgents {
-		s.syncAgentAll(ctx, agentNo)
-	}
+	s.syncAgentsRuntime(ctx, affectedAgents)
 	for _, queueNo := range affectedQueues {
 		s.syncQueueRoutes(ctx, queueNo)
 	}
