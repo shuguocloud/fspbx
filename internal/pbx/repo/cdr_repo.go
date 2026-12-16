@@ -175,19 +175,27 @@ func (r *CdrRepo) List(ctx context.Context, q CdrQuery) ([]model.Cdr, int64, err
 }
 
 // Each 按 end_stamp 倒序分批遍历命中话单，供流式导出使用，避免一次载入全量。
+// v1.45.8 改用 (end_stamp DESC, uuid ASC) 双键游标，替代 LIMIT/OFFSET 深分页。
 func (r *CdrRepo) Each(ctx context.Context, q CdrQuery, batchSize int64, fn func([]model.Cdr) error) error {
 	if batchSize < 1 {
 		batchSize = 1000
 	}
 
 	cond, args := buildCdrWhere(q)
-	var offset int64
+	var lastEndStamp *time.Time
+	var lastUUID string
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		rows, err := r.queryPage(ctx, cond, args, batchSize, offset)
+		var rows []model.Cdr
+		var err error
+		if lastEndStamp == nil {
+			rows, err = r.queryPage(ctx, cond, args, batchSize, 0)
+		} else {
+			rows, err = r.queryAfter(ctx, cond, args, *lastEndStamp, lastUUID, batchSize)
+		}
 		if err != nil {
 			return err
 		}
@@ -200,8 +208,32 @@ func (r *CdrRepo) Each(ctx context.Context, q CdrQuery, batchSize int64, fn func
 		if int64(len(rows)) < batchSize {
 			return nil
 		}
-		offset += int64(len(rows))
+		last := rows[len(rows)-1]
+		lastEndStamp = &last.EndStamp
+		lastUUID = last.Uuid
 	}
+}
+
+// queryAfter 从游标之后取一页（end_stamp DESC, uuid ASC 顺序）。
+// WHERE 条件：(end_stamp < ?) OR (end_stamp = ? AND uuid > ?)
+func (r *CdrRepo) queryAfter(ctx context.Context, cond string, args []interface{}, lastEndStamp time.Time, lastUUID string, limit int64) ([]model.Cdr, error) {
+	// 把游标的两个参数塞到 WHERE 条件里：原 cond 可能是 " WHERE ..." 或空字符串
+	where := strings.TrimPrefix(cond, " WHERE ")
+	cursorSQL := " WHERE ((end_stamp < ?) OR (end_stamp = ? AND uuid > ?))"
+	if where != "" {
+		cursorSQL += " AND " + where
+	}
+
+	var rows []model.Cdr
+	listSQL := "SELECT " + cdrColumns + " FROM cdr" + cursorSQL +
+		" ORDER BY end_stamp DESC, uuid ASC LIMIT ?"
+	listArgs := []interface{}{lastEndStamp, lastEndStamp, lastUUID}
+	listArgs = append(listArgs, args...)
+	listArgs = append(listArgs, limit)
+	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // Stats 统计话单总量、接通量、时长与挂断原因分布。

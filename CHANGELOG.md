@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.7（2026-12-16）
+### 当前版本：v1.45.8（2026-12-16）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 33 | 0 |
+| 修复 | 34 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **141** | **0** |
+| **合计** | **142** | **0** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：**全部真机验证通过** ✅（见 v1.45.1-v1.45.4）
@@ -45,6 +45,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-16 | v1.45.8 | 修复 v1.23.0 遗留：话单导出 Each 从 LIMIT/OFFSET 深分页改 (end_stamp, uuid) 双键游标 | 修复 | 已完成 |
 | 2026-12-16 | v1.45.7 | 修复 v1.28.0 遗留：ESL 断线时 ReloadXmlIfDirty 把脏标记存 Redis Set，重连后自动补偿 reloadxml | 修复 | 已完成 |
 | 2026-12-16 | v1.45.6 | 新增 ACD 告警阈值推导工具 cmd/acd-threshold-calibrate（Prometheus 分位基线 → 建议阈值 + expr 片段） | 新增 | 已完成 |
 | 2026-12-16 | v1.45.5 | 真机完整验证监听/耳语/强插：三腿拓扑（loopback A + 真实 5001 B + loopback supervisor via park context）三种模式全部通过 | 验证 | 已完成 |
@@ -70,6 +71,37 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.8（2026-12-16）
+
+**修复 v1.23.0 遗留：话单导出 Each 从 LIMIT/OFFSET 深分页改 (end_stamp, uuid) 双键游标**
+
+### 背景
+v1.23.0 P1-3 引入 `CdrService.Each` 供流式导出使用，底层 `CdrRepo.Each` 实现用 offset 递增 + `LIMIT/OFFSET` 查询。CHANGELOG v1.23.0 备注/风险指出——深分页在大数据量时 MySQL 会扫描前 N+offset 行再丢弃 offset 条，50 万行导出末尾会明显变慢。
+
+### 实现
+`CdrRepo.Each` 改用 `(end_stamp DESC, uuid ASC)` 双键游标推进：
+- DDL 主键 `PRIMARY KEY (uuid, end_stamp)` + `idx_end_stamp` 索引，保证游标查询能走索引
+- 新 `queryAfter(ctx, cond, args, lastEndStamp, lastUUID, limit)` SQL：
+  ```sql
+  WHERE ((end_stamp < ?) OR (end_stamp = ? AND uuid > ?)) [AND 原业务条件]
+  ORDER BY end_stamp DESC, uuid ASC LIMIT ?
+  ```
+- 首页仍走原 `queryPage(ctx, cond, args, batchSize, 0)`，之后每批取末行的 `(EndStamp, Uuid)` 做游标推进
+
+### 关键正确性保证
+- end_stamp 精度：MySQL DATETIME（秒级），同秒内可能多条 → 靠 `uuid ASC` 二级键续上；uuid 是 FreeSWITCH 生成的唯一主键，同一 end_stamp 下不会重复
+- 导出时按原倒序（end_stamp DESC），游标方向与 ORDER BY 一致，不会跳行或重复
+- `CdrService.Each` 签名不变，service 层、logic 层、API 层、前端全透明
+
+### 验证
+`go build ./...` ✅
+`go test ./... -count=1` ✅（repo / service / cdr logic 全绿，无回归）
+
+### 关联文件
+- [cdr_repo.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/pbx/repo/cdr_repo.go#L177-L237) — Each 游标改造 + 新增 queryAfter 函数
 
 ---
 
