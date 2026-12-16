@@ -173,11 +173,11 @@
 | BUG-FE-012 | 2026-12-16 | 前端 `directives/perm.ts:13`、`views/acd/monitor.vue:393-398`、`views/system/user.vue:85-92` | 新增登记 | 权限仅前端 UX（`display:none` DOM 仍在）；ACD 强制置闲/下线按钮对非 admin 可见（后端 admin 限定）；用户管理允许改自己角色（可自我提权/降权锁死） | 高危按钮加 `v-if="isAdmin"`；`openEdit` 对自身禁用 role；文档声明「鉴权靠后端」 | 安全风险 | 已修复（2026-12-16，鉴权仍以后端为准） |
 | BUG-FE-013 | 2026-12-16 | 前端 `src/store/permission.ts:68-71`、`utils/request.ts:73` | 新增登记 | 权限接口失败时拦截器已弹错，store 又静默回退静态权限表 → 用户看到「请求失败」但页面正常，权限来源不明 | 该请求加 `silent` 标记跳过弹窗；回退时 `ElMessage.warning('已使用内置权限表')` | 编码规范 | 已修复（2026-12-16） |
 | BUG-FE-014 | 2026-12-16 | 前端 `views/queue/list.vue:155-161`、`skill/list.vue:141-145`、`skill/group.vue:130-134` | 新增登记 | 行内保存（优先级/等级）请求期间不禁用、无 loading，连点重复 PUT | 加 `savingKeys` 集合或行级 loading，请求期间禁用按钮 | 编码规范 | 已修复（2026-12-16） |
-| BUG-FE-015 | 2026-12-16 | 前端 `views/device/list.vue:25-34`、`views/about/index.vue:8`、`config/menu.ts:88`、`api/index.ts:300-302` | 新增登记 | `device/list` 表单 rules 定义但从未 `validate()`；关于页版本 v0.1.0 与 package 0.15.0 不符；菜单声称支持 events / LCR probe 但页面无交互；`CHANGELOG.txt` 停在 0.1.0 与后端版本严重失同步 | 补 validate；版本读 `__APP_VERSION__`；菜单与能力对齐；按后端 CHANGELOG 反向补齐前端版本条目 | 编码规范 | 已修复（2026-12-16，前端 CHANGELOG 未补） |
+| BUG-FE-015 | 2026-12-16 | 前端 `views/device/list.vue:25-34`、`views/about/index.vue:8`、`config/menu.ts:88`、`api/index.ts:300-302` | 新增登记 | `device/list` 表单 rules 定义但从未 `validate()`；关于页版本 v0.1.0 与 package 0.15.0 不符；菜单声称支持 events / LCR probe 但页面无交互；`CHANGELOG.txt` 停在 0.1.0 与后端版本严重失同步 | 补 validate；版本读 `__APP_VERSION__`；菜单与能力对齐；按后端 CHANGELOG 反向补齐前端版本条目 | 编码规范 | 已修复（2026-12-17，CHANGELOG 已补齐） |
 | BUG-FE-016 | 2026-12-16 | 前端 `views/stats/traffic.vue:77-83,112` | 新增登记 | 「通话总时长」用 `durationSum` 展示，环比却用 `billsecSumDelta`（计费时长）→ 口径不一致易误判；应答时长类指标涨跌配色未反转 | 改用 `durationSum` 对应 delta；`deltaInfo` 支持 `invert` 标记 | Bug | 已修复（2026-12-16，后端补 prevDurationSum/durationSumDelta） |
 | BUG-FE-017 | 2026-12-16 | 前端 `src/api/index.ts:79-90` vs `372` | 新增登记 | extensions 路径直接插值，其他模块均 `encodeURIComponent` → 后续放开分机命名即出错 | 统一 `encodeURIComponent` | 编码规范 | 已修复（2026-12-16，含网关 contact/route 路径） |
 | BUG-FE-018 | 2026-12-16 | 前端 `package.json:8`、`vite.config.ts:38-39`、`.env`、`.env.production:2` | 新增登记 | 端口三处不一致（脚本 8080/127.0.0.1、vite 5173/0.0.0.0、`.env` VITE_PORT=5173）；`.env.production` 的 `VITE_API_BASE=https://api.fspbx.example.com` 为占位域，忘改即生产不可达 | 收敛为单一来源（`.env`），脚本与 vite 读同一变量；生产域名改为部署时注入 | 编码规范 | 已修复（2026-12-16） |
-| BUG-FE-019 | 2026-12-16 | 前端全仓：无 `.eslintrc*`/`eslint.config.js`、无 `src/i18n`、`api/index.ts:1028` 无统一 WS 封装 | 新增登记 | `lint` 脚本存在但无 ESLint 配置；未引入 i18n（中文硬编码）；WS 心跳/重连在 `agent/list.vue` 与 `skill/monitor.vue` 各写一套 → 行为不一致 | 补 ESLint + Prettier 配置；抽 `useAgentSocket` composable 统一心跳/重连/事件分发；i18n 视产品需求再排 | 架构隐患 | 已修复（2026-12-16，i18n 暂缓） |
+| BUG-FE-019 | 2026-12-16 | 前端全仓：无 `.eslintrc*`/`eslint.config.js`、无 `src/i18n`、`api/index.ts:1028` 无统一 WS 封装 | 新增登记 | `lint` 脚本存在但无 ESLint 配置；未引入 i18n（中文硬编码）；WS 心跳/重连在 `agent/list.vue` 与 `skill/monitor.vue` 各写一套 → 行为不一致 | 补 ESLint + Prettier 配置；抽 `useAgentSocket` composable 统一心跳/重连/事件分发；i18n 视产品需求再排 | 架构隐患 | 已修复（2026-12-17，i18n 已完成） |
 
 ---
 
@@ -227,6 +227,7 @@
 | 2026-12-16 | 新建台账：登记 78 条后端、19 条前端、8 条 GAP，统一 `BUG-BE/FE`+`GAP` 编号，按 P0–P3 分组，逐条含「修改时间 / 变更内容 / 问题描述 / 证据 file:line / 修复方案 / 类型 / 状态」；并与既有 `Project_Audit_And_Fix_Record.md`（001–027）做去重说明 | 既有台账（001–027）只覆盖早期审计结论，`CHANGELOG.md` 的备注/风险与现场未验证项分散在数十个版本段落和 14 篇设计文档中，缺少统一、可追溯、带修复方案的问题总账；升级/交接/上线评审无法一次性看到「还有哪些坑、怎么修」 |
 | 2026-12-16 | P0+P1 修复批次落地（18 项，逐条见下表）；状态列同步更新为「已修复/部分修复」 | 按 B1 安全基线 + B2 正确性批次修复 fspbx / fspbx-app 的 P0（3 条）与 P1（15 条），验证方式：`go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿；前端 `npx vue-tsc --noEmit` 通过 |
 | 2026-12-16 | P2/P3 收尾批次落地（9 项：BUG-BE-031/047/048/049/071/075、BUG-FE-002/015/019，逐条见 10.1 末尾）；后端 v1.46.45~v1.46.50、前端 v1.40.18~v1.40.20；状态分布更新为「已修复 92 / 部分修复 4 / 暂缓 1 / 待修复 0」 | 收掉台账最后 9 条待修复项：JWT 吊销与权限点落库、ACD 队列/坐席维度与日汇总、技能索引、ESL 多命令在途、导出异步化，以及前端 WS 票据、能力对齐与 ESLint/WS 封装；验证同上（`go build/vet/test ./...`、前端 `npm run type-check`/`npm test`/`npx eslint .`/`npx vite build`） |
+| 2026-12-17 | 运维与国际化收尾：执行 20–23 号迁移（5 张表 + 73 条权限点，执行清单见 `docs/sql/MIGRATION_2026-12-17.md`）；前端 CHANGELOG 补齐 0.2.0~1.40.20；前端 v1.41.0 落地中英双语 i18n，FE-015/FE-019 遗留项闭环 | 状态分布不变（已修复 92 / 部分修复 4 / 暂缓 1 / 待修复 0）；i18n 明细见 10.1 末尾，键覆盖与四类前端校验结果一并登记 |
 
 ### 10.1 修复明细（2026-12-16：P0 + P1 + P2 首批）
 
@@ -323,4 +324,5 @@
 | 2026-12-16 | BUG-FE-002 | `api/index.ts` 新增 `wsTicket`（先换一次性票据再建连），`useAgentSocket` 连接前异步取票据并在失败时给出错误提示；WS URL 不再携带 JWT | WS token 走 URL query 会落到网关 access log、浏览器历史与 Referer（前端 v1.40.20） |
 | 2026-12-16 | BUG-FE-015 | 设备表单保存前真正调用 `validate()`；关于页版本改读构建期注入的 `__APP_VERSION__`；LCR 页补选路试算交互；`config/menu.ts` 与页面实际能力对齐（去掉无交互入口） | 表单 rules 从未生效、关于页版本停滞 v0.1.0、菜单声称支持但页面无交互（前端 v1.40.18） |
 | 2026-12-16 | BUG-FE-019 | 新增 ESLint 9 flat config 并接入 `npm run lint`；抽 `composables/useAgentSocket` 统一心跳/重连/事件分发，`agent/list.vue` 与 `skill/monitor.vue` 改用它 | `lint` 脚本无配置形同虚设；两个页面各写一套 WS 逻辑导致行为不一致（前端 v1.40.19，i18n 按产品需求另行排期） |
+| 2026-12-17 | BUG-FE-019（i18n 暂缓项） | 前端 v1.41.0：引入 `vue-i18n` 9，`src/i18n/index.ts` 以 `import.meta.glob` 自动装载语言包；新增 `common.ts` 与 15 个业务模块语言包（中英各 960 键，逐键对齐）；布局新增语言切换（localStorage 持久化）+ `ElConfigProvider` 使 Element Plus 内置文案同步，`<html lang>` 与浏览器标题跟随；菜单/路由 `title` 改 `titleKey`；29 个页面与 ErrorBoundary / request / permission 的用户可见文案全部走 `t()`；同时补齐 `docs/CHANGELOG.md` 与 `CHANGELOG.txt` 0.2.0~1.41.0 版本条目，`package.json` 版本修正为 1.41.0 | i18n 落地后可交付英文界面；验证：`vue-tsc --noEmit`、vitest 19 用例、`eslint .`、`vite build` 全通过；键覆盖脚本校验 909 个字面量 key 在 zh/en 均存在、无单侧残留 |
 
