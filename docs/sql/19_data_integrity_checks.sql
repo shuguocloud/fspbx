@@ -20,9 +20,11 @@ SET NAMES utf8mb4;
 -- ---------------------------------------------------------------------
 
 -- 1.1 fs_xml_config：cfg_key 带首尾空格（几乎一定是录入错误）
+--     注意必须用 LENGTH 比较：varchar 的比较规则是 PAD SPACE（MySQL 5.7 及 utf8mb4_bin 等），
+--     `cfg_key <> TRIM(cfg_key)` 对尾随空格恒为 false，会漏报（2026-12-17 实测）。
 SELECT id, cfg_section, cfg_tag, CONCAT('[', cfg_key, ']') AS cfg_key_raw, LENGTH(cfg_key) AS len
   FROM fs_xml_config
- WHERE cfg_key <> TRIM(cfg_key);
+ WHERE LENGTH(cfg_key) <> LENGTH(TRIM(cfg_key));
 
 -- 1.2 fs_xml_config：同一 (section, tag) 下仅大小写/尾空格不同的重复配置
 --     （FreeSWITCH 按 bin 排序规则只会命中完全一致的那条）
@@ -58,7 +60,8 @@ SELECT COUNT(*) AS dup_uuid_groups,
 
 -- 2.1 fs_xml_config：去掉 cfg_key 首尾空格（与 FreeSWITCH 实际请求的 key 对齐）
 --     执行前先跑 1.1 确认影响范围；若去掉空格后会与已有 key 冲突，先处理重复再更新。
--- UPDATE fs_xml_config SET cfg_key = TRIM(cfg_key) WHERE cfg_key <> TRIM(cfg_key);
+--     同样必须用 LENGTH 比较，`cfg_key <> TRIM(cfg_key)` 在 PAD SPACE 比较规则下不会命中任何行。
+-- UPDATE fs_xml_config SET cfg_key = TRIM(cfg_key) WHERE LENGTH(cfg_key) <> LENGTH(TRIM(cfg_key));
 
 -- 2.2 cdr：按 uuid 去重，保留 end_stamp 最早的一条（其余删除）
 --     重复总量很小时可直接执行；量大时改用第三部分存储过程分批处理。
