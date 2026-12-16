@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/shuguocloud/go-zero/core/stores/sqlx"
 )
@@ -75,6 +76,26 @@ type TrafficRankItem struct {
 	Total       int64  `db:"total" json:"total"`
 	Answered    int64  `db:"answered" json:"answered"`
 	DurationSum int64  `db:"duration_sum" json:"durationSum"`
+}
+
+// TrafficQueueItem 队列维度聚合（来源 pbx_acd_call，审计 048）。
+type TrafficQueueItem struct {
+	QueueNo    string  `db:"queue_no" json:"queueNo"`
+	Offered    int64   `db:"offered" json:"offered"`
+	Answered   int64   `db:"answered" json:"answered"`
+	Abandoned  int64   `db:"abandoned" json:"abandoned"`
+	AvgWaitSec float64 `db:"avg_wait_sec" json:"avgWaitSec"`
+	AvgTalkSec float64 `db:"avg_talk_sec" json:"avgTalkSec"`
+	TalkSum    int64   `db:"talk_sum" json:"talkSum"`
+}
+
+// TrafficAgentItem 坐席维度聚合（来源 pbx_acd_call，审计 048）。
+type TrafficAgentItem struct {
+	AgentNo    string  `db:"agent_no" json:"agentNo"`
+	Answered   int64   `db:"answered" json:"answered"`
+	AvgTalkSec float64 `db:"avg_talk_sec" json:"avgTalkSec"`
+	TalkSum    int64   `db:"talk_sum" json:"talkSum"`
+	AvgWaitSec float64 `db:"avg_wait_sec" json:"avgWaitSec"`
 }
 
 // TrafficRepo 话务统计聚合，全部基于 cdr 表实时计算，不新增统计表。
@@ -270,6 +291,47 @@ func (r *TrafficRepo) topBy(ctx context.Context, q CdrQuery, column string, limi
 		" COALESCE(SUM(duration), 0) AS duration_sum FROM cdr" + cond +
 		" GROUP BY " + column + " ORDER BY total DESC LIMIT ?"
 	if err := r.conn.QueryRowsCtx(ctx, &rows, query, append(args, limit)...); err != nil {
+		return nil, err
+	}
+
+	return rows, nil
+}
+
+// ByQueueStats 队列维度聚合（pbx_acd_call）。表未建时返回错误，由服务层降级。
+func (r *TrafficRepo) ByQueueStats(ctx context.Context, start, end time.Time, limit int64) ([]TrafficQueueItem, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+
+	var rows []TrafficQueueItem
+	query := "SELECT queue_no, COUNT(*) AS offered," +
+		" COALESCE(SUM(answered), 0) AS answered," +
+		" COUNT(*) - COALESCE(SUM(answered), 0) AS abandoned," +
+		" COALESCE(AVG(wait_sec), 0) AS avg_wait_sec," +
+		" COALESCE(AVG(CASE WHEN answered = 1 THEN talk_sec END), 0) AS avg_talk_sec," +
+		" COALESCE(SUM(talk_sec), 0) AS talk_sum FROM pbx_acd_call" +
+		" WHERE end_at >= ? AND end_at < ? GROUP BY queue_no ORDER BY offered DESC LIMIT ?"
+	if err := r.conn.QueryRowsCtx(ctx, &rows, query, start, end, limit); err != nil {
+		return nil, err
+	}
+
+	return rows, nil
+}
+
+// ByAgentStats 坐席维度聚合（pbx_acd_call），仅统计已接通的话务。
+func (r *TrafficRepo) ByAgentStats(ctx context.Context, start, end time.Time, limit int64) ([]TrafficAgentItem, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+
+	var rows []TrafficAgentItem
+	query := "SELECT agent_no, COUNT(*) AS answered," +
+		" COALESCE(AVG(talk_sec), 0) AS avg_talk_sec," +
+		" COALESCE(SUM(talk_sec), 0) AS talk_sum," +
+		" COALESCE(AVG(wait_sec), 0) AS avg_wait_sec FROM pbx_acd_call" +
+		" WHERE end_at >= ? AND end_at < ? AND answered = 1 AND agent_no <> ''" +
+		" GROUP BY agent_no ORDER BY answered DESC LIMIT ?"
+	if err := r.conn.QueryRowsCtx(ctx, &rows, query, start, end, limit); err != nil {
 		return nil, err
 	}
 

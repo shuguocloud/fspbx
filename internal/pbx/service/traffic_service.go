@@ -98,6 +98,12 @@ type TrafficCausePoint struct {
 	AnswerRate float64 `json:"answerRate"`
 }
 
+// TrafficQueuePoint 队列维度点（接通率由服务层计算）。
+type TrafficQueuePoint struct {
+	repo.TrafficQueueItem
+	AnswerRate float64 `json:"answerRate"`
+}
+
 // TrafficReport 话务统计报告。
 type TrafficReport struct {
 	StartTime string                 `json:"startTime"`
@@ -112,6 +118,10 @@ type TrafficReport struct {
 	ByCause   []TrafficCausePoint    `json:"byCause"`
 	TopDest   []repo.TrafficRankItem `json:"topDest"`
 	TopCaller []repo.TrafficRankItem `json:"topCaller"`
+	// ByQueue / ByAgent 队列与坐席维度（来源 ACD 呼叫记录 pbx_acd_call，审计 048）；
+	// 该表未建或查询失败时为空并给出 warning，不影响其余报表内容。
+	ByQueue []TrafficQueuePoint      `json:"byQueue"`
+	ByAgent []repo.TrafficAgentItem  `json:"byAgent"`
 	Warnings  []string               `json:"warnings"`
 }
 
@@ -177,9 +187,21 @@ func (s *TrafficService) Report(ctx context.Context, q TrafficQuery) (*TrafficRe
 	}
 
 	peakHour, peakTotal := peakTrafficHour(byHour)
-	warnings := make([]string, 0, 1)
+	warnings := make([]string, 0, 3)
 	if end.Sub(start) > trafficMaxTrendDays*24*time.Hour {
 		warnings = append(warnings, "统计跨度超过 90 天，按天趋势仅展示最近 90 天")
+	}
+
+	// 队列/坐席维度来自 ACD 呼叫记录（审计 048）：表未建/查询失败只降级，不影响主报表
+	byQueueItems, err := s.repo.ByQueueStats(ctx, start, end, 20)
+	if err != nil {
+		warnings = append(warnings, "队列维度统计不可用（pbx_acd_call 未建表或查询失败）")
+		byQueueItems = nil
+	}
+	byAgentItems, err := s.repo.ByAgentStats(ctx, start, end, 20)
+	if err != nil {
+		warnings = append(warnings, "坐席维度统计不可用（pbx_acd_call 未建表或查询失败）")
+		byAgentItems = nil
 	}
 
 	dayPoints := make([]TrafficDayPoint, 0, len(byDay))
@@ -208,6 +230,13 @@ func (s *TrafficService) Report(ctx context.Context, q TrafficQuery) (*TrafficRe
 		causePoints = append(causePoints, TrafficCausePoint{
 			TrafficCauseItem: item,
 			AnswerRate:       trafficRatePercent(item.Answered, item.Total),
+		})
+	}
+	queuePoints := make([]TrafficQueuePoint, 0, len(byQueueItems))
+	for _, item := range byQueueItems {
+		queuePoints = append(queuePoints, TrafficQueuePoint{
+			TrafficQueueItem: item,
+			AnswerRate:       trafficRatePercent(item.Answered, item.Offered),
 		})
 	}
 
@@ -253,6 +282,8 @@ func (s *TrafficService) Report(ctx context.Context, q TrafficQuery) (*TrafficRe
 		ByCause:   causePoints,
 		TopDest:   topDest,
 		TopCaller: topCaller,
+		ByQueue:   queuePoints,
+		ByAgent:   byAgentItems,
 		Warnings:  warnings,
 	}, nil
 }

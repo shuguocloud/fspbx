@@ -42,6 +42,18 @@ type ESLQuerier interface {
 // Option Dispatcher 可选配置。
 type Option func(*Dispatcher)
 
+// CallRecorder 呼叫终态落库能力（由 repo.AcdCallRepo 实现，审计 048）。
+type CallRecorder interface {
+	RecordAcdCall(ctx context.Context, o acd.CallOutcome) error
+}
+
+// WithCallRecorder 注入呼叫维度落库器；未注入时不记录（功能降级不影响事件处理）。
+func WithCallRecorder(rec CallRecorder) Option {
+	return func(d *Dispatcher) {
+		d.recorder = rec
+	}
+}
+
 // WithLeader 启用定时任务 leader 化：多实例部署时只有持有租约的实例执行扫描/对账（R1）。
 func WithLeader(instanceID string, leaseMs int64, renew time.Duration) Option {
 	return func(d *Dispatcher) {
@@ -112,6 +124,9 @@ type Dispatcher struct {
 	// 前者直接结束；后者需把仍在 park 的主叫重新入队，交给其他坐席撮合。
 	bridgedMu    sync.Mutex
 	bridgedCalls map[string]time.Time
+
+	// recorder 呼叫终态维度落库（审计 048），nil 时跳过
+	recorder CallRecorder
 }
 
 // originateTrace 一条 bgapi originate 的追踪上下文。
@@ -1010,10 +1025,13 @@ func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, call
 		_ = d.engine.RecordAbandoned(ctx, info.QueueNo, 1)
 		metricsAbandon(info.QueueNo)
 		d.notifyStat(ctx, info.QueueNo)
+		// 终态：放弃。落库供话务报表的队列/坐席维度使用（审计 048）
+		d.recordOutcome(ctx, info, callUuid, false, 0)
 		return
 	}
 
 	// 内存桥接标记（CHANNEL_BRIDGE 时置位）作为补充证据，事件 bridge_uuid 优先级更高
+	bridgedAt, marked := d.bridgedAt(callUuid)
 	bridged := bridgedByEvent || d.takeBridged(callUuid)
 
 	state, err := d.engine.ReleaseAgent(ctx, info.AgentNo)
@@ -1055,8 +1073,48 @@ func (d *Dispatcher) handleCallEnd(ctx context.Context, info *acd.CallInfo, call
 	// 坐席未接听就挂断（拒接/振铃超时）：主叫仍在 park，重新入队交给其他坐席撮合
 	if !bridged {
 		d.requeueCaller(ctx, info, callUuid)
+	} else {
+		// 终态：已接通挂断。未接听的重新入队不是终态，不落库（审计 048）
+		talkSec := int64(0)
+		if marked {
+			talkSec = int64(time.Since(bridgedAt).Seconds())
+		}
+		d.recordOutcome(ctx, info, callUuid, true, talkSec)
 	}
 	d.notifyStat(ctx, info.QueueNo)
+}
+
+// recordOutcome 把呼叫终态写入 pbx_acd_call；失败只记日志，不影响事件处理。
+func (d *Dispatcher) recordOutcome(ctx context.Context, info *acd.CallInfo, callUuid string, answered bool, talkSec int64) {
+	if d.recorder == nil || info == nil || callUuid == "" {
+		return
+	}
+
+	endAt := time.Now()
+	enqueueAt := time.UnixMilli(info.EnqueueAt)
+	if info.EnqueueAt <= 0 {
+		enqueueAt = endAt
+	}
+	waitSec := int64(endAt.Sub(enqueueAt).Seconds())
+	if waitSec < 0 {
+		waitSec = 0
+	}
+
+	recCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := d.recorder.RecordAcdCall(recCtx, acd.CallOutcome{
+		CallUuid:  callUuid,
+		QueueNo:   info.QueueNo,
+		AgentNo:   info.AgentNo,
+		Caller:    info.Caller,
+		EnqueueAt: enqueueAt,
+		EndAt:     endAt,
+		WaitSec:   waitSec,
+		TalkSec:   talkSec,
+		Answered:  answered,
+	}); err != nil {
+		logx.Errorf("acd record call outcome failed call=%s queue=%s err=%v", callUuid, info.QueueNo, err)
+	}
 }
 
 // requeueCaller 坐席未接听时把仍在 park 的主叫重新入队（P4-4c）。
@@ -1100,6 +1158,17 @@ func (d *Dispatcher) isBridged(callUuid string) bool {
 	defer d.bridgedMu.Unlock()
 	_, ok := d.bridgedCalls[callUuid]
 	return ok
+}
+
+// bridgedAt 读取桥接时间（只读，不移除标记）。
+func (d *Dispatcher) bridgedAt(callUuid string) (time.Time, bool) {
+	if callUuid == "" {
+		return time.Time{}, false
+	}
+	d.bridgedMu.Lock()
+	defer d.bridgedMu.Unlock()
+	t, ok := d.bridgedCalls[callUuid]
+	return t, ok
 }
 
 // takeBridged 取出并移除桥接标记，返回该呼叫是否曾桥接。

@@ -233,6 +233,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		dispatcher = acdbridge.NewDispatcher(acdEngine, agentHub, agentService, eslEvents,
 			acdbridge.WithLeader(instanceID, c.Acd.LeaderLeaseSeconds*1000, time.Duration(c.Acd.LeaderRenewSeconds)*time.Second),
 			eslSyncOption(c, eslClient),
+			// 呼叫终态补记队列/坐席维度（审计 048）：cdr 由 FS 直写，无法扩展列
+			acdbridge.WithCallRecorder(repo.NewAcdCallRepo(store)),
 			// 成为 leader 时自动从 DB 重建 Engine 运行态：
 			// 重启后 Redis 的 acd:queues 可能为空，不重建会导致撮合空转。
 			acdbridge.WithLeaderResync(func(ctx context.Context) {
