@@ -57,6 +57,8 @@ if (-not (Test-Port -Port 48890)) {
     }
 
     # 注意：cwd 必须是仓库根，否则 i18n 目录找不到
+    # BE-071 起后端会拒绝仓库样值 JWT 密钥，本地开发显式放行（生产必须覆盖 JwtAuth.AccessSecret）
+    $env:FSPBX_ALLOW_INSECURE_JWT = "1"
     Start-Process -FilePath $tmpExe -ArgumentList "-f",$yamlPath -WorkingDirectory $backendDir -WindowStyle Minimized
     if (Wait-Port -Port 48890 -Timeout 15) {
         Write-Host "    后端 API 已就绪 ✅" -ForegroundColor Green
