@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 38（后端 37 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 56（后端 38 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 39（后端 38 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 55（后端 37 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -93,7 +93,7 @@
 | BUG-BE-024 | 2026-12-16 | 后端 `internal/pbx/service/common.go:66-70`、`cdr_repo.go:151`、`audit_repo.go:87,92`、`cdr_service.go:24-39` | 新增登记 | `NormalizePage` 只夹 pageSize≤500，page 无上限 → offset 可达亿级；CDR 查询跨度无上限、审计时间条件可全空 → 单请求可打满 DB | page 上限（≤1000）或改游标分页（cdr 已有 `Each` 游标实现）；CDR 限制最大跨度（如 90 天）；审计默认 7 天窗口 | 性能隐患 | 已修复（2026-12-16） |
 | BUG-BE-025 | 2026-12-16 | 后端 `internal/pbx/service/common.go:42-63`、`api/v1/fspbx/internal/svc/servicecontext.go:138-146` | 新增登记 | `ReloadXmlIfDirty` 只在 `ErrNotConnected/ErrDisabled` 时存脏标记，其他失败（超时/命令失败）仅 `Errorf`；且未启用 ACD Redis 时不注入 `ReloadStorer` → 脏标记直接丢失，DB 与 FS 静默漂移 | 所有 reload 失败均 `MarkDirty`；storer 与 ACD 解耦（独立 Redis 或本地持久队列）；补「reload 失败→重连补偿」单测 | 架构隐患 | 已修复（2026-12-16） |
 | BUG-BE-026 | 2026-12-16 | 后端 `internal/pbx/service/user_service.go:65-67,142-149` | 新增登记 | `FindByUsername` 只判 `err == nil`，未区分 `repo.IsNotFound`：DB 故障时继续 Insert 撞 1062；Delete 无「最后一个 admin / 自我删除」保护 → 可删光管理员导致无法登录 | 补 `else if !repo.IsNotFound(err) { return err }`；删除/降级前统计 admin 数量并拦截 | Bug | 已修复（2026-12-16） |
-| BUG-BE-027 | 2026-12-16 | 后端 `internal/pbx/service/auth_service.go:23,60,66,116` | 新增登记 | 默认口令 `admin123` 硬编码，且启动日志明文打印 `admin/admin123`；登录错误区分 `not found` / `invalid password` → 可枚举账号 | 首次启动随机口令或强制改密；日志不打印口令；登录统一返回「用户名或密码错误」 | 安全风险 | 待修复 |
+| BUG-BE-027 | 2026-12-16 | 后端 `internal/pbx/service/auth_service.go:23,60,66,116` | 新增登记 | 默认口令 `admin123` 硬编码，且启动日志明文打印 `admin/admin123`；登录错误区分 `not found` / `invalid password` → 可枚举账号 | 首次启动随机口令或强制改密；日志不打印口令；登录统一返回「用户名或密码错误」 | 安全风险 | 已修复（2026-12-16，登录统一提示此前已在 logic 层实现） |
 | BUG-BE-028 | 2026-12-16 | 后端 `agentws.go:17,23,28`、`internal/ws/hub.go:287-358`、`middleware/audit.go:85`、`fspbx.go:56-60` | 新增登记 | WS 用 query 传 JWT，而全局请求日志打印 `RequestURI`+`RawQuery`、审计中间件把 `RawQuery` 落库 → token 进日志文件与 `pbx_audit_log`；连接建立后也不再校验 `exp`，长连接可无限期持有会话 | WS 改一次性短时 ticket 换连；日志/审计对 `token=` 脱敏；`Serve` 增加 exp 到期定时关闭 | 安全风险 | 已修复（2026-12-16，日志/审计已脱敏 + 连接按 exp 关闭；一次性 ticket 未做） |
 | BUG-BE-029 | 2026-12-16 | 后端 `internal/xmlcurl/directory.go:99-105` vs `116-119` | 新增登记 | 命中 `fs_xml_config` 模板时直接返回，**跳过 `tb_sip_account.status` 判定** → 已停用分机只要存在模板仍能注册 | 模板命中后仍查 `extRepo.FindByAccount` 校验 status=0，或把 status 条件并入模板查询 | Bug | 已修复（2026-12-16） |
 | BUG-BE-030 | 2026-12-16 | 后端 `directory.go:116-119`、`xmlcurl.go:17,43-45` | 新增登记 | 账号停用返回 `ok=false` → handler 404 → FreeSWITCH fail-open 回落本地静态 XML，同号可能在本地目录再次注册成功 → 「拒绝」失效 | 明确 deny 语义：停用返回 200 + 空 `<section name="directory"/>`（或 error dial-string），仅真未命中才 404 | 安全风险 | 已修复（2026-12-16） |
@@ -263,4 +263,5 @@
 | 2026-12-16 | BUG-BE-019 | `service/common.go` 新增 `ErrConflictIfDuplicate`；`ExtensionService/AgentService/QueueService/UserService` 的 Create、`SkillService` 的 Create/CreateGroup/BindAgentSkill/BindQueueSkill/BindGroupItem/BindAgentGroup/BindQueueRoute 在 Insert 失败时统一走该映射；新增单测 `common_test.go` | 「先 Find 再 Insert」在并发下仍会撞唯一键，原实现把 1062 原样上抛成 500「服务器繁忙」，前端只能看到无意义的 SQL 错误；统一后返回「记录已存在」 |
 | 2026-12-16 | BUG-BE-024 | `common.go` 新增 `MaxPage=1000` 并在 `EchoPage` 夹紧页码；`CdrService.normalizeRange` 限制单次跨度 ≤90 天（列表/统计/导出共用）；`logic/audit.List` 未指定开始时间时默认取最近 7 天；新增单测 `common_test.go`/`cdr_service_test.go` | 页码无上限使 offset 可达亿级，CDR 查询跨度无上限、审计时间条件可全空，单请求即可让 DB 全表/深度扫描 |
 | 2026-12-16 | BUG-BE-025 | `ReloadXmlIfDirty` 改为「任何 reloadxml 失败都 `MarkDirty`」（不再只认离线/禁用，无 storer 时升级为 Error 日志）；`svc/servicecontext.go` 的 storer 注入与 ACD 解耦——ACD 未启用时单独建 Redis 客户端，仍不可用时启动日志告警；新增 `common_test.go` 用例验证禁用/离线均入账 | 原来只有 `ErrNotConnected/ErrDisabled` 才存脏标记，超时/命令失败只打日志；且未启用 ACD 时不注入 storer，脏标记直接丢失，DB 改完 FS 不生效且无人知晓 |
+| 2026-12-16 | BUG-BE-027 | 删除硬编码 `defaultAdminPassword="admin123"`，改 `initialAdminPassword()`：优先 `FSPBX_ADMIN_PASSWORD`（校验 6~64 位），未配置时 `crypto/rand` 生成 16 位随机口令并写入工作目录 `initial-admin-password.txt`（0600，admin 已存在时自动删除）；日志只打印口令来源与文件路径；新增 `auth_service_test.go` | 默认口令硬编码且启动日志明文打印 `admin/admin123`，全网默认口令等于后门；登录错误虽已在 logic 层统一提示，但弱口令仍是最直接的入侵路径 |
 
