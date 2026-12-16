@@ -70,6 +70,11 @@ type commandRequest struct {
 	resp chan *frame
 }
 
+// maxConcurrentCommands 单连接同时等待回复的命令上限。
+// FreeSWITCH 的同步命令按发送顺序回复，因此允许多条在途命令、按 FIFO 匹配回复，
+// 避免一条慢命令阻塞全部 ESL 调用（审计 031）。
+const maxConcurrentCommands = 8
+
 // Client ESL 客户端。
 type Client struct {
 	cfg Config
@@ -83,8 +88,14 @@ type Client struct {
 	onConnect func()
 
 	writeMu sync.Mutex
+	// sendMu 保证「入队 + 写 socket」的原子顺序：FS 按写入顺序回复，
+	// 两者错序会导致请求与回复错位（多命令在途后才会暴露）。
+	sendMu sync.Mutex
+	// cmdMu 保护 pending（FIFO 待回复队列）
 	cmdMu   sync.Mutex
-	cmdCh   chan *commandRequest
+	pending []*commandRequest
+	// cmdSem 在途命令并发上限
+	cmdSem chan struct{}
 
 	events chan Event
 
@@ -114,7 +125,7 @@ func NewClient(cfg Config) *Client {
 
 	return &Client{
 		cfg:      cfg,
-		cmdCh:    make(chan *commandRequest, 1),
+		cmdSem:   make(chan struct{}, maxConcurrentCommands),
 		events:   make(chan Event, cfg.EventBuffer),
 		ringSize: ringSize,
 		stopCh:   make(chan struct{}),
@@ -424,43 +435,35 @@ func (c *Client) connectAndServe() error {
 	}
 }
 
-// execute 串行执行一条命令并等待回复。
+// execute 执行一条命令并等待回复。
+// 支持多条命令在途：按发送顺序入队，读循环按 FIFO 把回复交给对应请求（审计 031）。
 func (c *Client) execute(ctx context.Context, command string) (*frame, error) {
 	if !c.cfg.Enabled {
 		return nil, ErrDisabled
 	}
 
-	c.cmdMu.Lock()
-	defer c.cmdMu.Unlock()
+	select {
+	case c.cmdSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.stopCh:
+		return nil, ErrNotConnected
+	}
+	defer func() { <-c.cmdSem }()
 
 	if !c.isConnected() {
 		return nil, ErrNotConnected
 	}
 
 	req := &commandRequest{resp: make(chan *frame, 1)}
-	select {
-	case c.cmdCh <- req:
-	default:
-		return nil, errors.New("esl command channel busy")
-	}
 
-	// 命令超时/被取消/写失败时，把仍未被读循环消费的本条请求取回，
-	// 否则残留请求会占满容量为 1 的命令通道，导致后续命令持续返回 busy，
-	// 或让下一条命令拿到上一条命令的迟到回复（请求/回复错位）。
-	defer func() {
-		select {
-		case pending := <-c.cmdCh:
-			if pending != req {
-				select {
-				case c.cmdCh <- pending:
-				default:
-				}
-			}
-		default:
-		}
-	}()
-
-	if err := c.write(command + "\n\n"); err != nil {
+	// 入队与写 socket 必须原子：FS 按写入顺序回复，错序会把回复交给错误的请求
+	c.sendMu.Lock()
+	c.enqueueCommand(req)
+	err := c.write(command + "\n\n")
+	c.sendMu.Unlock()
+	if err != nil {
+		c.abandonCommand(req)
 		return nil, err
 	}
 
@@ -472,13 +475,37 @@ func (c *Client) execute(ctx context.Context, command string) (*frame, error) {
 		return fr, nil
 	case <-time.After(defaultTimeout):
 		// 超时后本连接不再复用：迟到回复会留在读循环里，被下一条命令当成自己的回复（审计 011）
+		c.abandonCommand(req)
 		c.dropConn("command timeout: " + command)
 		return nil, ErrTimeout
 	case <-ctx.Done():
+		c.abandonCommand(req)
 		c.dropConn("command canceled: " + command)
 		return nil, ctx.Err()
 	case <-c.stopCh:
+		c.abandonCommand(req)
 		return nil, ErrNotConnected
+	}
+}
+
+// enqueueCommand 把请求追加到待回复队列尾部。
+func (c *Client) enqueueCommand(req *commandRequest) {
+	c.cmdMu.Lock()
+	c.pending = append(c.pending, req)
+	c.cmdMu.Unlock()
+}
+
+// abandonCommand 放弃一条尚未收到回复的请求（写失败/超时/取消），把它移出队列，
+// 避免后续回复被错误匹配给下一条命令。
+func (c *Client) abandonCommand(req *commandRequest) {
+	c.cmdMu.Lock()
+	defer c.cmdMu.Unlock()
+
+	for i, item := range c.pending {
+		if item == req {
+			c.pending = append(c.pending[:i], c.pending[i+1:]...)
+			return
+		}
 	}
 }
 
@@ -530,22 +557,35 @@ func (c *Client) setOffline(reason string) {
 
 // drainPending 断线时释放所有等待中的命令，避免调用方永久阻塞。
 func (c *Client) drainPending() {
-	for {
+	c.cmdMu.Lock()
+	pending := c.pending
+	c.pending = nil
+	c.cmdMu.Unlock()
+
+	for _, req := range pending {
 		select {
-		case req := <-c.cmdCh:
-			req.resp <- nil
+		case req.resp <- nil:
 		default:
-			return
 		}
 	}
 }
 
+// dispatchReply 把回复交给 FIFO 队首请求（请求/回复按发送顺序一一对应）。
 func (c *Client) dispatchReply(fr *frame) {
-	select {
-	case req := <-c.cmdCh:
-		req.resp <- fr
-	default:
+	c.cmdMu.Lock()
+	if len(c.pending) == 0 {
+		c.cmdMu.Unlock()
 		logx.Debugf("esl unexpected frame: %v", fr.headers)
+		return
+	}
+	req := c.pending[0]
+	c.pending = c.pending[1:]
+	c.cmdMu.Unlock()
+
+	select {
+	case req.resp <- fr:
+	default:
+		logx.Errorf("esl reply dropped: request already abandoned")
 	}
 }
 

@@ -48,3 +48,43 @@ func TestParseEventCustom(t *testing.T) {
 		t.Fatalf("pbx-queue-no = %q", got)
 	}
 }
+
+// TestCommandQueueFIFO 多命令在途时回复必须按发送顺序匹配（审计 031）。
+func TestCommandQueueFIFO(t *testing.T) {
+	c := NewClient(Config{Enabled: true})
+	first := &commandRequest{resp: make(chan *frame, 1)}
+	second := &commandRequest{resp: make(chan *frame, 1)}
+	c.enqueueCommand(first)
+	c.enqueueCommand(second)
+
+	c.dispatchReply(&frame{body: "first"})
+	c.dispatchReply(&frame{body: "second"})
+
+	if got := (<-first.resp).body; got != "first" {
+		t.Fatalf("first reply = %q", got)
+	}
+	if got := (<-second.resp).body; got != "second" {
+		t.Fatalf("second reply = %q", got)
+	}
+}
+
+// TestAbandonCommandRemovesPending 放弃的请求不能让后续回复错位。
+func TestAbandonCommandRemovesPending(t *testing.T) {
+	c := NewClient(Config{Enabled: true})
+	abandoned := &commandRequest{resp: make(chan *frame, 1)}
+	kept := &commandRequest{resp: make(chan *frame, 1)}
+	c.enqueueCommand(abandoned)
+	c.enqueueCommand(kept)
+
+	c.abandonCommand(abandoned)
+	c.dispatchReply(&frame{body: "kept"})
+
+	if got := (<-kept.resp).body; got != "kept" {
+		t.Fatalf("kept reply = %q", got)
+	}
+	select {
+	case fr := <-abandoned.resp:
+		t.Fatalf("abandoned request got reply %v", fr)
+	default:
+	}
+}

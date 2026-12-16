@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"fspbx/internal/esl"
 
@@ -90,9 +92,17 @@ type ESL interface {
 	Bgapi(ctx context.Context, command string) (string, error)
 }
 
+// snapshotTTL 通道快照缓存有效期：1s 内重复查询复用同一次 show channels，
+// 避免「归属校验 + 控制动作 + 成功后重查」每次动作都打一遍 FreeSWITCH（审计 031）。
+const snapshotTTL = time.Second
+
 // Controller 通话控制器。
 type Controller struct {
 	esl ESL
+
+	mu         sync.Mutex
+	snapshot   []channelRow
+	snapshotAt time.Time
 }
 
 // New 创建控制器。
@@ -254,8 +264,12 @@ func (c *Controller) Monitor(ctx context.Context, targetUuid, supervisorExtensio
 	if err != nil {
 		return "", mapErr(err)
 	}
+	out, err := checkBgapiReply(reply)
+	if err == nil {
+		c.invalidateChannels()
+	}
 
-	return checkBgapiReply(reply)
+	return out, err
 }
 
 // supervisorDial 解析督导分机的注册联系地址，拼出可拨号串。
@@ -300,11 +314,26 @@ func (c *Controller) ForceHangup(ctx context.Context, uuid, cause string) (strin
 		return "", err
 	}
 
-	return c.api(ctx, "uuid_kill "+uuid+" "+cause)
+	return c.mutate(ctx, "uuid_kill "+uuid+" "+cause)
 }
 
-// fetchChannels 执行 show channels as json 并解析。
+// fetchChannels 执行 show channels as json 并解析；1s 内复用缓存快照。
 func (c *Controller) fetchChannels(ctx context.Context) ([]channelRow, error) {
+	if rows, ok := c.cachedChannels(); ok {
+		return rows, nil
+	}
+
+	rows, err := c.fetchChannelsFresh(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.storeChannels(rows)
+
+	return rows, nil
+}
+
+// fetchChannelsFresh 绕过缓存直接查询 FreeSWITCH。
+func (c *Controller) fetchChannelsFresh(ctx context.Context) ([]channelRow, error) {
 	out, err := c.api(ctx, "show channels as json")
 	if err != nil {
 		return nil, err
@@ -318,6 +347,50 @@ func (c *Controller) fetchChannels(ctx context.Context) ([]channelRow, error) {
 	}
 
 	return payload.Rows, nil
+}
+
+// cachedChannels 读取未过期的通道快照。
+func (c *Controller) cachedChannels() ([]channelRow, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.snapshot == nil || time.Since(c.snapshotAt) > snapshotTTL {
+		return nil, false
+	}
+
+	return c.snapshot, true
+}
+
+// storeChannels 写入通道快照。
+func (c *Controller) storeChannels(rows []channelRow) {
+	c.mu.Lock()
+	c.snapshot = rows
+	c.snapshotAt = time.Now()
+	c.mu.Unlock()
+}
+
+// invalidateChannels 控制动作成功后失效快照，保证后续读取拿到最新通道状态。
+func (c *Controller) invalidateChannels() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.snapshot = nil
+	c.snapshotAt = time.Time{}
+	c.mu.Unlock()
+}
+
+// mutate 执行控制类命令，成功后失效通道快照。
+func (c *Controller) mutate(ctx context.Context, command string) (string, error) {
+	out, err := c.api(ctx, command)
+	if err != nil {
+		return out, err
+	}
+	c.invalidateChannels()
+
+	return out, nil
 }
 
 // toChannel 把通道行转为对外结构。
@@ -342,7 +415,7 @@ func (c *Controller) Answer(ctx context.Context, agentNo, extension, uuid string
 		return "", err
 	}
 
-	return c.api(ctx, "uuid_answer "+uuid)
+	return c.mutate(ctx, "uuid_answer "+uuid)
 }
 
 // Hangup 挂断（uuid_kill），cause 走白名单，缺省 NORMAL_CLEARING。
@@ -355,7 +428,7 @@ func (c *Controller) Hangup(ctx context.Context, agentNo, extension, uuid, cause
 		return "", err
 	}
 
-	return c.api(ctx, "uuid_kill "+uuid+" "+cause)
+	return c.mutate(ctx, "uuid_kill "+uuid+" "+cause)
 }
 
 // Hold 保持 / 取消保持（uuid_broadcast <uuid> hold:: / unhold::）。
@@ -369,10 +442,10 @@ func (c *Controller) Hold(ctx context.Context, agentNo, extension, uuid string, 
 		return "", err
 	}
 	if on {
-		return c.api(ctx, "uuid_broadcast "+uuid+" hold::")
+		return c.mutate(ctx, "uuid_broadcast "+uuid+" hold::")
 	}
 
-	return c.api(ctx, "uuid_broadcast "+uuid+" unhold::")
+	return c.mutate(ctx, "uuid_broadcast "+uuid+" unhold::")
 }
 
 // Mute 静音 / 取消静音（uuid_audio <uuid> start read mute | stop）。
@@ -385,10 +458,10 @@ func (c *Controller) Mute(ctx context.Context, agentNo, extension, uuid string, 
 		return "", err
 	}
 	if on {
-		return c.api(ctx, "uuid_audio "+uuid+" start read mute 0")
+		return c.mutate(ctx, "uuid_audio "+uuid+" start read mute 0")
 	}
 
-	return c.api(ctx, "uuid_audio "+uuid+" stop")
+	return c.mutate(ctx, "uuid_audio "+uuid+" stop")
 }
 
 // Transfer 盲转（uuid_transfer），目标号走可拨号串白名单，沿用通道当前 dialplan/context。
@@ -401,7 +474,7 @@ func (c *Controller) Transfer(ctx context.Context, agentNo, extension, uuid, des
 		return "", err
 	}
 
-	return c.api(ctx, "uuid_transfer "+uuid+" "+dest)
+	return c.mutate(ctx, "uuid_transfer "+uuid+" "+dest)
 }
 
 // MakeCall 外呼（先振铃坐席分机，接通后桥接被叫）：
@@ -461,8 +534,12 @@ func (c *Controller) MakeCall(ctx context.Context, agentNo, extension, dest, cal
 	if err != nil {
 		return "", mapErr(err)
 	}
+	out, err := checkBgapiReply(reply)
+	if err == nil {
+		c.invalidateChannels()
+	}
 
-	return checkBgapiReply(reply)
+	return out, err
 }
 
 // checkOwned 校验通道存在且归属当前坐席分机。
