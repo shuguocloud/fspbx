@@ -1032,13 +1032,18 @@ func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
 // enqueueScript 原子入队：容量判定 + ZADD NX + 返回排位，避免 ZCARD/ZADD 两步之间的竞态。
 // KEYS[1]=等待队列 ZSET；ARGV[1]=入队毫秒时间戳，ARGV[2]=callUuid，ARGV[3]=容量上限（0 不限）。
 // 返回 >0 为入队后的排位数；-1 表示队列已满。ZADD NX 保证同一 callUuid 只占一个位置（审计 015）。
+// 排位用 ZRANK+1 取真实名次，不能用 ZCARD（那只是队列长度，审计 063）。
 const enqueueScript = `
 local maxSize = tonumber(ARGV[3]) or 0
 if maxSize > 0 and redis.call('ZCARD', KEYS[1]) >= maxSize then
   return -1
 end
 redis.call('ZADD', KEYS[1], 'NX', ARGV[1], ARGV[2])
-return redis.call('ZCARD', KEYS[1])
+local rank = redis.call('ZRANK', KEYS[1], ARGV[2])
+if not rank then
+  return 0
+end
+return rank + 1
 `
 
 // Enqueue 呼叫入队，返回当前排位（1 表示队首）。
