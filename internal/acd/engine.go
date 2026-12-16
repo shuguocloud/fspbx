@@ -1328,6 +1328,13 @@ func (e *Engine) ReleaseAgent(ctx context.Context, agentNo string) (*AgentState,
 		return st, nil
 	}
 
+	// 累计通话时长：供 EWT 平均处理时长估算（审计 069）
+	if st.QueueNo != "" && st.CallStartedAt > 0 {
+		if talkMs := nowMs() - st.CallStartedAt; talkMs > 0 {
+			_ = e.RecordTalk(ctx, st.QueueNo, talkMs)
+		}
+	}
+
 	next := StatusIdle
 	if e.cfg.WrapUpSeconds > 0 {
 		next = StatusWrapUp
@@ -2074,25 +2081,40 @@ func asString(v interface{}) string {
 	}
 }
 
-// EstimateWait 返回队列预计等待秒数（EWT，Erlang-C 近似模型）。
+// WaitEstimate 预计等待结果，附带估算口径便于前端/排障理解（审计 069）。
+type WaitEstimate struct {
+	// Seconds 预计等待秒数
+	Seconds int64 `json:"seconds"`
+	// AvgHandleSec 估算所用的平均处理时长（秒）
+	AvgHandleSec int64 `json:"avgHandleSec"`
+	// ReadyAgents 参与估算的就绪坐席数
+	ReadyAgents int `json:"readyAgents"`
+	// Basis 估算口径说明
+	Basis string `json:"basis"`
+}
+
+// EstimateWait 返回队列预计等待时长（近似 EWT）。
 //
-// 公式：ceil(waiting / max(readyAgents, 1) × avgHandleSec)
-//   - avgHandleSec 取 AvgWaitMs（接通呼叫的平均等待时间）做 proxy，至少 1 秒
+// 估算口径：ceil(waiting / readyAgents × avgHandleSec)
+//   - avgHandleSec 优先取当日「通话时长累计 / 接通量」（真实平均处理时长）；
+//     当日没有通话数据时退回平均等待时长做 proxy，至少 1 秒
 //   - 无就绪坐席时返回队列 max_wait_sec（有配置）或 3600（兜底上限）
 //   - 无等待时返回 0
-func (e *Engine) EstimateWait(ctx context.Context, queueNo string) (int64, error) {
+func (e *Engine) EstimateWait(ctx context.Context, queueNo string) (*WaitEstimate, error) {
 	if err := e.available(); err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	stat, err := e.QueueStat(ctx, queueNo)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
+
+	est := &WaitEstimate{ReadyAgents: stat.ReadyAgents, Basis: "no waiting calls"}
 
 	// 没在等待 → 预计 0
 	if stat.Waiting == 0 {
-		return 0, nil
+		return est, nil
 	}
 	// 无就绪坐席 → 返回配置的 max_wait_sec 或兜底 3600
 	if stat.ReadyAgents == 0 {
@@ -2100,14 +2122,14 @@ func (e *Engine) EstimateWait(ctx context.Context, queueNo string) (int64, error
 		if conf, err := e.GetQueueConfig(ctx, queueNo); err == nil && conf != nil && conf.MaxWaitSec > 0 {
 			maxWait = conf.MaxWaitSec
 		}
-		return maxWait, nil
+		est.Seconds = maxWait
+		est.Basis = "no ready agent, fallback to max_wait_sec"
+
+		return est, nil
 	}
 
-	// 平均处理时长 proxy：接通呼叫的平均等待秒数，至少 1 秒
-	avgHandleSec := stat.AvgWaitMs / 1000
-	if avgHandleSec < 1 {
-		avgHandleSec = 1
-	}
+	avgHandleSec := e.avgHandleSeconds(ctx, queueNo, stat)
+	est.AvgHandleSec = avgHandleSec
 
 	// 预计等待 = ceil( waiting / readyAgents × avgHandleSec )
 	// 用整数运算避免浮点：(waiting × avgHandleSec + readyAgents - 1) / readyAgents
@@ -2120,7 +2142,29 @@ func (e *Engine) EstimateWait(ctx context.Context, queueNo string) (int64, error
 		}
 	}
 
-	return ewt, nil
+	est.Seconds = ewt
+	est.Basis = "ceil(waiting / readyAgents × avgHandleSec)"
+
+	return est, nil
+}
+
+// avgHandleSeconds 平均处理时长（秒）：优先当日真实通话时长，没有通话数据时用平均等待时长兜底。
+func (e *Engine) avgHandleSeconds(ctx context.Context, queueNo string, stat *QueueStat) int64 {
+	if counters, err := e.DailyCounters(ctx, queueNo); err == nil && counters.Answered > 0 && counters.TalkMsSum > 0 {
+		sec := counters.TalkMsSum / counters.Answered / 1000
+		if sec < 1 {
+			sec = 1
+		}
+
+		return sec
+	}
+
+	sec := stat.AvgWaitMs / 1000
+	if sec < 1 {
+		sec = 1
+	}
+
+	return sec
 }
 
 // ---------- 队列溢出规则（运行态副本） ----------

@@ -70,10 +70,10 @@ func (l *QueueStatusLogic) Get(queueNo string) (*types.QueueStatusResp, error) {
 			}
 		}
 
-		// 预计等待时长
-		ewt, err := l.svcCtx.Acd.EstimateWait(l.ctx, queueNo)
-		if err == nil {
-			resp.EstimateWaitSec = ewt
+		// 预计等待时长（含估算口径，审计 069）
+		if ewt, err := l.svcCtx.Acd.EstimateWait(l.ctx, queueNo); err == nil && ewt != nil {
+			resp.EstimateWaitSec = ewt.Seconds
+			resp.EstimateBasis = ewt.Basis
 		}
 	}
 

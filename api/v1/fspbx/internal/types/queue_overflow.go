@@ -105,22 +105,24 @@ type GetQueueStatusReq struct {
 
 // QueueStatusResp 队列实时详情响应。
 type QueueStatusResp struct {
-	QueueNo         string                `json:"queueNo"`
-	Waiting         int                   `json:"waiting"`
-	LongestWaitMs   int64                 `json:"longestWaitMs"`
-	EstimateWaitSec int64                 `json:"estimateWaitSec"`
-	Agents          int                   `json:"agents"`
-	ReadyAgents     int                   `json:"readyAgents"`
-	BusyAgents      int                   `json:"busyAgents"`
-	PausedAgents    int                   `json:"pausedAgents"`
-	Offered         int64                 `json:"offered"`
-	Answered        int64                 `json:"answered"`
-	Abandoned       int64                 `json:"abandoned"`
-	AvgWaitMs       int64                 `json:"avgWaitMs"`
-	ServiceLevel    float64               `json:"serviceLevel"`
-	Skills          []interface{}         `json:"skills"`
-	Routes          []interface{}         `json:"routes"`
-	WaitingCalls    []interface{}         `json:"waitingCalls"`
-	Overflows       []QueueOverflowRuleVo `json:"overflows"`
-	UpdatedAt       int64                 `json:"updatedAt"`
+	QueueNo         string `json:"queueNo"`
+	Waiting         int    `json:"waiting"`
+	LongestWaitMs   int64  `json:"longestWaitMs"`
+	EstimateWaitSec int64  `json:"estimateWaitSec"`
+	// EstimateBasis 预计等待的估算口径说明（审计 069）
+	EstimateBasis string                `json:"estimateBasis,omitempty"`
+	Agents        int                   `json:"agents"`
+	ReadyAgents   int                   `json:"readyAgents"`
+	BusyAgents    int                   `json:"busyAgents"`
+	PausedAgents  int                   `json:"pausedAgents"`
+	Offered       int64                 `json:"offered"`
+	Answered      int64                 `json:"answered"`
+	Abandoned     int64                 `json:"abandoned"`
+	AvgWaitMs     int64                 `json:"avgWaitMs"`
+	ServiceLevel  float64               `json:"serviceLevel"`
+	Skills        []interface{}         `json:"skills"`
+	Routes        []interface{}         `json:"routes"`
+	WaitingCalls  []interface{}         `json:"waitingCalls"`
+	Overflows     []QueueOverflowRuleVo `json:"overflows"`
+	UpdatedAt     int64                 `json:"updatedAt"`
 }

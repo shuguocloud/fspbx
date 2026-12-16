@@ -13,6 +13,8 @@ const (
 	statFieldAbandoned = "abandoned"
 	statFieldWaitMsSum = "wait_ms_sum"
 	statFieldSLAHits   = "sla_hits"
+	// statFieldTalkMsSum 通话时长累计，供平均处理时长（EWT 估算）使用（审计 069）
+	statFieldTalkMsSum = "talk_ms_sum"
 )
 
 // QueueCounters 队列当日累计指标。
@@ -22,6 +24,7 @@ type QueueCounters struct {
 	Abandoned int64 `json:"abandoned"`
 	WaitMsSum int64 `json:"waitMsSum"`
 	SLAHits   int64 `json:"slaHits"`
+	TalkMsSum int64 `json:"talkMsSum"`
 }
 
 // statsKey 当日统计 key（按自然日分桶，跨零点自然切换，无需定时任务清零）。
@@ -66,6 +69,15 @@ func (e *Engine) RecordAnswered(ctx context.Context, queueNo string, waitMs int6
 	return nil
 }
 
+// RecordTalk 通话结束时累计通话时长，供 EWT 平均处理时长估算（审计 069）。
+func (e *Engine) RecordTalk(ctx context.Context, queueNo string, talkMs int64) error {
+	if talkMs <= 0 {
+		return nil
+	}
+
+	return e.incrDaily(ctx, queueNo, statFieldTalkMsSum, int(talkMs))
+}
+
 // RecordAbandoned 等待中放弃（挂断）计数。
 func (e *Engine) RecordAbandoned(ctx context.Context, queueNo string, count int64) error {
 	if count <= 0 {
@@ -92,6 +104,7 @@ func (e *Engine) DailyCounters(ctx context.Context, queueNo string) (QueueCounte
 	out.Abandoned, _ = strconv.ParseInt(m[statFieldAbandoned], 10, 64)
 	out.WaitMsSum, _ = strconv.ParseInt(m[statFieldWaitMsSum], 10, 64)
 	out.SLAHits, _ = strconv.ParseInt(m[statFieldSLAHits], 10, 64)
+	out.TalkMsSum, _ = strconv.ParseInt(m[statFieldTalkMsSum], 10, 64)
 
 	return out, nil
 }
