@@ -84,7 +84,10 @@ DROP TABLE IF EXISTS pbx_role_permission;   -- 删除后权限点回退代码静
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 20–23 号全部执行成功：5 张表存在，`pbx_role_permission` 共 73 行（admin 1 / operator 56 / viewer 16） |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 补充执行 **16 号**（`ALTER TABLE pbx_queue ADD COLUMN max_call_sec`）：重启后队列/ACD 同步不再报 `Unknown column 'max_call_sec'`，`GET /api/v1/queues` 返回 `maxCallSec` 字段 |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 补充执行 **14 号**（`ALTER TABLE pbx_agent ADD COLUMN bound_username` + `idx_bound_username`）：执行前 `GET /api/v1/agents` 报 `Unknown column 'bound_username'`，执行后返回 200；`pbx_agent` 3 条存量记录 `bound_username=''`（未绑定，按设计仅 admin 可连坐席 WS），列注释与索引已生成 |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 执行 **08 号**（cdr 分区滚动）：部署 `cdr_roll_partitions`，`CALL cdr_roll_partitions(31)` 后分区上界到 `2027-01-17`（共 39 个日分区）。执行前上界只到 `p20261114`，写入今日话单必报 `Table has no partition for value`；执行后插入今日测试话单成功并已删除 |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 执行 **17 号**（审计分区）：先备份 `pbx_audit_log_bak_20261217`（129 行），再改主键为 `(id, at)` + `RANGE COLUMNS(at)` 月分区，129 行全部落入 `p202612`（`TABLE_ROWS` 统计值 13 为估算，实测一致）；部署 `audit_roll_partitions` 与 `audit_drop_old_partitions`，`CALL audit_roll_partitions(12)` 后分区到 `p202712`（上界 2028-01-01）。`audit_drop_old_partitions` 仅部署未调用 |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 分区滚动自动化：`SET GLOBAL event_scheduler=ON`，创建 `ev_cdr_roll_partition`（每日 01:00 `cdr_roll_partitions(7)`）与 `ev_audit_roll_partition`（每日 01:10 `audit_roll_partitions(3)`），均为 ENABLED。**注意 `event_scheduler` 不持久**，MySQL 重启后需在 `my.cnf/my.ini` 写 `event_scheduler=ON` 或改由 OS 定时任务调用 |
 
 > 16 号迁移本不在原清单内，是重启后端时被运行期 SQL 暴露的缺失项（代码 Select 已包含该列）。执行后日志 `stat backfill done days=30 failed=0`、`acd dispatcher started` 正常，`/api/v1/exports` 与 `/api/v1/acd/overview` 均返回 200。
 
-> 后续批次：15 号（溢出规则唯一键）、17 号（审计分区）、18 号（cdr 归档）、19 号（数据一致性巡检）不属于本清单范围，按各自文件头部的「需 DBA 执行」说明单独排期；**16 号（队列 max_call_sec）与 14 号（坐席账号归属）已于 2026-12-17 补执行**，见上表。
+> 后续批次：15 号（溢出规则唯一键）、18 号（cdr 归档）仍未执行，按文件头部「需 DBA 执行」说明单独排期；**16 号（队列 max_call_sec）、14 号（坐席账号归属）、08 号（cdr 分区滚动）、17 号（审计分区）已于 2026-12-17 执行**；19 号（数据一致性巡检）已跑只读部分、零命中。见上表。

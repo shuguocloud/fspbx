@@ -84,18 +84,12 @@ DELIMITER $$
 -- 删除「分区上界 <= 保留期起点」的整月分区（保留期内数据不动）
 CREATE PROCEDURE audit_drop_old_partitions(IN retention_months INT)
 BEGIN
+  -- MySQL 要求所有 DECLARE（变量 / 游标 / HANDLER）位于块内其它语句之前，
+  -- 否则报 1064（2026-12-17 实测，原布局把游标声明放在 IF/SET 之后）。
   DECLARE cutoff DATE;
   DECLARE pname VARCHAR(32);
   DECLARE pdesc VARCHAR(32);
   DECLARE done INT DEFAULT 0;
-
-  IF retention_months IS NULL OR retention_months < 1 THEN
-    SET retention_months = 12;
-  END IF;
-
-  -- 只删除上界早于截止日的分区（上界为月初，等价于整月早于保留起点）
-  SET cutoff = DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL retention_months MONTH), '%Y-%m-01');
-
   DECLARE cur CURSOR FOR
     SELECT PARTITION_NAME, PARTITION_DESCRIPTION
       FROM information_schema.PARTITIONS
@@ -105,6 +99,13 @@ BEGIN
        AND PARTITION_NAME <> 'pMAX'
        AND PARTITION_DESCRIPTION <> 'MAXVALUE';
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+
+  IF retention_months IS NULL OR retention_months < 1 THEN
+    SET retention_months = 12;
+  END IF;
+
+  -- 只删除上界早于截止日的分区（上界为月初，等价于整月早于保留起点）
+  SET cutoff = DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL retention_months MONTH), '%Y-%m-01');
 
   OPEN cur;
   read_loop: LOOP
