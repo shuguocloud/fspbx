@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"fspbx/internal/esl"
 	"fspbx/pkg/xerr"
 
 	"github.com/go-sql-driver/mysql"
@@ -31,6 +33,44 @@ func TestErrConflictIfDuplicate(t *testing.T) {
 
 	if got := ErrConflictIfDuplicate(nil, "ExtensionService.Create", "account=1001"); got != nil {
 		t.Fatalf("nil 应返回 nil，got=%v", got)
+	}
+}
+
+// fakeReloadStorer 记录 MarkDirty 调用，用于验证「reload 失败入账」。
+type fakeReloadStorer struct {
+	markers []string
+}
+
+func (f *fakeReloadStorer) MarkDirty(_ context.Context, marker string) {
+	f.markers = append(f.markers, marker)
+}
+
+func (f *fakeReloadStorer) FlushAndReload(_ context.Context, _ *esl.Client) {}
+
+// TestReloadXmlIfDirtyMarksOnFailure reloadxml 任何失败都必须留脏标记，供重连补偿。
+func TestReloadXmlIfDirtyMarksOnFailure(t *testing.T) {
+	storer := &fakeReloadStorer{}
+	SetReloadStorer(storer)
+	defer SetReloadStorer(nil)
+
+	// ESL 未启用 → ErrDisabled，仍要入账
+	disabled := esl.NewClient(esl.Config{Enabled: false})
+	ReloadXmlIfDirty(context.Background(), disabled, "extension.Create", "1001")
+	if len(storer.markers) != 1 || storer.markers[0] != "extension.Create:1001" {
+		t.Fatalf("禁用态失败应入账，got=%v", storer.markers)
+	}
+
+	// 启用但未连接 → ErrNotConnected，同样入账
+	offline := esl.NewClient(esl.Config{Enabled: true, Addr: "127.0.0.1:1"})
+	ReloadXmlIfDirty(context.Background(), offline, "queue.Create", "8000")
+	if len(storer.markers) != 2 {
+		t.Fatalf("离线失败应入账，got=%v", storer.markers)
+	}
+
+	// eslClient 为 nil 时直接跳过，不产生脏标记
+	ReloadXmlIfDirty(context.Background(), nil, "queue.Update", "8000")
+	if len(storer.markers) != 2 {
+		t.Fatalf("nil client 不应入账，got=%v", storer.markers)
 	}
 }
 

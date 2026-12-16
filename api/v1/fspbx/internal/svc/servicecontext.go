@@ -134,15 +134,28 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	// v1.28.0 补偿逻辑：ESL 离线期间 CRUD 写入的脏标记存 Redis Set，
 	// 重连后 SetOnConnect 回调触发 reloadxml 补偿。
-	// 与 ACD 复用同一个 Redis；ACD 未启用或 Redis 不可用时降级（不注入 storer）。
-	if eslClient != nil && acdRedis != nil {
-		storer := &reloadStorer{rds: acdRedis}
-		service.SetReloadStorer(storer)
-		eslClient.SetOnConnect(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			storer.FlushAndReload(ctx, eslClient)
-		})
+	// 与 ACD 解耦：ACD 未启用时单独建一个 Redis 客户端，避免脏标记直接丢失（审计 025）。
+	if eslClient != nil {
+		reloadRedis := acdRedis
+		if reloadRedis == nil && len(c.CacheRedis) > 0 {
+			rds, err := redis.NewRedis(c.CacheRedis[0].RedisConf)
+			if err != nil {
+				logx.Errorf("init reloadxml storer redis failed: %v", err)
+			} else {
+				reloadRedis = rds
+			}
+		}
+		if reloadRedis != nil {
+			storer := &reloadStorer{rds: reloadRedis}
+			service.SetReloadStorer(storer)
+			eslClient.SetOnConnect(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				storer.FlushAndReload(ctx, eslClient)
+			})
+		} else {
+			logx.Errorf("reloadxml 补偿未启用：无可用 Redis，ESL 离线期间的配置漂移不会被记录")
+		}
 	}
 	acdEngine := acd.NewEngine(acdRedis, acd.Config{
 		Prefix:              c.Acd.KeyPrefix,

@@ -39,8 +39,9 @@ const (
 	MaxPage int64 = 1000
 )
 
-// ReloadXmlIfDirty 当 ESL 在线时执行 reloadxml，离线或禁用时把脏标记存入 ReloadStorer，
-// 等 ESL 重连后 SetOnConnect 回调会补偿。
+// ReloadXmlIfDirty 当 ESL 在线时执行 reloadxml；任何失败（离线/禁用/超时/命令被拒）都把脏标记
+// 存入 ReloadStorer，等 ESL 重连后 SetOnConnect 回调补偿。
+// 只打日志会让 DB 与 FS 静默漂移，因此失败必须入账（审计 025）。
 // 故意不返回错误：CRUD 语义只关心 DB 事务，FS 同步由 reloadxml 补偿链路保证。
 func ReloadXmlIfDirty(ctx context.Context, eslClient *esl.Client, action, target string) {
 	if eslClient == nil {
@@ -48,18 +49,13 @@ func ReloadXmlIfDirty(ctx context.Context, eslClient *esl.Client, action, target
 	}
 	out, err := eslClient.ReloadXmlIfConnected(ctx)
 	if err != nil {
-		if err == esl.ErrNotConnected || err == esl.ErrDisabled {
-			// 存脏标记，等重连补偿。storer 未注入时只打日志（降级）。
-			marker := action + ":" + target
-			if reloadStorer != nil {
-				reloadStorer.MarkDirty(ctx, marker)
-				logx.WithContext(ctx).Infof("[xmlcurl] defer reloadxml to reconnect. action=%s target=%s (stored)", action, target)
-			} else {
-				logx.WithContext(ctx).Infof("[xmlcurl] skip reloadxml (esl offline, no storer). action=%s target=%s", action, target)
-			}
-			return
+		marker := action + ":" + target
+		if reloadStorer != nil {
+			reloadStorer.MarkDirty(ctx, marker)
+			logx.WithContext(ctx).Infof("[xmlcurl] defer reloadxml to reconnect. action=%s target=%s err=%v (stored)", action, target, err)
+		} else {
+			logx.WithContext(ctx).Errorf("[xmlcurl] reloadxml failed and no storer, FS config may drift. action=%s target=%s err=%v", action, target, err)
 		}
-		logx.WithContext(ctx).Errorf("[xmlcurl] reloadxml failed. action=%s target=%s err=%v", action, target, err)
 		return
 	}
 	logx.WithContext(ctx).Infof("[xmlcurl] reloadxml ok: action=%s target=%s reply=%s", action, target, out)

@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 37（后端 36 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 57（后端 39 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 38（后端 37 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 56（后端 38 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -91,7 +91,7 @@
 | BUG-BE-022 | 2026-12-16 | 后端 `internal/pbx/service/recording_service.go:79-86,192-195,231-245` | 新增登记 | 录音列表每次请求 `filepath.WalkDir` 全目录；先按 `maxList`(2000) 截断再用 `len(files)` 当 total → 大目录每翻一页全盘 stat，且总数永远显示 ≤2000 | 先统计未截断总数再分页；文件名时间过滤下推；中长期引入轻量索引（DB 表或内存缓存，按目录 mtime 失效） | 性能隐患 | 待修复 |
 | BUG-BE-023 | 2026-12-16 | 后端 `traffic_service.go:134-170`、`lcr_repo.go:138`、`skill_service.go:1367-1410,1031-1041` | 新增登记 | 单次话务报告 9 条 cdr 聚合（含 2 次 Summary）；LCR 用 `? LIKE CONCAT(prefix,'%')` 使前缀索引失效；技能画像每队列 2~3 次查询、每路由再查组成员 | cdr 聚合合并为多列单语句或建汇总表；LCR 改 `prefix = LEFT(?, LENGTH(prefix))`；技能画像批量 IN 查询 | 性能隐患 | 待修复 |
 | BUG-BE-024 | 2026-12-16 | 后端 `internal/pbx/service/common.go:66-70`、`cdr_repo.go:151`、`audit_repo.go:87,92`、`cdr_service.go:24-39` | 新增登记 | `NormalizePage` 只夹 pageSize≤500，page 无上限 → offset 可达亿级；CDR 查询跨度无上限、审计时间条件可全空 → 单请求可打满 DB | page 上限（≤1000）或改游标分页（cdr 已有 `Each` 游标实现）；CDR 限制最大跨度（如 90 天）；审计默认 7 天窗口 | 性能隐患 | 已修复（2026-12-16） |
-| BUG-BE-025 | 2026-12-16 | 后端 `internal/pbx/service/common.go:42-63`、`api/v1/fspbx/internal/svc/servicecontext.go:138-146` | 新增登记 | `ReloadXmlIfDirty` 只在 `ErrNotConnected/ErrDisabled` 时存脏标记，其他失败（超时/命令失败）仅 `Errorf`；且未启用 ACD Redis 时不注入 `ReloadStorer` → 脏标记直接丢失，DB 与 FS 静默漂移 | 所有 reload 失败均 `MarkDirty`；storer 与 ACD 解耦（独立 Redis 或本地持久队列）；补「reload 失败→重连补偿」单测 | 架构隐患 | 待修复 |
+| BUG-BE-025 | 2026-12-16 | 后端 `internal/pbx/service/common.go:42-63`、`api/v1/fspbx/internal/svc/servicecontext.go:138-146` | 新增登记 | `ReloadXmlIfDirty` 只在 `ErrNotConnected/ErrDisabled` 时存脏标记，其他失败（超时/命令失败）仅 `Errorf`；且未启用 ACD Redis 时不注入 `ReloadStorer` → 脏标记直接丢失，DB 与 FS 静默漂移 | 所有 reload 失败均 `MarkDirty`；storer 与 ACD 解耦（独立 Redis 或本地持久队列）；补「reload 失败→重连补偿」单测 | 架构隐患 | 已修复（2026-12-16） |
 | BUG-BE-026 | 2026-12-16 | 后端 `internal/pbx/service/user_service.go:65-67,142-149` | 新增登记 | `FindByUsername` 只判 `err == nil`，未区分 `repo.IsNotFound`：DB 故障时继续 Insert 撞 1062；Delete 无「最后一个 admin / 自我删除」保护 → 可删光管理员导致无法登录 | 补 `else if !repo.IsNotFound(err) { return err }`；删除/降级前统计 admin 数量并拦截 | Bug | 已修复（2026-12-16） |
 | BUG-BE-027 | 2026-12-16 | 后端 `internal/pbx/service/auth_service.go:23,60,66,116` | 新增登记 | 默认口令 `admin123` 硬编码，且启动日志明文打印 `admin/admin123`；登录错误区分 `not found` / `invalid password` → 可枚举账号 | 首次启动随机口令或强制改密；日志不打印口令；登录统一返回「用户名或密码错误」 | 安全风险 | 待修复 |
 | BUG-BE-028 | 2026-12-16 | 后端 `agentws.go:17,23,28`、`internal/ws/hub.go:287-358`、`middleware/audit.go:85`、`fspbx.go:56-60` | 新增登记 | WS 用 query 传 JWT，而全局请求日志打印 `RequestURI`+`RawQuery`、审计中间件把 `RawQuery` 落库 → token 进日志文件与 `pbx_audit_log`；连接建立后也不再校验 `exp`，长连接可无限期持有会话 | WS 改一次性短时 ticket 换连；日志/审计对 `token=` 脱敏；`Serve` 增加 exp 到期定时关闭 | 安全风险 | 已修复（2026-12-16，日志/审计已脱敏 + 连接按 exp 关闭；一次性 ticket 未做） |
@@ -262,4 +262,5 @@
 | 2026-12-16 | BUG-BE-018 | `SkillRepo` 新增 `BindAgentGroupBatch`/`BindQueueSkillsBatch`/`BindGroupItemsBatch`（`TransactCtx` + 单条批量 INSERT + `ON DUPLICATE KEY UPDATE id=id`）与 `execBatchTx`；三个 Service 批量方法改为「事务外全量校验/去重 → 事务内一次写入 → 提交后统一同步运行态」 | 原实现逐条 Insert、边写边同步，第 N 条失败时前 N-1 条已落库（部分还已同步 Redis），前端报错但数据半写；`BindQueueSkillsBatch` 的 sync 在循环外，失败时 DB 与运行态不一致 |
 | 2026-12-16 | BUG-BE-019 | `service/common.go` 新增 `ErrConflictIfDuplicate`；`ExtensionService/AgentService/QueueService/UserService` 的 Create、`SkillService` 的 Create/CreateGroup/BindAgentSkill/BindQueueSkill/BindGroupItem/BindAgentGroup/BindQueueRoute 在 Insert 失败时统一走该映射；新增单测 `common_test.go` | 「先 Find 再 Insert」在并发下仍会撞唯一键，原实现把 1062 原样上抛成 500「服务器繁忙」，前端只能看到无意义的 SQL 错误；统一后返回「记录已存在」 |
 | 2026-12-16 | BUG-BE-024 | `common.go` 新增 `MaxPage=1000` 并在 `EchoPage` 夹紧页码；`CdrService.normalizeRange` 限制单次跨度 ≤90 天（列表/统计/导出共用）；`logic/audit.List` 未指定开始时间时默认取最近 7 天；新增单测 `common_test.go`/`cdr_service_test.go` | 页码无上限使 offset 可达亿级，CDR 查询跨度无上限、审计时间条件可全空，单请求即可让 DB 全表/深度扫描 |
+| 2026-12-16 | BUG-BE-025 | `ReloadXmlIfDirty` 改为「任何 reloadxml 失败都 `MarkDirty`」（不再只认离线/禁用，无 storer 时升级为 Error 日志）；`svc/servicecontext.go` 的 storer 注入与 ACD 解耦——ACD 未启用时单独建 Redis 客户端，仍不可用时启动日志告警；新增 `common_test.go` 用例验证禁用/离线均入账 | 原来只有 `ErrNotConnected/ErrDisabled` 才存脏标记，超时/命令失败只打日志；且未启用 ACD 时不注入 storer，脏标记直接丢失，DB 改完 FS 不生效且无人知晓 |
 
