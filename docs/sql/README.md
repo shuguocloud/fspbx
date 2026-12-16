@@ -74,6 +74,7 @@ ACD 的坐席状态、队列等待、可用坐席集合全部落 Redis（`intern
    - 现状：`docs/sql/08_cdr_partition_roll.sql` 提供 `cdr_roll_partitions(days_ahead)` 存储过程、事件调度器与操作系统定时任务两种编排，默认提前创建未来 2 天分区。
    - 部署：上线后先手动执行一次 `CALL cdr_roll_partitions(2);`，再按方式 A/B 配置每日 01:00 执行。
    - 巡检：`04_cdr.sql` 的 `days_ahead` 必须 ≥ 2；**禁止新增 MAXVALUE 分区**。
+   - 归档与清理：`docs/sql/18_cdr_archive_purge.sql` 提供 `cdr_archive_old_partitions(retention_days, keep_archive)`，默认保留 365 天，先把整分区归档到非分区表 `cdr_archive`（条数校验一致才删），再 DROP 过期分区；建议每天 02:30 由事件调度器或 cron 执行。
 
 3. **审计日志按月分区与保留期（已修复，审计 043）**
    - 现状：`docs/sql/17_pbx_audit_log_partition.sql` 把 `pbx_audit_log` 改为按月 `RANGE COLUMNS(at)` 分区，主键调整为 `(id, at)`；提供 `audit_roll_partitions(months_ahead)` 补齐未来月份与 `audit_drop_old_partitions(retention_months)` 整分区清理（默认保留 12 个月）。
