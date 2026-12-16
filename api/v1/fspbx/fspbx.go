@@ -25,7 +25,10 @@ func main() {
 	flag.Parse()
 
 	var c config.Config
-	conf.MustLoad(*configFile, &c)
+	// UseEnv：允许 yaml 里用 ${FSPBX_JWT_SECRET} 这类占位符从环境变量注入密钥，
+	// 生产可不再把 AccessSecret/SIP 口令/Token 明文落配置文件（GAP-003）。
+	// yaml 中没有占位符时行为与原来完全一致。
+	conf.MustLoad(*configFile, &c, conf.UseEnv())
 	tools.RegisterSysLocate(c.Locate)
 	ctx := svc.NewServiceContext(c)
 

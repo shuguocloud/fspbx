@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 96（后端 77 + 前端 19）/ 部分修复 0 / 暂缓 1（BUG-BE-064）/ 待修复 0 / 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 96（后端 77 + 前端 19）/ 部分修复 0 / 暂缓 1（BUG-BE-064）/ 待修复 0 / 待验证 8（GAP-001~008；其中 GAP-003 密钥注入、GAP-007 真机联调已推进为「部分闭环」，待现场条件收尾） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -189,11 +189,11 @@
 |---|---|---|---|---|---|---|---|
 | GAP-001 | 2026-12-16 | 后端 IVR（`internal/pbx/service/ivr_service.go:262-299`） | 新增登记 | 生成的 `play_and_get_digits` dialplan 语法、参数顺序、超时×重试已真机验证；但**通话中按键采集与 transfer 分支从未验证**（outbound 通道 `uuid_send_dtmf`/sendmsg/eyeBeam 真实按键均无 DTMF 事件），`inbound-bypass-media=true` 时媒体不锚定 FS 也收不到 RTP DTMF | 用 eyeBeam 主动拨入 inbound 通道，保持 `inbound-bypass-media=false`，逐键验证 5 个动作分支（transfer/queue/voicemail/submenu/playback） | P1 | 待验证 |
 | GAP-002 | 2026-12-16 | 后端 ESL 现场验收（`docs/ESL_Disconnect_Field_Verification_Report.md §5/§6`） | 新增登记 | 断线/重连方案现场用例 0、A–H 全部「未执行」，报告只达「代码级通过」 | 在具备 FS 的环境按报告方案逐例回填证据，结论升级为「现场验收」 | P1 | 待验证 |
-| GAP-003 | 2026-12-16 | 部署/配置（`etc/fspbx-api.yaml:84-95`） | 新增登记 | 生产配置仍沿用样例值：ESL 密码、MySQL/Redis 口令明文，`XmlCurl.Token` 为空（对应 BUG-BE-002 的现场侧） | 与运维确认生产配置项清单 + 密钥注入方式（env/secret），形成上线检查表 | P0 | 待验证 |
+| GAP-003 | 2026-12-16 | 部署/配置（`etc/fspbx-api.yaml:84-95`） | 新增登记 | 生产配置仍沿用样例值：ESL 密码、MySQL/Redis 口令明文，`XmlCurl.Token` 为空（对应 BUG-BE-002 的现场侧） | 与运维确认生产配置项清单 + 密钥注入方式（env/secret），形成上线检查表 | P0 | 部分闭环（2026-12-17）：后端启用 `conf.UseEnv`，yaml 可用 `${FSPBX_JWT_SECRET}` 等占位符注入，变量缺失时启动 fail-fast（实测日志 `following environment variables are required but not set`）；仍待运维执行：把 `AccessSecret`/ESL `Password`/Redis `Pass`/`XmlCurl.Token` 改为占位符并在部署环境注入，以及 API 的 TLS 终止（现 nginx 仅有 49020/49021 两个媒体用自签证书块，CN=media-server，未代理 API） |
 | GAP-004 | 2026-12-16 | 基础平台（`12_主流方案对标与差距清单.md §5`） | 新增登记 | FS 基座版本基线未定：现网 1.10.11/1.10.12 落在 `CVE-2026-49475`（STUN）与 `mod_verto` 系列影响区间，1.11.x 有 PCRE2/模块移除的破坏性变更 | 拍板「跟 1.11.5 还是留 1.10 + 缓解（禁用/加固 mod_verto、限制 9060/STUN 暴露面）」；若跟进，先做三模块（cdr/xml/lcr）+ Lua 脚本冒烟 | P0 | 待验证 |
 | GAP-005 | 2026-12-16 | ACD 告警（`cmd/acd-threshold-calibrate`） | 新增登记 | 10 条规则指标名/标签已核对与 `internal/acdbridge/metrics.go` 一致，但阈值数值未按生产话务校准（对应 BUG-BE-064 暂缓原因） | 在生产 Prometheus 执行 `go run ./cmd/acd-threshold-calibrate -prom http://<host>:9090 -range 30d`，确认后替换 yml 比较值 | P2 | 待验证 |
 | GAP-006 | 2026-12-16 | 录音（`recording_service.go`） | 新增登记 | 真实 FS 录音目录结构与命名未验证（服务按「文件名=话单 UUID」关联）；十万级文件的扫描耗时未测 | 在生产录音目录抽样 50 条比对 `cdr.uuid`；用 10 万文件目录压 `GET /recordings` | P2 | 待验证 |
-| GAP-007 | 2026-12-16 | 话机配置（`device_template_service.go`） | 新增登记 | 厂商配置格式与开机拉取时序未在真实话机验证（模板无厂商语法校验） | 至少 1 台 Yealink + 1 台其他厂商真机联调，记录拉取日志与首登时序 | P2 | 待验证 |
+| GAP-007 | 2026-12-16 | 话机配置（`device_template_service.go`） | 新增登记 | 厂商配置格式与开机拉取时序未在真实话机验证（模板无厂商语法校验） | 至少 1 台 Yealink + 1 台其他厂商真机联调，记录拉取日志与首登时序 | P2 | 部分验证（2026-12-17）：`sofia status` 显示 internal(5060)/external(5080) 均 RUNNING，internal 有 3 个真实注册（`5001` eyeBeam @192.168.100.136、`5003` Linphone、网关 `gw-FSA`）；`GET /xml_curl?section=directory&user=5001` 返回 200 且含完整 user 参数（`dial-string` 用 `sofia_contact`）；同时发现两处现场问题：注册域名为 `192.168.00.130`（双 0，疑似 `vars.xml` 域名笔误）、`external::gw-DID` 处于 `FAIL_WAIT` 重试。仍待实体话机（Yealink 等）开机拉取与首登时序验证 |
 | GAP-008 | 2026-12-16 | 话单导出（`cdr_service.go:66-120`） | 新增登记 | 5 万行导出仅 3 行数据冒烟；真实 cdr 的 `start_stamp` 空值比例与挂断原因枚举未统计 | 用 10 万行真实话单跑导出，记录耗时/内存/失败率，据此决定是否改异步 | P3 | 待验证 |
 
 ---
@@ -334,6 +334,8 @@
 | 2026-12-17 | BUG-BE-077（造数实测修正） | `19_data_integrity_checks.sql`：1.1 / 2.1 改为 `LENGTH(cfg_key) <> LENGTH(TRIM(cfg_key))`；造数验证 1.1（尾空格 key）、1.2（ABC/abc）、1.3（空 key）、1.4/1.5（同 uuid 两条话单）全部命中，清理后复核归零 | `cfg_key <> TRIM(cfg_key)` 在 PAD SPACE 比较规则下对尾随空格恒 false，巡检形同虚设；同时实测发现 cdr 分区只到 `p20261114`、分区滚动存储过程未部署（v1.46.64） |
 | 2026-12-17 | 15 号 / 18 号迁移执行与缺陷修复 | 15 号：盘点无重复后创建 `uk_queue_type_priority`（并发兜底落地）；18 号：建 `cdr_archive` + 部署 `cdr_archive_old_partitions`，并修掉与 17 号同源的 `DECLARE` 顺序错误（原文件同样把 `DECLARE cur CURSOR`/`HANDLER` 放在 `SET` 之后，会 1064）；按业务确认的 365 天保留期启用 `ev_cdr_archive_old`（每日 02:30，先归档再删分区），游标加 `^p[0-9]{8}$` 正则使 `p_init` 兜底桶永不被清理 | 两个脚本此前从未被执行，声明顺序缺陷一直潜伏；`p_init` 可能承载 2020 年前历史话单，若不排除会在首次清理时被整分区 DROP（v1.46.67） |
 | 2026-12-17 | 17 号迁移缺陷修复 | `17_pbx_audit_log_partition.sql` 的 `audit_drop_old_partitions` 把 `DECLARE cur CURSOR` 与 `DECLARE CONTINUE HANDLER` 放在 `IF`/`SET` 之后，部署时直接 `ERROR 1064 ... near 'DECLARE cur CURSOR FOR'`；已把全部 DECLARE 前置到块首，重新部署成功 | MySQL 规定 DECLARE 必须位于块内其它语句之前；该过程从未被执行过，所以缺陷一直潜伏（v1.46.65） |
+| 2026-12-17 | GAP-003 推进：密钥注入落地 | `fspbx.go` 改用 `conf.MustLoad(*configFile, &c, conf.UseEnv())`；yaml 增加占位符用法说明。实测：临时配置把 `AccessSecret` 写成 `${FSPBX_TEST_JWT_SECRET}`，带该变量启动后登录 200；不设置变量则启动失败并打印缺失变量名 | 生产要能把配置里的 JWT/SIP/Redis/Token 密钥下沉到环境变量，原 `MustLoad` 不支持 `${ENV}`；顺带确认 nginx 现有 TLS 块仅供媒体服务（CN=media-server 自签），API 尚无 HTTPS 入口（v1.46.69） |
+| 2026-12-17 | GAP-007 推进：现场注册面核查 | `sofia status` + `sofia status profile internal reg` + `xml_curl?section=directory&user=5001` 实机取证：两 profile RUNNING，3 个真实注册，directory XML 正常返回；登记现场问题（域名 `192.168.00.130` 笔误、`gw-DID` FAIL_WAIT） | 真机联调不必从零开始，现有软话机已跑通注册与 directory 拉取；剩下的只是厂商实体话机的模板格式与首登时序 |
 | 2026-12-17 | 17 号迁移收尾验证 | 全字段比对主表与备份表差异 0 行（129/129）；改造后应用写入正常（登录审计 `id=130` 落入 `p202612`）；`DROP TABLE pbx_audit_log_bak_20261217`；`:53306` 的 `event_scheduler` 已在 `/usr/local/mysql/my.cnf` 固化（`--verbose --help` 解析为 ON） | 分区改造属结构性变更，必须证明「读不改、写不坏」后才可弃备份；事件调度器持久化是三个定时任务存活的前提（v1.46.68） |
 | 2026-12-17 | BUG-BE-023（收尾） | `skill_service.GetQueueSkillProfile` 的路由展开改一次 `ListGroupItemsByGroups`（IN 分批）取全部组成员；`skill_repo.go` 新增 `ListGroupAgentNosByGroups`；`SkillService` 暴露 `ListGroupItemsByGroups`/`GroupAgentNosByGroups`；`logic/skill.Monitor` 的技能组覆盖改为两次批量查询 | 技能画像按路由逐条查组成员、监控面板按技能组逐个查成员与技能，技能组越多 SQL 次数线性增长（后端 v1.46.58） |
 | 2026-12-17 | BUG-BE-028（收尾） | 核实 v1.46.44 已落地一次性 ticket（`internal/ws/ticket.go` Redis GET+DEL 原子消费、TTL 30s；`POST /api/v1/ws/agent/ticket` 签发时校验 viewer 与坐席归属；握手只认 `ticket`）；本次补 `middleware.RedactQuery` 脱敏 `ticket` 参数（全局请求日志与审计 Detail 同步生效） | WS 不再用 URL 传长期 JWT，但握手用的 ticket 仍是凭证，进入 access log/审计表后可在 TTL 内被复用（后端 v1.46.59） |

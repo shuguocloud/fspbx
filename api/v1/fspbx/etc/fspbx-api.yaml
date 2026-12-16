@@ -21,6 +21,8 @@ JwtAuth:
   # 部署必须改为随机密钥（≥16 字节）：保留样值启动会直接失败，
   # 因为拿到仓库的人可据此伪造任意角色 token（审计 071）。
   # 本地调试需保留样值时设置环境变量 FSPBX_ALLOW_INSECURE_JWT=1。
+  # 生产建议改为占位符写法由环境注入，例如 AccessSecret: ${FSPBX_JWT_SECRET}
+  # （已启用 conf.UseEnv：占位符变量缺失时启动直接失败并列出变量名，GAP-003）。
   AccessSecret: change-me-to-a-random-secret
   AccessExpire: 86400
 
