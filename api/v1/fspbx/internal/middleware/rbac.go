@@ -50,7 +50,7 @@ func RbacMiddleware() func(next http.HandlerFunc) http.HandlerFunc {
 
 			if roleRank(claims.Role) < requiredRank(r.Method, r.URL.Path) {
 				httpx.WriteJson(w, http.StatusForbidden,
-					xhttp.Error("RbacMiddleware", xerr.REUQES_PARAM_ERROR, "当前角色无权执行该操作", ""))
+					xhttp.Error("RbacMiddleware", xerr.REUQES_FORBIDDEN_ERROR, "当前角色无权执行该操作", ""))
 				return
 			}
 

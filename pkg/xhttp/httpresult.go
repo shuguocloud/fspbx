@@ -66,24 +66,38 @@ func HttpResult(r *http.Request, w http.ResponseWriter, resp interface{}, err er
 			}
 		}
 	}
-	logx.WithContext(r.Context()).Error("【GATEWAY-SRV-ERR】 : %+v ", err)
+	// where 字段不对外暴露，但必须落日志：排障时需要知道错误来自哪一层（审计 065）
+	logx.WithContext(r.Context()).Errorf("【GATEWAY-SRV-ERR】 where=%s code=%d : %+v", errwhere, errcode, err)
 
-	if errcode == xerr.REUQES_AUTH_ERROR {
-		httpx.WriteJson(w, http.StatusUnauthorized, Error(errwhere, errcode, errmsg, errdetail))
-	} else {
-		httpx.WriteJson(w, http.StatusOK, Error(errwhere, errcode, errmsg, errdetail))
+	httpx.WriteJson(w, httpStatusForCode(errcode), Error(errwhere, errcode, errmsg, errdetail))
+}
+
+// httpStatusForCode 业务错误码 → HTTP 状态码：参数错 400、未认证 401、无权限 403，
+// 其余保持 200（业务码仍承载语义）。便于网关/监控按状态码区分失败类型（审计 065）。
+func httpStatusForCode(errCode int) int {
+	switch errCode {
+	case xerr.REUQES_PARAM_ERROR:
+		return http.StatusBadRequest
+	case xerr.REUQES_AUTH_ERROR:
+		return http.StatusUnauthorized
+	case xerr.REUQES_FORBIDDEN_ERROR:
+		return http.StatusForbidden
+	default:
+		return http.StatusOK
 	}
 }
 
 // NewErrorResult http 一般错误返回
 func NewErrorResult(where string, r *http.Request, w http.ResponseWriter, errMsg string) {
-	httpx.WriteJson(w, http.StatusOK, Error(where, xerr.REUQES_PARAM_ERROR, errMsg, ""))
+	httpx.WriteJson(w, httpStatusForCode(xerr.REUQES_PARAM_ERROR),
+		Error(where, xerr.REUQES_PARAM_ERROR, errMsg, ""))
 }
 
 // ParamErrorResult http 参数错误返回
 func ParamErrorResult(where string, r *http.Request, w http.ResponseWriter, err error) {
 	errMsg := fmt.Sprintf("%s ,%s", xerr.MapErrMsg(xerr.REUQES_PARAM_ERROR), err.Error())
-	httpx.WriteJson(w, http.StatusOK, Error(where, xerr.REUQES_PARAM_ERROR, errMsg, ""))
+	httpx.WriteJson(w, httpStatusForCode(xerr.REUQES_PARAM_ERROR),
+		Error(where, xerr.REUQES_PARAM_ERROR, errMsg, ""))
 }
 
 // ParamAuthorizeErrorResult http 授权错误返回

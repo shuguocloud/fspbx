@@ -8,6 +8,7 @@ func init() {
 	message[BAD_REUQEST_ERROR] = "服务器繁忙,请稍后再试"
 	message[REUQES_PARAM_ERROR] = "参数错误"
 	message[REUQES_AUTH_ERROR] = "授权错误"
+	message[REUQES_FORBIDDEN_ERROR] = "当前角色无权执行该操作"
 	message[SERVICE_UNAVAILABLE_ERROR] = "服务暂时不可用,请稍后再试"
 }
 
