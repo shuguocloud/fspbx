@@ -8,14 +8,18 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shuguocloud/go-zero/core/logx"
 )
 
 const (
-	// recordingDefaultMaxList 未配置 MaxList 时的单次最大返回条数。
+	// recordingDefaultMaxList 未配置 MaxList 时的单页最大返回条数。
 	recordingDefaultMaxList = 2000
+	// recordingScanCacheTTL 目录扫描结果缓存时长：录音目录以写入为主、极少删除，
+	// 短暂缓存可避免同一批分页/翻页请求重复 WalkDir 全目录（审计 022）。
+	recordingScanCacheTTL = 3 * time.Second
 )
 
 // recordingExts 允许播放/下载的录音扩展名白名单（FreeSWITCH 默认 wav）。
@@ -27,7 +31,7 @@ type RecordingConfig struct {
 	Enabled bool
 	// Dir 录音根目录（FreeSWITCH record_session 输出目录）
 	Dir string
-	// MaxList 单次扫描最多返回的文件数，按修改时间倒序截断；<=0 使用默认值
+	// MaxList 单页最大返回条数（limit 上限），不再影响总数统计；<=0 使用默认值
 	MaxList int64
 	// UuidPattern 从文件名提取话单 UUID 的正则（取第一个分组）；留空时按「文件名去扩展名」关联
 	UuidPattern string
@@ -58,6 +62,11 @@ type RecordingQuery struct {
 // RecordingService 录音文件管理：只读扫描录音目录，不落库。
 type RecordingService struct {
 	cfg RecordingConfig
+
+	// mu/cache/cacheAt 目录扫描结果短时缓存，避免分页请求重复全目录扫描
+	mu      sync.Mutex
+	cache   []RecordingFile
+	cacheAt time.Time
 }
 
 func NewRecordingService(cfg RecordingConfig) *RecordingService {
@@ -75,20 +84,46 @@ func (s *RecordingService) Dir() string {
 }
 
 // List 扫描录音目录并按条件过滤、排序、分页。
+// total 为过滤后的真实文件数（不再被 MaxList 截断），MaxList 仅用于夹紧单页条数。
 func (s *RecordingService) List(_ context.Context, q RecordingQuery) ([]RecordingFile, int64, error) {
 	root, err := s.rootDir()
 	if err != nil {
 		return nil, 0, err
 	}
 
-	files, err := scanRecordingFiles(root, s.maxList(), s.uuidMatcher(), func(f RecordingFile) bool {
-		return matchRecordingFile(f, q.Keyword, q.StartTime, q.EndTime)
-	})
+	all, err := s.scan(root)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	return paginateRecordingFiles(files, q.Offset, q.Limit), int64(len(files)), nil
+	matched := filterRecordingFiles(all, q.Keyword, q.StartTime, q.EndTime)
+
+	return paginateRecordingFiles(matched, q.Offset, clampRecordingLimit(q.Limit, s.maxList())), int64(len(matched)), nil
+}
+
+// scan 返回目录内全部白名单文件（已按修改时间倒序），命中缓存时不重复 WalkDir。
+func (s *RecordingService) scan(root string) ([]RecordingFile, error) {
+	now := time.Now()
+
+	s.mu.Lock()
+	cached, cachedAt := s.cache, s.cacheAt
+	s.mu.Unlock()
+
+	if cached != nil && now.Sub(cachedAt) < recordingScanCacheTTL {
+		return cached, nil
+	}
+
+	files, err := scanRecordingFiles(root, s.uuidMatcher())
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.cache = files
+	s.cacheAt = now
+	s.mu.Unlock()
+
+	return files, nil
 }
 
 // Resolve 校验下载路径并返回绝对路径与文件信息。
@@ -137,7 +172,7 @@ func (s *RecordingService) rootDir() (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-// maxList 单次扫描上限。
+// maxList 单页最大返回条数。
 func (s *RecordingService) maxList() int64 {
 	if s.cfg.MaxList > 0 {
 		return s.cfg.MaxList
@@ -162,9 +197,9 @@ func (s *RecordingService) uuidMatcher() *regexp.Regexp {
 	return re
 }
 
-// scanRecordingFiles 递归扫描目录，uuidRe 用于提取话单 UUID（nil 时用文件名），match 为 nil 时不过滤。
-// 无权限的子目录/文件直接跳过，不阻断整体扫描；结果按修改时间倒序截断。
-func scanRecordingFiles(root string, maxList int64, uuidRe *regexp.Regexp, match func(RecordingFile) bool) ([]RecordingFile, error) {
+// scanRecordingFiles 递归扫描目录，返回全部白名单文件（按修改时间倒序），uuidRe 用于提取话单 UUID（nil 时用文件名）。
+// 无权限的子目录/文件直接跳过，不阻断整体扫描。
+func scanRecordingFiles(root string, uuidRe *regexp.Regexp) ([]RecordingFile, error) {
 	files := make([]RecordingFile, 0, 64)
 
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -199,9 +234,6 @@ func scanRecordingFiles(root string, maxList int64, uuidRe *regexp.Regexp, match
 			RelatedUuid: relatedUuid(name, uuidRe),
 			Ext:         ext,
 		}
-		if match != nil && !match(file) {
-			return nil
-		}
 
 		files = append(files, file)
 		return nil
@@ -211,9 +243,6 @@ func scanRecordingFiles(root string, maxList int64, uuidRe *regexp.Regexp, match
 	}
 
 	sortRecordingFiles(files)
-	if maxList > 0 && int64(len(files)) > maxList {
-		files = files[:maxList]
-	}
 
 	return files, nil
 }
@@ -241,6 +270,30 @@ func sortRecordingFiles(files []RecordingFile) {
 
 		return files[i].Path < files[j].Path
 	})
+}
+
+// filterRecordingFiles 按关键字与修改时间过滤，返回过滤后的切片（保持原顺序）。
+func filterRecordingFiles(files []RecordingFile, keyword string, start, end *time.Time) []RecordingFile {
+	matched := make([]RecordingFile, 0, len(files))
+	for _, f := range files {
+		if matchRecordingFile(f, keyword, start, end) {
+			matched = append(matched, f)
+		}
+	}
+
+	return matched
+}
+
+// clampRecordingLimit 夹紧单页条数：limit<=0 返回 0（空页），超过 maxList 时按 maxList 截断。
+func clampRecordingLimit(limit, maxList int64) int64 {
+	if limit <= 0 {
+		return 0
+	}
+	if maxList > 0 && limit > maxList {
+		return maxList
+	}
+
+	return limit
 }
 
 // matchRecordingFile 关键字（文件名/相对路径，忽略大小写）与修改时间过滤。

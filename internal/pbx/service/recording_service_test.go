@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -209,6 +210,39 @@ func TestRecordingServiceListAndResolve(t *testing.T) {
 	}
 	if _, _, err = svc.Resolve("missing.wav"); err == nil {
 		t.Fatal("不存在的文件应返回错误")
+	}
+}
+
+func TestRecordingServiceTotalNotTruncatedByMaxList(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		name := filepath.Join(root, fmt.Sprintf("uuid-%d.wav", i))
+		writeRecordingFile(t, name, 8, time.Now().Add(-time.Duration(i)*time.Minute))
+	}
+
+	svc := NewRecordingService(RecordingConfig{Enabled: true, Dir: root, MaxList: 2})
+
+	rows, total, err := svc.List(context.Background(), RecordingQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("List 失败：%v", err)
+	}
+	if total != 5 {
+		t.Fatalf("total 应为真实文件数 5（不被 MaxList 截断），got=%d", total)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("单页条数应被 MaxList 夹紧为 2，got=%d", len(rows))
+	}
+
+	// 深分页仍能取到截断点之后的文件，证明分页基于未截断集合
+	rows, total, err = svc.List(context.Background(), RecordingQuery{Offset: 4, Limit: 2})
+	if err != nil {
+		t.Fatalf("翻页失败：%v", err)
+	}
+	if total != 5 || len(rows) != 1 {
+		t.Fatalf("深分页结果不正确：total=%d len=%d", total, len(rows))
+	}
+	if rows[0].Name != "uuid-4.wav" {
+		t.Fatalf("深分页内容不正确：%+v", rows[0])
 	}
 }
 

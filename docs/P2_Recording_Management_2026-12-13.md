@@ -20,7 +20,7 @@
 Recording:
   Enabled: true        # 关闭时列表/下载返回明确错误
   Dir: ""              # 录音根目录（FreeSWITCH 输出目录），留空时提示未配置
-  MaxList: 2000        # 单次扫描最多返回的文件数，按修改时间倒序截断
+  MaxList: 2000        # 单页最大返回条数（limit 上限），不影响 total 统计
 ```
 
 `config.go` 对应 `Recording{Enabled, Dir, MaxList}`，默认 `Enabled=false`、`MaxList=2000`。
@@ -48,7 +48,8 @@ Recording:
 3. 仅保留扩展名白名单文件；
 4. 过滤：`keyword` 对文件名与相对路径做忽略大小写包含匹配；`startTime`/`endTime` 按文件修改时间过滤（含边界，支持 RFC3339 / `YYYY-MM-DD HH:mm:ss` / `YYYY-MM-DD`）；
 5. 排序：修改时间倒序，同一时间按路径升序，保证分页稳定；
-6. 截断：超过 `MaxList` 只保留最新部分，`total` 为截断后的条数，避免超大目录拖垮接口。
+6. 分页：`total` 为过滤后的真实条数（未被 `MaxList` 截断），`MaxList` 仅夹紧单页条数上限；
+   扫描结果在进程内缓存 3 秒，翻页/连续筛选不重复全目录 `WalkDir`（审计 022）。
 
 ## 5. 下载与路径安全
 

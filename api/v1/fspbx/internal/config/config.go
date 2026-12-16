@@ -124,7 +124,7 @@ type Config struct {
 		Enabled bool `json:",default=false"`
 		// Dir 录音根目录（FreeSWITCH 输出目录），留空时接口返回明确错误
 		Dir string `json:",optional"`
-		// MaxList 单次扫描最多返回的文件数，按修改时间倒序截断；0 使用默认 2000
+		// MaxList 单页最大返回条数（limit 上限），不影响总数统计；0 使用默认 2000
 		MaxList int64 `json:",default=2000"`
 		// UuidPattern 从文件名提取话单 UUID 的正则（取第一个分组，无分组取整个匹配）；
 		// 留空时按「文件名去扩展名」关联，适配自定义录音命名（审计 073）
