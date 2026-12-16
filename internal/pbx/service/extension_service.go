@@ -110,11 +110,19 @@ func (s *ExtensionService) Update(ctx context.Context, account, password string,
 	return &model.SipAccount{Id: current.Id, Account: account, Password: password, Status: status}, nil
 }
 
-// Delete 删除分机。
+// Delete 删除分机。删除前校验坐席/终端设备引用，避免留下悬空 extension（审计 020）。
 func (s *ExtensionService) Delete(ctx context.Context, account string) error {
 	account = Trimmed(account)
 	if account == "" {
 		return ErrParam("ExtensionService.Delete", "account 不能为空")
+	}
+
+	refs, err := s.repo.CountRefs(ctx, account)
+	if err != nil {
+		return err
+	}
+	if err := checkExtensionRefs(account, refs); err != nil {
+		return err
 	}
 
 	affected, err := s.repo.Delete(ctx, account)
@@ -127,4 +135,24 @@ func (s *ExtensionService) Delete(ctx context.Context, account string) error {
 
 	ReloadXmlIfDirty(ctx, s.esl, "extension.Delete", account)
 	return nil
+}
+
+// checkExtensionRefs 删除分机前的引用拦截：坐席或终端设备仍绑定该分机时拒绝删除并给出明确提示（审计 020）。
+func checkExtensionRefs(account string, refs repo.ExtensionRefs) error {
+	if refs.Agents == 0 && refs.Devices == 0 {
+		return nil
+	}
+
+	used := ""
+	if refs.Agents > 0 {
+		used = "坐席 " + itoa(uint64(refs.Agents)) + " 个"
+	}
+	if refs.Devices > 0 {
+		if used != "" {
+			used += "、"
+		}
+		used += "终端设备 " + itoa(uint64(refs.Devices)) + " 台"
+	}
+
+	return ErrParam("ExtensionService.Delete", "分机 "+account+" 仍被"+used+"引用，请先解除绑定后再删除")
 }

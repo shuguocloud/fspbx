@@ -243,6 +243,29 @@ func (r *IvrRepo) Update(ctx context.Context, m *model.PbxIvrMenu, items []model
 	return affected, err
 }
 
+// IvrRefs IVR 菜单的被引用计数，用于删除前拦截悬空引用（审计 020）。
+type IvrRefs struct {
+	// Submenus 其它菜单中指向本菜单的「子菜单」按键数量（pbx_ivr_menu_item.action_type=submenu）
+	Submenus int64
+	// Overflows 以本菜单为目标的队列溢出规则数量（pbx_queue_overflow_rule.target_type=ivr）
+	Overflows int64
+}
+
+// CountRefs 统计子菜单跳转与队列溢出规则对菜单的引用数量。
+func (r *IvrRepo) CountRefs(ctx context.Context, menuNo string) (IvrRefs, error) {
+	var refs IvrRefs
+	if err := r.conn.QueryRowCtx(ctx, &refs.Submenus,
+		"SELECT COUNT(*) FROM pbx_ivr_menu_item WHERE action_type = 'submenu' AND target = ?", menuNo); err != nil {
+		return refs, err
+	}
+	if err := r.conn.QueryRowCtx(ctx, &refs.Overflows,
+		"SELECT COUNT(*) FROM pbx_queue_overflow_rule WHERE target_type = 'ivr' AND target_no = ?", menuNo); err != nil {
+		return refs, err
+	}
+
+	return refs, nil
+}
+
 // Delete 删除菜单与按键动作（同一事务）。
 func (r *IvrRepo) Delete(ctx context.Context, menuNo string) (int64, error) {
 	var affected int64

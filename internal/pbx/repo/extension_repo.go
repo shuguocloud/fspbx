@@ -100,6 +100,29 @@ func (r *ExtensionRepo) Update(ctx context.Context, account, password string, st
 	return res.RowsAffected()
 }
 
+// ExtensionRefs 分机的被引用计数，用于删除前拦截悬空引用（审计 020）。
+type ExtensionRefs struct {
+	// Agents 绑定该分机的坐席数量（pbx_agent.extension）
+	Agents int64
+	// Devices 绑定该分机的终端设备数量（pbx_device.extension）
+	Devices int64
+}
+
+// CountRefs 统计坐席与终端设备对分机的引用数量。
+func (r *ExtensionRepo) CountRefs(ctx context.Context, account string) (ExtensionRefs, error) {
+	var refs ExtensionRefs
+	if err := r.conn.QueryRowCtx(ctx, &refs.Agents,
+		"SELECT COUNT(*) FROM pbx_agent WHERE extension = ?", account); err != nil {
+		return refs, err
+	}
+	if err := r.conn.QueryRowCtx(ctx, &refs.Devices,
+		"SELECT COUNT(*) FROM pbx_device WHERE extension = ?", account); err != nil {
+		return refs, err
+	}
+
+	return refs, nil
+}
+
 // Delete 按账号删除。
 func (r *ExtensionRepo) Delete(ctx context.Context, account string) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx, "DELETE FROM tb_sip_account WHERE account = ?", account)

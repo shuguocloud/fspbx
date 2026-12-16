@@ -238,11 +238,19 @@ func (s *IvrService) Update(ctx context.Context, m *model.PbxIvrMenu,
 	return s.Get(ctx, m.MenuNo)
 }
 
-// Delete 删除菜单及其按键动作。
+// Delete 删除菜单及其按键动作。删除前校验子菜单跳转与队列溢出规则引用（审计 020）。
 func (s *IvrService) Delete(ctx context.Context, menuNo string) error {
 	menuNo = Trimmed(menuNo)
 	if menuNo == "" {
 		return ErrParam("IvrService.Delete", "菜单号不能为空")
+	}
+
+	refs, err := s.repo.CountRefs(ctx, menuNo)
+	if err != nil {
+		return err
+	}
+	if err := checkIvrRefs(menuNo, refs); err != nil {
+		return err
 	}
 
 	affected, err := s.repo.Delete(ctx, menuNo)
@@ -255,6 +263,26 @@ func (s *IvrService) Delete(ctx context.Context, menuNo string) error {
 
 	ReloadXmlIfDirty(ctx, s.esl, "ivr.Delete", menuNo)
 	return nil
+}
+
+// checkIvrRefs 删除菜单前的引用拦截：仍有子菜单跳转或队列溢出规则指向本菜单时拒绝删除（审计 020）。
+func checkIvrRefs(menuNo string, refs repo.IvrRefs) error {
+	if refs.Submenus == 0 && refs.Overflows == 0 {
+		return nil
+	}
+
+	used := ""
+	if refs.Submenus > 0 {
+		used = itoa(uint64(refs.Submenus)) + " 个按键动作（子菜单）"
+	}
+	if refs.Overflows > 0 {
+		if used != "" {
+			used += "、"
+		}
+		used += itoa(uint64(refs.Overflows)) + " 条队列溢出规则"
+	}
+
+	return ErrParam("IvrService.Delete", "菜单 "+menuNo+" 仍被"+used+"引用，请先移除引用后再删除")
 }
 
 // SetEnabled 切换菜单启停。
