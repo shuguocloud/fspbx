@@ -10,12 +10,12 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.5（2026-12-16）
+### 当前版本：v1.45.6（2026-12-16）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
-| 新增 | 70 | 1 |
+| 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
 | 修复 | 32 | 0 |
 | 重构 | 0 | 0 |
@@ -38,11 +38,14 @@
     - whisper：督导腿注入音频只传到 B 腿（5001 听到叠加音频），loopback A 继续听自己的 hold music 不受污染 → 音路方向正确 ✅
     - barge：督导腿注入音频传到 A+B → 三方互通 ✅
   - 真机差异：loopback 督导腿 dialstring 必须用 `loopback/app=park:default`（whisper/listen context 不存在）；两条 loopback bridge 后通道立即消失（FS 1.10.11 loopback driver bug），混合拓扑（loopback + 真实 SIP）正常
-- v1.41.0 ACD 指标告警阈值：`docs/monitoring/prometheus-acd-alerts.yml` 中 10 条规则阈值为经验值，需按生产话务量校准（运维项，超出 ESL 自动化范围）。
+- v1.41.0 ACD 指标告警阈值：**规则本身已核对无误**（10 条规则的指标名/标签与 `internal/acdbridge/metrics.go` 全部一致），仅剩阈值数值需按生产话务量校准。
+  - v1.45.6 已提供推导工具 `cmd/acd-threshold-calibrate`：从 Prometheus 拉取窗口内分位基线，按固定公式给出建议阈值并输出待替换 expr。
+  - 定稿步骤（需生产 Prometheus）：`go run ./cmd/acd-threshold-calibrate -prom http://<prom-host>:9090 -range 30d`，确认后替换 yml 中的比较值。窗口建议覆盖完整话务周期（含忙时与闲时）。
 
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-16 | v1.45.6 | 新增 ACD 告警阈值推导工具 cmd/acd-threshold-calibrate（Prometheus 分位基线 → 建议阈值 + expr 片段） | 新增 | 已完成 |
 | 2026-12-16 | v1.45.5 | 真机完整验证监听/耳语/强插：三腿拓扑（loopback A + 真实 5001 B + loopback supervisor via park context）三种模式全部通过 | 验证 | 已完成 |
 | 2026-12-15 | v1.45.4 | 修复保持/取消保持：改用 uuid_broadcast hold::/unhold:: 解决 uuid_bridge 拓扑下 hold off 返回 -ERR | 修复 | 已完成 |
 | 2026-12-15 | v1.45.3 | 真机验证监听/耳语/强插：督导腿改用 sofia_contact 解析 | 修复 | 已完成 |
@@ -66,6 +69,44 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.6（2026-12-16）
+
+**新增 ACD 告警阈值推导工具 `cmd/acd-threshold-calibrate`**
+
+### 背景
+v1.41.0 遗留项「ACD 指标告警阈值需按生产话务量校准」。本轮先做规则自检：逐条核对 `docs/monitoring/prometheus-acd-alerts.yml` 的 10 条规则，指标名与标签全部能在 `internal/acdbridge/metrics.go` 找到对应埋点，规则本身无误，剩下只是阈值数值。数值不能凭经验硬编，因此提供从 Prometheus 历史数据推导的工具。
+
+### 新增文件
+- `cmd/acd-threshold-calibrate/main.go`：Prometheus HTTP API 客户端 + 阈值推导 + 与现有规则文件对比输出
+- `cmd/acd-threshold-calibrate/main_test.go`：httptest 模拟 Prometheus，覆盖公式计算、无数据兜底、查询失败、真实 yml 阈值解析
+
+### 采集的基线（窗口可配，默认 7d）
+| 基线 | PromQL 形态 |
+|---|---|
+| 队列等待数 P95 / P99 | `max(quantile_over_time(0.95/0.99, fspbx_acd_queue_waiting[7d]))` |
+| 撮合等待 P90 | `max(quantile_over_time(0.9, histogram_quantile(0.9, sum by (queue, le) (rate(fspbx_acd_match_wait_seconds_bucket[5m])))[7d:5m]))` |
+| 溢出 / 放弃速率 P95 | `max(quantile_over_time(0.95, (sum by (queue) (rate(fspbx_acd_overflow_total/abandon_total[5m])))[7d:5m]))` |
+| Originate 回滚占比 P95 | `max(quantile_over_time(0.95, (回滚速率 / clamp_min(总速率, 0.001))[7d:5m]))` |
+
+### 推导公式
+- `AcdQueueBacklog` = `max(5, ceil(P95))`；`AcdQueueBacklogCritical` = `max(20, ceil(max(P99, warning×2)))`
+- `AcdHighMatchWaitP90` = `max(30, ceil(历史P90×1.2))`
+- `AcdOverflowSpike` / `AcdAbandonRateHigh` = `max(0.01, ceil2(P95×1.5))`（次/秒）
+- `AcdOriginateRollbackRate` = `clamp(ceil2(P95×1.5), 0.05, 0.5)`
+- `AcdMatchLoopStalled` / `AcdMatchMetricsAbsent` / `AcdOriginateNoExtension` 不参与数值校准（语义是「无/有」而非量级）
+
+### 验证
+- `go vet` 通过；`go test ./cmd/acd-threshold-calibrate/ -count=1` 全通过（含 `TestParseCurrentThresholds` 对真实 yml 解析出 10/50/120/0.1/0.05/0.2）
+- 端到端：临时 mock Prometheus 返回固定基线（12/31/75s/0.04/0.02/0.10），工具输出的基线、建议值（12/31/90/0.06/0.03/0.15）与当前值对比均符合预期
+
+### 使用方式（需生产 Prometheus）
+```
+go run ./cmd/acd-threshold-calibrate -prom http://<prom-host>:9090 -range 30d
+```
+确认建议值后替换 `docs/monitoring/prometheus-acd-alerts.yml` 中对应 `expr` 的比较值。窗口建议 30d 以覆盖完整话务周期。
 
 ---
 
