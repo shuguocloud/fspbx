@@ -306,9 +306,9 @@ func (s *QueueOverflowService) normalizeAndValidate(ctx context.Context, rule *m
 		return ErrParam("QueueOverflowService", "priority 取值范围 0~9999")
 	}
 
-	// enabled
+	// enabled：非法值直接拒绝，不能静默改成启用（审计 056）
 	if rule.Enabled != 0 && rule.Enabled != 1 {
-		rule.Enabled = 1
+		return ErrParam("QueueOverflowService", "enabled 只能为 0 或 1")
 	}
 
 	return nil

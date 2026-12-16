@@ -167,7 +167,7 @@ func normalizeAndValidateRule(rule *model.FsLcrRule) error {
 	}
 
 	if rule.Enabled != 0 && rule.Enabled != 1 {
-		rule.Enabled = 1
+		return ErrParam("LcrService", "enabled 只能为 0 或 1")
 	}
 
 	return nil

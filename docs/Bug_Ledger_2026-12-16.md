@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 45（后端 44 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 48（后端 30 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 46（后端 45 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 47（后端 29 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -129,7 +129,7 @@
 | BUG-BE-053 | 2026-12-16 | 后端 `device_service.go:60-62` vs `86-99`、`queue_service.go:220-248`、`agent_service.go:141-180` | 新增登记 | Create 校验长度，Update **完全不校验**；`MohFile`/`Remark` 全路径未校验 → 超长触发 MySQL 1406 或静默截断；moh_file 可能拼进 XML | 抽统一 `validate()` 由 Create/Update 共用；`moh_file` 限字符集白名单 | 编码规范 | 待修复 |
 | BUG-BE-054 | 2026-12-16 | 后端 `skill_service.go:290-302,635-647` 与 `skill_repo.go:136-163,474-501`；`skill_service.go:45-61,78-91` | 新增登记 | service 重复实现 repo 已有的事务删除（repo 版本成死代码，后续易分叉）；Engine 同步全链路 `return`/`_ =` 吞错无日志 → DB 与 Redis 不一致无法发现 | service 复用 repo 事务方法；sync 失败至少 `Errorf` + 计数指标 | 架构隐患 | 待修复 |
 | BUG-BE-055 | 2026-12-16 | 后端 `agent_service.go:110-123`、`agent_repo.go:115-125` | 新增登记 | `agentRepo.Delete` 事务内已删 `pbx_queue_agent`，随后又调 `queueRepo.DeleteBindingsByAgent` 且失败即 return → 主删除已提交却返回错误，前端提示失败但数据已删 | 删除重复调用 | Bug | 已修复（2026-12-16） |
-| BUG-BE-056 | 2026-12-16 | 后端 `queue_overflow_service.go:296-298`、`transfer_service.go:223-225`、`lcr_service.go:169-171`、`xmlconfig_service.go:157-159` | 新增登记 | 非法 `enabled` 值被静默改写为 1，而 queue/agent 服务返回参数错误 → 脏入参被静默启用，排障困难 | 统一返回 `ErrParam` | 编码规范 | 待修复 |
+| BUG-BE-056 | 2026-12-16 | 后端 `queue_overflow_service.go:296-298`、`transfer_service.go:223-225`、`lcr_service.go:169-171`、`xmlconfig_service.go:157-159` | 新增登记 | 非法 `enabled` 值被静默改写为 1，而 queue/agent 服务返回参数错误 → 脏入参被静默启用，排障困难 | 统一返回 `ErrParam` | 编码规范 | 已修复（2026-12-16） |
 | BUG-BE-057 | 2026-12-16 | 后端 `internal/ws/actions.go:99-104` | 新增登记 | `ping` 中 `TouchAgent` 错误被 `_ =` 丢弃，Redis 抖动致 TTL 过期，坐席被判离线且前端无提示 | 记日志+计数；连续 N 次失败下发 `error` 事件 | Bug | 已修复（2026-12-16：失败即推送 error 事件） |
 | BUG-BE-058 | 2026-12-16 | 后端 `internal/callctl/callctl.go:300-303` | 新增登记 | `show channels as json` 解析失败被包装为 `ErrParam` → 前端文案「通话控制参数非法」，误导排障 | 新增 `ErrFSReply`/`ErrInternal` 并在 `fetchChannels` 使用 | 编码规范 | 已修复（2026-12-16：新增 ErrInternal） |
 | BUG-BE-059 | 2026-12-16 | 后端 `internal/esl/esl.go:2,121-148,269-288,479-491` | 新增登记 | 包注释称「指数退避重连」实际是固定间隔；`Start(ctx)` 忽略 ctx；`Stop()` 不关闭 `events` → 消费方（`dispatcher.go:257-262`）永远收不到关闭信号，停机协程无法退出 | 改指数退避+抖动；`Start` 尊重 ctx；提供 `Done()` 或在 `Stop` 关闭 events（仅由 publish 方关闭） | 架构隐患 | 待修复 |
@@ -271,4 +271,5 @@
 | 2026-12-16 | BUG-BE-045 | `ivr_service.go`：新增 `validateIvrPrompt`（`sound:` 前缀 / 绝对路径 / 相对路径与 `${变量}` 三种合法形态，禁止空白字符、`..` 与 XML 特殊字符），`normalizeIvrMenu` 的欢迎/无效提示音改走该校验；`Preview` 逐条提示「提示音形态需现场确认存在」；新增 `ApplyToDialplan`（写入 `fs_xml_config` section=dialplan，`<configuration><context>` 包裹 extension 片段，菜单停用时 enabled=0，写完调 `ReloadXmlIfDirty`）与 `buildIvrDialplanConfig`；`IvrService` 注入 `XmlConfigRepo`；新增 `POST /api/v1/ivr/menus/:menuNo/apply`（types/logic/handler/routes）；补 `TestValidateIvrPrompt`/`TestBuildIvrDialplanConfig` | 提示音路径此前只做长度/控制字符校验，空格会破坏 `play_and_get_digits` 参数、`..` 可穿越目录；生成的 XML 只能预览，管理员须手工合并进 dialplan 且极易漏 `reloadxml`，造成「预览通过但现网不生效」 |
 | 2026-12-16 | BUG-BE-046 | `device_template_service.go`：`SignToken`/`VerifyToken` 增加 `exp`（HMAC 原文 `deviceKey|exp`，过期/缺 exp/篡改 exp 一律拒绝），`buildProvisionURL` 改为方法并输出 `?token=…&exp=…`、校验地址前缀与 `RequireHTTPS`；`Provision` 按 `TokenTTLSeconds`（默认 600）生成有效期；新增 `validateTemplateSyntax`（XML 形态模板校验合法性，文本模板只拦控制字符）并在 `validateDeviceTemplate` 调用；`ProvisionConfig`/`config.go`/`etc/fspbx-api.yaml` 增加 `TokenTTLSeconds`、`RequireHTTPS`；`ProvisionFileReq` 增加 `exp`，handler 文案改「invalid or expired token」；补签名过期/篡改、URL 与模板语法单测 | 下发地址签名无过期时间，泄露一次即可长期拉取含分机注册密码的配置；`buildProvisionURL` 在 baseURL 为空时生成 `/provision/…` 相对地址；模板内容此前不校验任何语法，写坏的 XML 要等话机拉取失败才发现 |
 | 2026-12-16 | BUG-BE-051 | `internal/acd/engine.go` 新增 `ClaimEvent`（`SETNX <prefix>:event:<name>:<uuid>` + TTL，Redis 不可用返回 `ErrDisabled`）；`internal/acdbridge/dispatcher.go` 的 `HandleEvent` 开头增加 `eventTaken`：有 `instanceID` 时按「事件名 + Unique-ID」抢先处理，抢不到直接跳过，`BACKGROUND_JOB` 与无 Unique-ID 事件不做去重，Redis 出错按「未抢占」继续处理（宁重复不丢事件） | 此前只把定时任务 leader 化，ESL 事件仍由各实例同时消费，多实例下 `queue_enter`/挂断/桥接被重复处理，导致运行态计数、放弃数与 WS 广播事件重复 |
+| 2026-12-16 | BUG-BE-056 | `queue_overflow_service.go`/`transfer_service.go`/`lcr_service.go`/`xmlconfig_service.go` 的 `enabled` 校验由「非法值静默改写为 1」改为 `ErrParam("…", "enabled 只能为 0 或 1")` | 脏入参被静默改成启用，前端以为保存成功、实际配置语义被篡改，排障时无从发现；与 queue/agent 服务返回参数错误的口径也不一致 |
 

@@ -221,7 +221,7 @@ func (s *TransferService) normalizeAndValidate(ctx context.Context, rule *model.
 	}
 
 	if rule.Enabled != 0 && rule.Enabled != 1 {
-		rule.Enabled = 1
+		return ErrParam("TransferService", "enabled 只能为 0 或 1")
 	}
 
 	// account/queue_no 存在性校验

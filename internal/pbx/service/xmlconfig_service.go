@@ -168,7 +168,7 @@ func normalizeXmlConfig(cfg *model.FsXmlConfig) error {
 	}
 
 	if cfg.Enabled != 0 && cfg.Enabled != 1 {
-		cfg.Enabled = 1
+		return ErrParam("XmlConfigService", "enabled 只能为 0 或 1")
 	}
 
 	return nil
