@@ -75,14 +75,19 @@ ACD 的坐席状态、队列等待、可用坐席集合全部落 Redis（`intern
    - 部署：上线后先手动执行一次 `CALL cdr_roll_partitions(2);`，再按方式 A/B 配置每日 01:00 执行。
    - 巡检：`04_cdr.sql` 的 `days_ahead` 必须 ≥ 2；**禁止新增 MAXVALUE 分区**。
 
-3. **RTP 端口区间容量（口径已修复，审计 005）**
+3. **审计日志按月分区与保留期（已修复，审计 043）**
+   - 现状：`docs/sql/17_pbx_audit_log_partition.sql` 把 `pbx_audit_log` 改为按月 `RANGE COLUMNS(at)` 分区，主键调整为 `(id, at)`；提供 `audit_roll_partitions(months_ahead)` 补齐未来月份与 `audit_drop_old_partitions(retention_months)` 整分区清理（默认保留 12 个月）。
+   - 部署：DBA 低峰执行一次结构改造 + `CALL audit_roll_partitions(3);`，再按事件调度器或 cron 每日执行滚动与清理。
+   - 巡检：分区余量必须 ≥ 1 个月；清理只删数据不回收磁盘，需要时低峰 `OPTIMIZE TABLE pbx_audit_log`。
+
+4. **RTP 端口区间容量（口径已修复，审计 005）**
    - 现状：FreeSWITCH 默认 `rtp-start-port=16384`、`rtp-end-port=32768`（约 8192 个偶数端口，可支撑约 8192 路）。
    - 容量口径：可用偶端口数 = `(end - start + 1) / 2`，必须 ≥ **并发路数**（每路一收一发共用同一对端口，不需要再乘 2）；若采用单端口复用/动态端口，以 `switch_rtp` 实际分配为准。
    - 示例：3000 并发建议区间跨度 ≥ 6000，如 `40000-46000`；配置为 `40000-41000` 时仅能支撑约 500 路，必须扩容。
    - 上线前压测：观察 `switch_rtp` 端口分配失败计数为 0。
 
-4. **`fs_xml_config` 大小写敏感**
+5. **`fs_xml_config` 大小写敏感**
    - 表与列使用 `utf8mb4_bin`，`cfg_key` 大小写、尾随空格敏感。Go 侧按 `account@domain` 精确匹配，查不到再退化到纯账号，与模块行为一致。
 
-5. **`cdr` 主键为 `(uuid, end_stamp)`**
+6. **`cdr` 主键为 `(uuid, end_stamp)`**
    - 分区列必须进唯一键。同一 `uuid` 若 `end_stamp` 不同不算重复，`INSERT IGNORE` 只能挡完全同主键的重复投递。

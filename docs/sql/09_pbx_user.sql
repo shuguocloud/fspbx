@@ -51,3 +51,5 @@ CREATE TABLE IF NOT EXISTS `pbx_audit_log` (
   KEY `idx_username` (`username`),
   KEY `idx_path` (`path`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='审计日志';
+
+-- 审计日志保留期与分区滚动见 17_pbx_audit_log_partition.sql（按月 RANGE COLUMNS，默认保留 12 个月，BUG-BE-043）
