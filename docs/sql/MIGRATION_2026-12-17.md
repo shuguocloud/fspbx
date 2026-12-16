@@ -1,0 +1,86 @@
+# 迁移执行清单（2026-12-17 批次：20–23 号）
+
+> 适用库：`freeswitch`（MySQL 8，utf8mb4）
+> 关联台账：`docs/Bug_Ledger_2026-12-16.md` 中 BUG-BE-071 / 048 / 047 / 075
+> 本批次只**新增表**，不改动 `cdr` / `tb_sip_account` / `fs_xml_config` 等既有表结构，回滚成本低。
+
+## 1. 本批次迁移与依赖
+
+| 顺序 | 文件 | 新增对象 | 关联问题 | 说明 |
+|---|---|---|---|---|
+| 1 | `20_pbx_role_permission.sql` | 表 `pbx_role_permission` + admin/operator/viewer 种子数据 | BUG-BE-071 | 角色权限点落库；服务端 60s 缓存，最多 1 分钟生效；缺表时回退代码静态表 |
+| 2 | `21_pbx_acd_call.sql` | 表 `pbx_acd_call` | BUG-BE-048 | ACD 呼叫终态（队列/坐席维度），与 `cdr.uuid` 关联；报表 `byQueue`/`byAgent` 数据源 |
+| 3 | `22_pbx_daily_stat.sql` | 表 `pbx_cdr_daily_stat`、`pbx_acd_daily_stat` | BUG-BE-047 | 话务日汇总；后端启动自动回填最近 30 天，之后每小时重算最近两天 |
+| 4 | `23_pbx_export_task.sql` | 表 `pbx_export_task` | BUG-BE-075 | 异步导出任务；导出文件落盘目录由 `Export.Dir` 配置（默认 `data/exports`） |
+
+依赖关系：`22` 的 ACD 汇总读取 `21` 的表运行期数据，两者无外键，建表顺序不影响执行，但建议按 1→4 顺序执行以便对账。
+
+## 2. 执行前检查
+
+```sql
+-- 版本与字符集（要求 MySQL 8.x）
+SELECT VERSION(), @@character_set_server, @@collation_server;
+-- 目标库
+SELECT DATABASE();
+-- 确认对象尚不存在（应返回空）
+SELECT table_name FROM information_schema.tables
+ WHERE table_schema = DATABASE()
+   AND table_name IN ('pbx_role_permission','pbx_acd_call','pbx_cdr_daily_stat','pbx_acd_daily_stat','pbx_export_task');
+-- 数据规模（评估 22 号回填耗时：30 天 cdr 聚合）
+SELECT COUNT(*) FROM cdr WHERE start_stamp >= DATE_SUB(NOW(), INTERVAL 30 DAY);
+```
+
+要求：磁盘剩余空间 ≥ 1 GB；执行账号具备 `CREATE / INSERT` 权限；低峰期执行（22 号首次回填会在后端启动时跑 30 天聚合）。
+
+## 3. 执行方式
+
+```bash
+# 逐个文件执行（每个文件自带 SET NAMES utf8mb4）
+mysql -h <host> -P <port> -u <user> -p --default-character-set=utf8mb4 freeswitch < docs/sql/20_pbx_role_permission.sql
+mysql -h <host> -P <port> -u <user> -p --default-character-set=utf8mb4 freeswitch < docs/sql/21_pbx_acd_call.sql
+mysql -h <host> -P <port> -u <user> -p --default-character-set=utf8mb4 freeswitch < docs/sql/22_pbx_daily_stat.sql
+mysql -h <host> -P <port> -u <user> -p --default-character-set=utf8mb4 freeswitch < docs/sql/23_pbx_export_task.sql
+```
+
+说明：文件末尾的巡检 `SELECT` 只会输出结果，不影响建表；也可只取 `CREATE TABLE` / `INSERT` 部分执行。
+
+## 4. 执行后校验
+
+```sql
+-- 1) 对象存在性（应 5 行）
+SELECT table_name FROM information_schema.tables
+ WHERE table_schema = DATABASE()
+   AND table_name IN ('pbx_role_permission','pbx_acd_call','pbx_cdr_daily_stat','pbx_acd_daily_stat','pbx_export_task')
+ ORDER BY table_name;
+
+-- 2) 权限种子数据（期望 1 条 admin 通配 + 56 条 operator + 16 条 viewer）
+SELECT role, COUNT(*) FROM pbx_role_permission GROUP BY role;
+
+-- 3) 后端行为验证
+--    a. 重启后日志出现 stat backfill done（22 号汇总回填）
+--    b. 运营 1 分钟后重新登录，admin/operator/viewer 菜单与按钮一致（20 号生效）
+--    c. 话务报表出现 byQueue / byAgent 段落（21 号有数据后）
+--    d. POST /api/v1/exports 创建任务 → 状态 succeeded → 下载 CSV（23 号）
+```
+
+## 5. 回滚
+
+本批次全部为新增对象，回滚即删表（会丢失任务记录/汇总数据，不影响业务主链路）：
+
+```sql
+DROP TABLE IF EXISTS pbx_export_task;
+DROP TABLE IF EXISTS pbx_acd_daily_stat;
+DROP TABLE IF EXISTS pbx_cdr_daily_stat;
+DROP TABLE IF EXISTS pbx_acd_call;
+DROP TABLE IF EXISTS pbx_role_permission;   -- 删除后权限点回退代码静态表
+```
+
+后端对以上对象缺失均有降级：权限点回退静态表、话务报表回退 cdr 实时聚合并给 warning、导出中心接口返回明确错误。
+
+## 6. 本批次执行记录
+
+| 日期 | 环境 | 结果 |
+|---|---|---|
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 20–23 号全部执行成功：5 张表存在，`pbx_role_permission` 共 73 行（admin 1 / operator 56 / viewer 16） |
+
+> 后续批次（15–19 号：溢出规则唯一键、队列 `max_call_sec`、审计分区、cdr 归档、数据一致性巡检）不属于本清单范围，按各自文件头部的「需 DBA 执行」说明单独排期。
