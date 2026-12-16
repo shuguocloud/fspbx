@@ -877,6 +877,32 @@ func (r *SkillRepo) ListGroupAgentNos(ctx context.Context, groupKey string) ([]s
 	return out, nil
 }
 
+// ListGroupAgentNosByGroups 批量查询多个技能组的坐席工号（监控面板避免逐组查询，审计 023）。
+func (r *SkillRepo) ListGroupAgentNosByGroups(ctx context.Context, groupKeys []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(groupKeys))
+	err := inChunks(groupKeys, func(placeholders string, args []interface{}) error {
+		var rows []struct {
+			GroupKey string `db:"group_key"`
+			AgentNo  string `db:"agent_no"`
+		}
+		if err := r.conn.QueryRowsCtx(ctx, &rows,
+			"SELECT group_key, agent_no FROM pbx_agent_skill_group WHERE group_key IN ("+
+				placeholders+") ORDER BY group_key ASC, agent_no ASC", args...); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			out[row.GroupKey] = append(out[row.GroupKey], row.AgentNo)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 // ListQueueRoutes 查询队列技能路由配置。
 func (r *SkillRepo) ListQueueRoutes(ctx context.Context, queueNo string) ([]QueueSkillRouteView, error) {
 	var rows []QueueSkillRouteView

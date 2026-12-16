@@ -552,9 +552,27 @@ func (l *SkillLogic) Monitor(_ types.SkillMonitorReq) (*types.SkillMonitorResp, 
 	if err != nil {
 		return resp, nil
 	}
+	// 组成员技能与成员工号各自一次批量查询，避免按组循环查库（审计 023）
+	groupKeys := make([]string, 0, len(groups))
 	for _, group := range groups {
-		items, _ := l.svcCtx.SkillService.ListGroupItems(l.ctx, group.GroupKey)
-		members, _ := l.svcCtx.SkillService.GroupAgentNos(l.ctx, group.GroupKey)
+		groupKeys = append(groupKeys, group.GroupKey)
+	}
+	groupItems, err := l.svcCtx.SkillService.ListGroupItemsByGroups(l.ctx, groupKeys)
+	if err != nil {
+		return resp, nil
+	}
+	itemsByGroup := make(map[string][]repo.SkillGroupItemView, len(groupKeys))
+	for _, item := range groupItems {
+		itemsByGroup[item.GroupKey] = append(itemsByGroup[item.GroupKey], item)
+	}
+	groupMembers, err := l.svcCtx.SkillService.GroupAgentNosByGroups(l.ctx, groupKeys)
+	if err != nil {
+		return resp, nil
+	}
+
+	for _, group := range groups {
+		items := itemsByGroup[group.GroupKey]
+		members := groupMembers[group.GroupKey]
 
 		coverage := types.SkillMonitorGroup{
 			GroupKey: group.GroupKey, Name: group.Name, Agents: len(members),

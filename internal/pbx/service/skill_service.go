@@ -916,6 +916,16 @@ func (s *SkillService) GroupAgentNos(ctx context.Context, groupKey string) ([]st
 	return s.skillRepo.ListGroupAgentNos(ctx, Trimmed(groupKey))
 }
 
+// ListGroupItemsByGroups 批量查询多个技能组的成员技能（监控面板避免逐组查询，审计 023）。
+func (s *SkillService) ListGroupItemsByGroups(ctx context.Context, groupKeys []string) ([]repo.SkillGroupItemView, error) {
+	return s.skillRepo.ListGroupItemsByGroups(ctx, groupKeys)
+}
+
+// GroupAgentNosByGroups 批量查询多个技能组的坐席工号（监控面板避免逐组查询，审计 023）。
+func (s *SkillService) GroupAgentNosByGroups(ctx context.Context, groupKeys []string) (map[string][]string, error) {
+	return s.skillRepo.ListGroupAgentNosByGroups(ctx, groupKeys)
+}
+
 // normalizeGroup 归一化并校验技能组。
 func (s *SkillService) normalizeGroup(group *model.PbxSkillGroup, where string) error {
 	group.GroupKey = Trimmed(group.GroupKey)
@@ -1270,12 +1280,23 @@ func (s *SkillService) GetQueueSkillProfile(ctx context.Context, queueNo string)
 	if err != nil {
 		return nil, err
 	}
+	// 技能组成员一次 IN 查询取回，避免每条路由各查一次（审计 023）
+	groupKeys := make([]string, 0, len(routes))
+	for _, r := range routes {
+		groupKeys = append(groupKeys, r.GroupKey)
+	}
+	groupItems, err := s.skillRepo.ListGroupItemsByGroups(ctx, groupKeys)
+	if err != nil {
+		return nil, err
+	}
+	itemsByGroup := make(map[string][]repo.SkillGroupItemView, len(groupKeys))
+	for _, item := range groupItems {
+		itemsByGroup[item.GroupKey] = append(itemsByGroup[item.GroupKey], item)
+	}
+
 	profile.RouteGroups = make([]RouteGroupProfile, 0, len(routes))
 	for _, r := range routes {
-		groupItem, err := s.skillRepo.ListGroupItems(ctx, r.GroupKey)
-		if err != nil {
-			continue
-		}
+		groupItem := itemsByGroup[r.GroupKey]
 		rgp := RouteGroupProfile{GroupKey: r.GroupKey, Priority: r.Priority, Skills: make([]string, 0, len(groupItem))}
 		for _, gi := range groupItem {
 			rgp.Skills = append(rgp.Skills, gi.SkillKey)
