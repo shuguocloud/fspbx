@@ -47,23 +47,7 @@ func (s *DeviceService) Get(ctx context.Context, deviceKey string) (*model.PbxDe
 
 // Create 新增设备。extension 非空时必须存在于 tb_sip_account。
 func (s *DeviceService) Create(ctx context.Context, d *model.PbxDevice) (*model.PbxDevice, error) {
-	d.DeviceKey = Trimmed(d.DeviceKey)
-	d.Name = Trimmed(d.Name)
-	d.Extension = Trimmed(d.Extension)
-
-	if !deviceKeyPattern.MatchString(d.DeviceKey) {
-		return nil, ErrParam("DeviceService.Create", "deviceKey 仅允许字母、数字、下划线、点、冒号和中划线，长度 1~64")
-	}
-	if d.Name == "" || utf8.RuneCountInString(d.Name) > 128 {
-		return nil, ErrParam("DeviceService.Create", "name 不能为空且长度不超过 128")
-	}
-	if len(d.MacAddr) > 64 || len(d.IpAddr) > 64 || len(d.Vendor) > 64 || len(d.Model) > 64 {
-		return nil, ErrParam("DeviceService.Create", "vendor/model/macAddr/ipAddr 长度不能超过 64")
-	}
-	if d.Enabled != 0 && d.Enabled != 1 {
-		return nil, ErrParam("DeviceService.Create", "enabled 只能为 0 或 1")
-	}
-	if err := s.checkExtension(ctx, "DeviceService.Create", d.Extension); err != nil {
+	if err := s.normalizeAndValidate(ctx, d, "DeviceService.Create"); err != nil {
 		return nil, err
 	}
 
@@ -84,20 +68,7 @@ func (s *DeviceService) Create(ctx context.Context, d *model.PbxDevice) (*model.
 
 // Update 更新设备。deviceKey 不可变更，作为定位键。
 func (s *DeviceService) Update(ctx context.Context, d *model.PbxDevice) (*model.PbxDevice, error) {
-	d.DeviceKey = Trimmed(d.DeviceKey)
-	d.Name = Trimmed(d.Name)
-	d.Extension = Trimmed(d.Extension)
-
-	if !deviceKeyPattern.MatchString(d.DeviceKey) {
-		return nil, ErrParam("DeviceService.Update", "deviceKey 仅允许字母、数字、下划线、点、冒号和中划线，长度 1~64")
-	}
-	if d.Name == "" || utf8.RuneCountInString(d.Name) > 128 {
-		return nil, ErrParam("DeviceService.Update", "name 不能为空且长度不超过 128")
-	}
-	if d.Enabled != 0 && d.Enabled != 1 {
-		return nil, ErrParam("DeviceService.Update", "enabled 只能为 0 或 1")
-	}
-	if err := s.checkExtension(ctx, "DeviceService.Update", d.Extension); err != nil {
+	if err := s.normalizeAndValidate(ctx, d, "DeviceService.Update"); err != nil {
 		return nil, err
 	}
 
@@ -115,6 +86,36 @@ func (s *DeviceService) Update(ctx context.Context, d *model.PbxDevice) (*model.
 	d.Id = current.Id
 
 	return d, nil
+}
+
+// normalizeAndValidate 归一化并校验设备字段，Create/Update 共用（审计 053）。
+func (s *DeviceService) normalizeAndValidate(ctx context.Context, d *model.PbxDevice, where string) error {
+	d.DeviceKey = Trimmed(d.DeviceKey)
+	d.Name = Trimmed(d.Name)
+	d.Extension = Trimmed(d.Extension)
+	d.MacAddr = Trimmed(d.MacAddr)
+	d.IpAddr = Trimmed(d.IpAddr)
+	d.Vendor = Trimmed(d.Vendor)
+	d.Model = Trimmed(d.Model)
+	d.Remark = Trimmed(d.Remark)
+
+	if !deviceKeyPattern.MatchString(d.DeviceKey) {
+		return ErrParam(where, "deviceKey 仅允许字母、数字、下划线、点、冒号和中划线，长度 1~64")
+	}
+	if d.Name == "" || utf8.RuneCountInString(d.Name) > 128 {
+		return ErrParam(where, "name 不能为空且长度不超过 128")
+	}
+	if len(d.MacAddr) > 64 || len(d.IpAddr) > 64 || len(d.Vendor) > 64 || len(d.Model) > 64 {
+		return ErrParam(where, "vendor/model/macAddr/ipAddr 长度不能超过 64")
+	}
+	if utf8.RuneCountInString(d.Remark) > 255 {
+		return ErrParam(where, "remark 长度不能超过 255")
+	}
+	if d.Enabled != 0 && d.Enabled != 1 {
+		return ErrParam(where, "enabled 只能为 0 或 1")
+	}
+
+	return s.checkExtension(ctx, where, d.Extension)
 }
 
 // Delete 删除设备。

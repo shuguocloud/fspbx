@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"fspbx/internal/esl"
@@ -12,6 +13,9 @@ import (
 
 // queueNoPattern 队列号允许的字符。
 var queueNoPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+// mohFileIllegalChars 等待音文件不允许的字符：XML 元字符会破坏 dialplan，空白与 .. 也不允许（审计 053）。
+const mohFileIllegalChars = "<>\"'& \t\r\n"
 
 // 队列分配策略（差异化调度由 internal/acd/matchScript 实现）。
 const (
@@ -221,6 +225,8 @@ func (s *QueueService) normalizeAndValidate(q *model.PbxQueue, where string) err
 	q.QueueNo = Trimmed(q.QueueNo)
 	q.Name = Trimmed(q.Name)
 	q.Strategy = Trimmed(q.Strategy)
+	q.MohFile = Trimmed(q.MohFile)
+	q.Remark = Trimmed(q.Remark)
 
 	if !queueNoPattern.MatchString(q.QueueNo) {
 		return ErrParam(where, "queueNo 仅允许字母、数字、下划线和中划线，长度 1~32")
@@ -242,6 +248,17 @@ func (s *QueueService) normalizeAndValidate(q *model.PbxQueue, where string) err
 	}
 	if q.Enabled != 0 && q.Enabled != 1 {
 		return ErrParam(where, "enabled 只能为 0 或 1")
+	}
+	// moh_file 可能被拼进 dialplan XML：限制长度并禁止 XML 元字符、空白与路径穿越（审计 053）。
+	// 不限制 : 与 $ 等字符，兼容 local_stream://moh、$${sound_prefix}/... 等 FS 写法。
+	if len(q.MohFile) > 255 {
+		return ErrParam(where, "mohFile 长度不能超过 255")
+	}
+	if q.MohFile != "" && (strings.ContainsAny(q.MohFile, mohFileIllegalChars) || strings.Contains(q.MohFile, "..")) {
+		return ErrParam(where, "mohFile 不能包含 XML 元字符、空白或 ..")
+	}
+	if utf8.RuneCountInString(q.Remark) > 255 {
+		return ErrParam(where, "remark 长度不能超过 255")
 	}
 
 	return nil
