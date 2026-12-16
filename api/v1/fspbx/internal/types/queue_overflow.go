@@ -52,13 +52,16 @@ type QueueOverflowRuleResp struct {
 }
 
 // CreateQueueOverflowRuleReq 新增溢出规则请求。
+// 枚举取值通过 options 在 API 层先拦截（与 internal/pbx/service 白名单保持一致，service 侧兜底校验）：
+// overflowType=wait_time|no_agent，targetType=queue|ivr|transfer|extension|voicemail，
+// action=transfer|ringback|voicemail（审计 078）
 type CreateQueueOverflowRuleReq struct {
 	QueueNo      string `json:"queueNo"`
-	OverflowType string `json:"overflowType,optional,default=wait_time"`
+	OverflowType string `json:"overflowType,optional,default=wait_time,options=wait_time|no_agent"`
 	ThresholdSec int64  `json:"thresholdSec,optional,default=60"`
-	TargetType   string `json:"targetType"`
+	TargetType   string `json:"targetType,options=queue|ivr|transfer|extension|voicemail"`
 	TargetNo     string `json:"targetNo,optional"`
-	Action       string `json:"action,optional,default=transfer"`
+	Action       string `json:"action,optional,default=transfer,options=transfer|ringback|voicemail"`
 	Enabled      int64  `json:"enabled,optional,default=1"`
 	Priority     int64  `json:"priority,optional,default=100"`
 	Remark       string `json:"remark,optional"`
@@ -68,11 +71,11 @@ type CreateQueueOverflowRuleReq struct {
 type UpdateQueueOverflowRuleReq struct {
 	Id           uint64 `path:"id"`
 	QueueNo      string `json:"queueNo"`
-	OverflowType string `json:"overflowType,optional,default=wait_time"`
+	OverflowType string `json:"overflowType,optional,default=wait_time,options=wait_time|no_agent"`
 	ThresholdSec int64  `json:"thresholdSec,optional,default=60"`
-	TargetType   string `json:"targetType"`
+	TargetType   string `json:"targetType,options=queue|ivr|transfer|extension|voicemail"`
 	TargetNo     string `json:"targetNo,optional"`
-	Action       string `json:"action,optional,default=transfer"`
+	Action       string `json:"action,optional,default=transfer,options=transfer|ringback|voicemail"`
 	Enabled      int64  `json:"enabled,optional,default=1"`
 	Priority     int64  `json:"priority,optional,default=100"`
 	Remark       string `json:"remark,optional"`
@@ -86,8 +89,8 @@ type DeleteQueueOverflowRuleReq struct {
 // ListQueueOverflowRulesReq 列表查询请求。
 type ListQueueOverflowRulesReq struct {
 	QueueNo      string `form:"queueNo,optional"`
-	OverflowType string `form:"overflowType,optional"`
-	TargetType   string `form:"targetType,optional"`
+	OverflowType string `form:"overflowType,optional,options=wait_time|no_agent"`
+	TargetType   string `form:"targetType,optional,options=queue|ivr|transfer|extension|voicemail"`
 	Enabled      string `form:"enabled,optional"`
 	Page         int64  `form:"page,default=1"`
 	PageSize     int64  `form:"pageSize,default=20"`
