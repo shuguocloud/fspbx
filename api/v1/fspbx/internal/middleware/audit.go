@@ -96,6 +96,7 @@ func AuditMiddleware(svcCtx *svc.ServiceContext) func(next http.HandlerFunc) htt
 }
 
 // RedactQuery 对 query 中的敏感参数脱敏，避免 token/password 落入日志与审计表（审计 028）。
+// WS 握手改用一次性 ticket 后，ticket 同样不能入日志（虽 30s 过期且只能消费一次，仍属凭证）。
 func RedactQuery(raw string) string {
 	if raw == "" {
 		return ""
@@ -104,7 +105,7 @@ func RedactQuery(raw string) string {
 	if err != nil {
 		return "***"
 	}
-	for _, key := range []string{"token", "access_token", "password", "pwd"} {
+	for _, key := range []string{"token", "access_token", "password", "pwd", "ticket"} {
 		if _, ok := values[key]; ok {
 			values.Set(key, "***")
 		}
