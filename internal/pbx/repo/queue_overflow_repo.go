@@ -125,6 +125,42 @@ func (r *QueueOverflowRepo) List(ctx context.Context, q QueueOverflowQuery) ([]m
 	return rows, total, nil
 }
 
+// FindDuplicate 查询同队列、同触发类型、同优先级的其它规则（用于 Create/Update 查重）。
+// excludeID 用于 Update 时排除自身；无重复时返回 sqlx.ErrNotFound（调用方用 repo.IsNotFound 判定）。
+func (r *QueueOverflowRepo) FindDuplicate(ctx context.Context, queueNo, overflowType string, priority int64, excludeID uint64) (*model.PbxQueueOverflowRule, error) {
+	var row model.PbxQueueOverflowRule
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+queueOverflowColumns+" FROM pbx_queue_overflow_rule"+
+			" WHERE queue_no=? AND overflow_type=? AND priority=? AND id<>? LIMIT 1",
+		queueNo, overflowType, priority, excludeID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// ListTransferQueueEdges 返回「转队列」溢出规则的 source→target 边（enabled=1，环检测用）。
+// excludeID 用于 Update 时排除自身，避免旧边参与判定。
+func (r *QueueOverflowRepo) ListTransferQueueEdges(ctx context.Context, excludeID uint64) (map[string][]string, error) {
+	var rows []struct {
+		QueueNo  string `db:"queue_no"`
+		TargetNo string `db:"target_no"`
+	}
+	if err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT queue_no, target_no FROM pbx_queue_overflow_rule"+
+			" WHERE enabled=1 AND target_type='queue' AND action='transfer' AND id<>?", excludeID); err != nil {
+		return nil, err
+	}
+
+	graph := make(map[string][]string, len(rows))
+	for _, row := range rows {
+		graph[row.QueueNo] = append(graph[row.QueueNo], row.TargetNo)
+	}
+
+	return graph, nil
+}
+
 // ListByQueue 列出某队列的全部规则（包含 enabled=0），按 priority 升序。
 func (r *QueueOverflowRepo) ListByQueue(ctx context.Context, queueNo string) ([]model.PbxQueueOverflowRule, error) {
 	var rows []model.PbxQueueOverflowRule

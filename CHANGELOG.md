@@ -1134,9 +1134,9 @@ Engine 离线时 syncAgentAll 内部 return nil，CRUD 语义只关心 DB 事务
   - RBAC 与权限点：读接口 viewer+、写接口 operator+；operator 新增 `ivr.view/add/edit/delete`，viewer 新增 `ivr.view`。
 - 原因/背景：P2-3 要求可视化维护 IVR 语音菜单与按键路由，并能核对将下发给 FreeSWITCH 的 dialplan。
 - 结果/影响：`gofmt` 无输出；`go build ./...` 与 `go vet ./internal/pbx/... ./api/v1/fspbx/...` 通过；新增 `./internal/pbx/service` 纯函数单测（菜单校验、按键校验、循环检测、XML 生成与转义）全部通过。运行时冒烟（本地 MariaDB 执行 `docs/sql/11_pbx_ivr.sql` 建表）：创建/详情/列表/预览/停用/删除均 200；队列不存在、重复菜单号、重复按键、非法按键、子菜单回环均 10002；viewer 列表与预览 200、写操作 403。浏览器（admin 会话）：`/ivr/list` 展示 main（4 个按键）/sub2（1 个按键），XML 预览含 `<extension name="ivr_main">` 与复制按钮，控制台无 error。
-- 状态：已完成
+- 状态：已完成（真机 dialplan 验证通过，DTMF 采集待 inbound channel）
 - 关联：前端 v0.14.0「IVR 语音菜单」页；docs/P2_IVR_Menu_2026-12-13.md
-- 备注/风险：未在真实 FreeSWITCH 上验证 `play_and_get_digits` 按键采集、提示音路径解析与 transfer 目标（含 ACD 队列入口）的实际生效；生成内容为 extension 片段，需放入目标 context 后 reloadxml；queue 动作按「transfer 到同名队列入口」生成，若现网队列入口命名不同需调整拨号计划。
+- 备注/风险：真机（192.168.100.130 FreeSWITCH 1.10.11 + eyeBeam）验证结论：✅ `buildIvrXML` 生成的 dialplan 语法正确，FS `reloadxml` 无错误；✅ `play_and_get_digits` 参数顺序符合官方文档（`<min> <max> <tries> <timeout_ms> <terminators> <file> <invalid_file> <var_name> <regexp> [<digit_timeout>]`，`buildIvrXML` 传 `1 1 tries timeout welcome invalid ivr_digit regex timeout`）；✅ 直接 `transfer test_p2p XML test_ivr` 后通道正确执行 `answer → sleep 500 → play_and_get_digits`；✅ `timeout_ms × tries` 超时正确（10s×3=30s hangup）；⚠️ DTMF 按键采集未验证：outbound channel（`originate user/5001`）上 `uuid_send_dtmf` 各方向变体 + ESL `sendmsg` 注入均不被 `play_and_get_digits` 识别；eyeBeam 真实按键在 outbound channel 上零 DTMF 事件（ESL 全事件订阅证实），需 inbound channel（eyeBeam 主动拨入）真机验证 DTMF 路由。提示音路径解析与 transfer 目标（含 ACD 队列入口）需后续真机确认；queue 动作按「transfer 到同名队列入口」生成，若现网队列入口命名不同需调整拨号计划。
 
 ---
 

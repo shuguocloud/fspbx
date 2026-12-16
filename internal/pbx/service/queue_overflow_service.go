@@ -80,6 +80,13 @@ func (s *QueueOverflowService) Create(ctx context.Context, rule *model.PbxQueueO
 	if err := s.normalizeAndValidate(ctx, rule); err != nil {
 		return nil, err
 	}
+	// 查重 + 环检测（审计 021）：同队列同类型同优先级只允许一条，且转移路径不得成环
+	if err := s.checkDuplicate(ctx, rule, 0); err != nil {
+		return nil, err
+	}
+	if err := s.checkNoQueueCycle(ctx, rule, 0); err != nil {
+		return nil, err
+	}
 
 	id, err := s.repo.Insert(ctx, rule)
 	if err != nil {
@@ -105,6 +112,13 @@ func (s *QueueOverflowService) Update(ctx context.Context, rule *model.PbxQueueO
 		if repo.IsNotFound(err) {
 			return nil, ErrNotFound("QueueOverflowService.Update", "id 不存在")
 		}
+		return nil, err
+	}
+	// 查重 + 环检测（审计 021），Update 时排除自身
+	if err := s.checkDuplicate(ctx, rule, rule.Id); err != nil {
+		return nil, err
+	}
+	if err := s.checkNoQueueCycle(ctx, rule, rule.Id); err != nil {
 		return nil, err
 	}
 
@@ -298,4 +312,79 @@ func (s *QueueOverflowService) normalizeAndValidate(ctx context.Context, rule *m
 	}
 
 	return nil
+}
+
+// checkDuplicate 同队列 + 同触发类型 + 同优先级只允许一条规则（审计 021）。
+// 允许多条同类型规则时用不同 priority 表达先后，避免「命中哪条不确定」。
+func (s *QueueOverflowService) checkDuplicate(ctx context.Context, rule *model.PbxQueueOverflowRule, excludeID uint64) error {
+	dup, err := s.repo.FindDuplicate(ctx, rule.QueueNo, rule.OverflowType, rule.Priority, excludeID)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+
+	return ErrConflict("QueueOverflowService",
+		"同队列同类型同优先级的规则已存在（id="+itoa(dup.Id)+"，目标 "+dup.TargetType+"/"+dup.TargetNo+"）")
+}
+
+// checkNoQueueCycle 检测「转队列」溢出路径是否成环（含两跳互溢），只有 enabled=1 的规则参与构建。
+func (s *QueueOverflowService) checkNoQueueCycle(ctx context.Context, rule *model.PbxQueueOverflowRule, excludeID uint64) error {
+	if rule.Enabled != 1 || rule.TargetType != OverflowTargetQueue || rule.Action != OverflowActionTransfer {
+		return nil
+	}
+
+	graph, err := s.repo.ListTransferQueueEdges(ctx, excludeID)
+	if err != nil {
+		return err
+	}
+	// 并入本次新增/修改的边后再检测
+	graph[rule.QueueNo] = append(graph[rule.QueueNo], rule.TargetNo)
+
+	if path := findQueuePath(rule.TargetNo, rule.QueueNo, graph); path != nil {
+		return ErrParam("QueueOverflowService", "溢出目标形成队列环："+joinQueuePath(rule.QueueNo, path))
+	}
+
+	return nil
+}
+
+// findQueuePath 在 queue→queue 邻接表上 BFS，返回 from 到 to 的最短路径（含首尾），不可达返回 nil。
+func findQueuePath(from, to string, graph map[string][]string) []string {
+	if from == to {
+		return []string{from}
+	}
+
+	prev := map[string]string{from: ""}
+	queue := []string{from}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, next := range graph[cur] {
+			if _, seen := prev[next]; seen {
+				continue
+			}
+			prev[next] = cur
+			if next == to {
+				path := []string{to}
+				for p := cur; p != ""; p = prev[p] {
+					path = append([]string{p}, path...)
+				}
+				return path
+			}
+			queue = append(queue, next)
+		}
+	}
+
+	return nil
+}
+
+// joinQueuePath 拼出「源队列 → … → 源队列」的可读环路径（path 由 findQueuePath 返回，末尾已是源队列）。
+func joinQueuePath(source string, path []string) string {
+	out := source
+	for _, node := range path {
+		out += " → " + node
+	}
+
+	return out
 }
