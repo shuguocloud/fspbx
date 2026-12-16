@@ -32,11 +32,16 @@ const (
 	ivrMaxTimeoutMs     = 60000
 	ivrMaxRetries       = 9
 	ivrMaxTextLen       = 255
+	// ivrDefaultQueueEntryPrefix 队列入口默认前缀：queue 动作生成 transfer <前缀><队列号>，
+	// 需与 FS 侧队列入口 extension 命名一致，可通过配置 Ivr.QueueEntryPrefix 覆盖（审计 044）
+	ivrDefaultQueueEntryPrefix = "queue_"
 )
 
 var (
 	// ivrMenuNoPattern 菜单号会进入 dialplan 的 extension 名与 destination 正则，限制字符集。
 	ivrMenuNoPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	// ivrQueueEntryPrefixPattern 队列入口前缀只允许字母、数字、下划线，避免生成非法 dialplan 目标。
+	ivrQueueEntryPrefixPattern = regexp.MustCompile(`^[A-Za-z0-9_]{0,32}$`)
 	// ivrDigitPattern 按键仅支持 0-9、*、#。
 	ivrDigitPattern = regexp.MustCompile(`^[0-9*#]$`)
 	// ivrActionTypes 支持的动作类型。
@@ -69,18 +74,32 @@ type IvrPreview struct {
 	Enabled  int64    `json:"enabled"`
 	Xml      string   `json:"xml"`
 	Warnings []string `json:"warnings"`
+	// QueueEntryPrefix 队列动作使用的前缀（生成的入口名 = 前缀 + 队列号）
+	QueueEntryPrefix string `json:"queueEntryPrefix"`
 }
 
 // IvrService IVR 语音菜单：菜单/按键 CRUD、目标校验、循环检测与 dialplan XML 生成。
 type IvrService struct {
-	repo   *repo.IvrRepo
+	repo *repo.IvrRepo
+	// queues 队列号存在性校验；nil 表示不校验（ACD 未启用）
 	queues *repo.QueueRepo
-	esl    *esl.Client
+	// exts 分机号存在性校验：菜单号与分机号/队列号重名会让 dialplan 出现同名 extension（审计 044）
+	exts *repo.ExtensionRepo
+	// queueEntryPrefix 队列入口前缀，默认 queue_
+	queueEntryPrefix string
+	esl              *esl.Client
 }
 
-// NewIvrService 创建 IvrService。eslClient 可传 nil。
-func NewIvrService(r *repo.IvrRepo, queues *repo.QueueRepo, eslClient *esl.Client) *IvrService {
-	return &IvrService{repo: r, queues: queues, esl: eslClient}
+// NewIvrService 创建 IvrService。exts/eslClient 可传 nil；queueEntryPrefix 为空时取默认 queue_。
+func NewIvrService(r *repo.IvrRepo, queues *repo.QueueRepo, exts *repo.ExtensionRepo,
+	eslClient *esl.Client, queueEntryPrefix string) *IvrService {
+
+	prefix := Trimmed(queueEntryPrefix)
+	if prefix == "" || !ivrQueueEntryPrefixPattern.MatchString(prefix) {
+		prefix = ivrDefaultQueueEntryPrefix
+	}
+
+	return &IvrService{repo: r, queues: queues, exts: exts, queueEntryPrefix: prefix, esl: eslClient}
 }
 
 // List 分页查询菜单并附带按键数量。
@@ -147,6 +166,9 @@ func (s *IvrService) Create(ctx context.Context, m *model.PbxIvrMenu,
 	} else if !repo.IsNotFound(err) {
 		return nil, err
 	}
+	if err := s.validateMenuNoConflict(ctx, m.MenuNo); err != nil {
+		return nil, err
+	}
 
 	if err := s.validateTargets(ctx, m.MenuNo, normItems); err != nil {
 		return nil, err
@@ -182,6 +204,9 @@ func (s *IvrService) Update(ctx context.Context, m *model.PbxIvrMenu,
 		if repo.IsNotFound(err) {
 			return nil, ErrNotFound("IvrService.Update", "menuNo="+m.MenuNo)
 		}
+		return nil, err
+	}
+	if err := s.validateMenuNoConflict(ctx, m.MenuNo); err != nil {
 		return nil, err
 	}
 
@@ -285,14 +310,49 @@ func (s *IvrService) Preview(ctx context.Context, menuNo string) (*IvrPreview, e
 	if len(items) == 0 {
 		warnings = append(warnings, "菜单尚未配置按键动作")
 	}
+	// 队列动作生成的是 transfer <前缀><队列号>，需 FS 侧存在同名队列入口（审计 044）
+	for _, item := range items {
+		if item.ActionType == IvrActionQueue {
+			warnings = append(warnings, "按键 "+item.Digit+" 转队列 "+item.Target+
+				" 生成目标 "+s.queueEntryTarget(item.Target)+"，需 dialplan 存在同名队列入口")
+		}
+	}
 
 	return &IvrPreview{
 		MenuNo:   menu.MenuNo,
 		MenuName: menu.Name,
 		Enabled:  menu.Enabled,
-		Xml:      buildIvrXML(menu, items),
+		Xml:      buildIvrXML(menu, items, s.queueEntryPrefix),
 		Warnings: warnings,
+		// 队列入口前缀随预览返回，前端据此提示「需存在同名 dialplan 入口」
+		QueueEntryPrefix: s.queueEntryPrefix,
 	}, nil
+}
+
+// queueEntryTarget 队列号 → dialplan 队列入口名。
+func (s *IvrService) queueEntryTarget(queueNo string) string {
+	return s.queueEntryPrefix + queueNo
+}
+
+// validateMenuNoConflict 校验菜单号与分机号/队列号不重名。
+// 三者最终都会成为 dialplan 里的 extension 目标，重名时呼叫命中哪个入口不确定（审计 044）。
+func (s *IvrService) validateMenuNoConflict(ctx context.Context, menuNo string) error {
+	if s.exts != nil {
+		if _, err := s.exts.FindByAccount(ctx, menuNo); err == nil {
+			return ErrConflict("IvrService.Validate", "菜单号 "+menuNo+" 与分机号重名")
+		} else if !repo.IsNotFound(err) {
+			return err
+		}
+	}
+	if s.queues != nil {
+		if _, err := s.queues.FindByQueueNo(ctx, menuNo); err == nil {
+			return ErrConflict("IvrService.Validate", "菜单号 "+menuNo+" 与队列号重名")
+		} else if !repo.IsNotFound(err) {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // validateTargets 校验按键目标：子菜单必须存在、队列必须存在；其余目标由 FS 侧解析。
@@ -500,7 +560,8 @@ func validateIvrText(label, value string, required bool) error {
 }
 
 // buildIvrXML 生成可直接放入 dialplan context 的 extension 片段。
-func buildIvrXML(m *model.PbxIvrMenu, items []model.PbxIvrMenuItem) string {
+// queueEntryPrefix 为队列入口前缀（queue 动作生成 transfer <前缀><队列号>）。
+func buildIvrXML(m *model.PbxIvrMenu, items []model.PbxIvrMenuItem, queueEntryPrefix string) string {
 	timeout := m.TimeoutMs
 	if timeout < ivrMinTimeoutMs {
 		timeout = ivrDefaultTimeoutMs
@@ -549,7 +610,7 @@ func buildIvrXML(m *model.PbxIvrMenu, items []model.PbxIvrMenuItem) string {
 		fmt.Fprintf(&b, "  <!-- 按键 %s → %s -->\n", xmlComment(item.Digit), ivrActionLabel(item))
 		fmt.Fprintf(&b, "  <condition field=\"destination_number\" expression=\"^%s-%s$\">\n",
 			menuRegex, regexp.QuoteMeta(item.Digit))
-		b.WriteString(buildIvrActions(m.MenuNo, item))
+		b.WriteString(buildIvrActions(m.MenuNo, item, queueEntryPrefix))
 		b.WriteString("  </condition>\n")
 	}
 
@@ -559,14 +620,18 @@ func buildIvrXML(m *model.PbxIvrMenu, items []model.PbxIvrMenuItem) string {
 }
 
 // buildIvrActions 生成单个按键动作的 action 行（含缩进）。
-func buildIvrActions(menuNo string, item model.PbxIvrMenuItem) string {
+func buildIvrActions(menuNo string, item model.PbxIvrMenuItem, queueEntryPrefix string) string {
 	target := xmlEscape(item.Target)
 
 	switch item.ActionType {
 	case IvrActionPlayback:
 		return fmt.Sprintf("    <action application=\"playback\" data=\"%s\"/>\n"+
 			"    <action application=\"transfer\" data=\"%s XML default\"/>\n", target, xmlEscape(menuNo))
-	case IvrActionTransfer, IvrActionQueue, IvrActionSubmenu:
+	case IvrActionQueue:
+		// 队列动作转「队列入口」而不是队列号本身，入口名由前缀约定（审计 044）
+		return fmt.Sprintf("    <action application=\"transfer\" data=\"%s\"/>\n",
+			ivrTransferData(xmlEscape(queueEntryPrefix)+target))
+	case IvrActionTransfer, IvrActionSubmenu:
 		return fmt.Sprintf("    <action application=\"transfer\" data=\"%s\"/>\n", ivrTransferData(item.Target))
 	case IvrActionVoicemail:
 		return fmt.Sprintf("    <action application=\"voicemail\" data=\"default ${domain_name} %s\"/>\n", target)

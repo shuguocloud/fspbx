@@ -141,7 +141,7 @@ func TestBuildIvrXML(t *testing.T) {
 		{Digit: "#", ActionType: IvrActionHangup},
 	}
 
-	got := buildIvrXML(m, items)
+	got := buildIvrXML(m, items, ivrDefaultQueueEntryPrefix)
 	wants := []string{
 		`<extension name="ivr_main">`,
 		`expression="^main$"`,
@@ -150,7 +150,8 @@ func TestBuildIvrXML(t *testing.T) {
 		`expression="^main-$"`,
 		`expression="^main-1$"`,
 		`application="transfer" data="1001 XML default"`,
-		`application="transfer" data="sales XML default"`,
+		// queue 动作转「队列入口」：默认前缀 queue_（审计 044）
+		`application="transfer" data="queue_sales XML default"`,
 		`application="voicemail" data="default ${domain_name} 1001"`,
 		`application="transfer" data="sub2 XML default"`,
 		`application="playback" data="ivr/demo.wav"`,
@@ -166,7 +167,7 @@ func TestBuildIvrXML(t *testing.T) {
 
 	// 注释中的 "--" 必须被清理，保证 XML 合法
 	m.Name = "主菜单 -- 测试-"
-	got = buildIvrXML(m, nil)
+	got = buildIvrXML(m, nil, ivrDefaultQueueEntryPrefix)
 	if strings.Contains(got, "-- 测试") {
 		t.Errorf("comment should not contain raw --: %s", got)
 	}
@@ -177,9 +178,30 @@ func TestBuildIvrXML(t *testing.T) {
 	// 无效提示音为空时使用静音兜底
 	m.InvalidPrompt = ""
 	m.Name = "主菜单"
-	got = buildIvrXML(m, nil)
+	got = buildIvrXML(m, nil, ivrDefaultQueueEntryPrefix)
 	if !strings.Contains(got, "silence_stream://250") {
 		t.Errorf("empty invalid prompt should fall back to silence: %s", got)
+	}
+}
+
+// TestIvrQueueEntryPrefix 队列入口前缀：为空或非法回退默认，自定义前缀生效（审计 044）。
+func TestIvrQueueEntryPrefix(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", ivrDefaultQueueEntryPrefix},
+		{"queue-", ivrDefaultQueueEntryPrefix}, // 含中划线会生成非法目标，回退默认
+		{"acd_", "acd_"},
+	}
+	for _, tc := range cases {
+		s := NewIvrService(nil, nil, nil, nil, tc.in)
+		if got := s.queueEntryPrefix; got != tc.want {
+			t.Errorf("prefix(%q)=%q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	m := validIvrMenu()
+	items := []model.PbxIvrMenuItem{{Digit: "1", ActionType: IvrActionQueue, Target: "600"}}
+	if got := buildIvrXML(m, items, "acd_"); !strings.Contains(got, `data="acd_600 XML default"`) {
+		t.Errorf("custom prefix not applied:\n%s", got)
 	}
 }
 

@@ -80,6 +80,11 @@ WS:
   ActionRate: 20
   ActionBurst: 40
 
+# IVR 语音菜单生成 dialplan 的约定：queue 动作生成 transfer <前缀><队列号> XML default，
+# 前缀需与 FreeSWITCH 侧队列入口 extension 命名一致
+Ivr:
+  QueueEntryPrefix: queue_
+
 # FreeSWITCH Event Socket（注册态查询与运维命令）
 ESL:
   Enabled: true

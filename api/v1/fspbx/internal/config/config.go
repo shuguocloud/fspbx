@@ -64,6 +64,13 @@ type Config struct {
 		ESLSyncMaxChannels int64 `json:",default=200"`
 	}
 
+	// Ivr 语音菜单生成 dialplan 的约定配置。
+	Ivr struct {
+		// QueueEntryPrefix 队列入口前缀：`queue` 动作生成 `transfer <前缀><队列号> XML default`，
+		// 需与 FS 侧队列入口 extension 命名一致，默认 queue_（审计 044）
+		QueueEntryPrefix string `json:",default=queue_"`
+	}
+
 	// WS 坐席工具条 WebSocket 网关配置。
 	WS struct {
 		// Actions 动作白名单，留空表示允许全部内置动作
