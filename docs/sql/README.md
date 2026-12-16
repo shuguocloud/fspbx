@@ -89,6 +89,9 @@ ACD 的坐席状态、队列等待、可用坐席集合全部落 Redis（`intern
 
 5. **`fs_xml_config` 大小写敏感**
    - 表与列使用 `utf8mb4_bin`，`cfg_key` 大小写、尾随空格敏感。Go 侧按 `account@domain` 精确匹配，查不到再退化到纯账号，与模块行为一致。
+   - 巡检与修复：`docs/sql/19_data_integrity_checks.sql` 提供「首尾空格 key / 仅大小写不同的重复配置 / 空 key」巡检 SQL 与 `TRIM` 修复语句。
 
 6. **`cdr` 主键为 `(uuid, end_stamp)`**
    - 分区列必须进唯一键。同一 `uuid` 若 `end_stamp` 不同不算重复，`INSERT IGNORE` 只能挡完全同主键的重复投递。
+   - 去重：`docs/sql/19_data_integrity_checks.sql` 提供重复话单巡检、`cdr_dedup_uuid(batch_size)` 分批去重存储过程（按 uuid 保留最早 `end_stamp`）。
+   - 注意：分区表**不能**给 `uuid` 单独加唯一索引（唯一键必须包含分区列），重复投递需靠 FreeSWITCH 侧幂等 + 定期去重兜底。
