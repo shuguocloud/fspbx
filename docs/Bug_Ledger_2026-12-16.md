@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 44（后端 43 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 49（后端 31 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 45（后端 44 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 48（后端 30 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -117,7 +117,7 @@
 | BUG-BE-048 | 2026-12-16 | 后端 `traffic_service.go`、`docs/P2_Traffic_Statistics_2026-12-13.md §7-3` | 新增登记 | 话务统计无坐席/队列/网关维度（cdr 无对应字段）→ 无法回答「哪个队列今天漏接多」 | cdr 落 `queue_no`/`agent_no` 通道变量（`${pbx_queue_no}`）；或由 ACD 侧落队列维度统计表后与话务报表 join | 架构隐患 | 待修复 |
 | BUG-BE-049 | 2026-12-16 | 后端 `internal/acd/engine.go:180-338`、`CHANGELOG v1.9.0/v1.10.0 备注` | 新增登记 | 撮合 Lua 遍历队列全部可用坐席逐个比对技能，坐席 >500 时脚本执行时间随规模线性增长，阻塞 Redis | 改「技能→ZSET」交集索引（`acd:skill:{key}` 存坐席），Lua 只做 `ZINTERSTORE` + 取首个；保留全量兜底开关 | 性能隐患 | 待修复 |
 | BUG-BE-050 | 2026-12-16 | 后端 `internal/acdbridge/dispatcher.go:361-547`、`CHANGELOG v1.37.0 降级` | 新增登记 | ESL 离线 / 坐席无分机号 / originate 失败时，撮合只记日志不阻断，呼叫滞留 park 直到等待超时或溢出 → 用户听长静音 | 三种情况纳入状态机第 3 出口：立即 rollback + requeue（回队首）+ 前端 error 事件 + 计数 | Bug | 已修复（2026-12-16：rollbackMatch 回滚坐席并重排队） |
-| BUG-BE-051 | 2026-12-16 | 后端 `internal/acdbridge/dispatcher.go:257-262`、`CHANGELOG v1.14.0 备注` | 新增登记 | 仅定时任务 leader 化，ESL 事件仍由各实例消费 → 多实例下 `queue_enter`/状态广播重复处理，运行态计数与听感事件重复 | 事件按 uuid 去重（Redis `SETNX event:<uuid>` TTL 30s）；或事件消费也收敛到 leader | 架构隐患 | 待修复 |
+| BUG-BE-051 | 2026-12-16 | 后端 `internal/acdbridge/dispatcher.go:257-262`、`CHANGELOG v1.14.0 备注` | 新增登记 | 仅定时任务 leader 化，ESL 事件仍由各实例消费 → 多实例下 `queue_enter`/状态广播重复处理，运行态计数与听感事件重复 | 事件按 uuid 去重（Redis `SETNX event:<uuid>` TTL 30s）；或事件消费也收敛到 leader | 架构隐患 | 已修复（2026-12-16） |
 
 ---
 
@@ -270,4 +270,5 @@
 | 2026-12-16 | BUG-BE-044 | `ivr_service.go`：`IvrService` 注入 `ExtensionRepo` 与队列入口前缀（`Ivr.QueueEntryPrefix`，默认 `queue_`，非法值回退默认），Create/Update 新增 `validateMenuNoConflict`（菜单号与分机号/队列号重名即 `ErrConflict`）；`buildIvrXML`/`buildIvrActions` 增加前缀参数，`queue` 动作生成 `transfer <前缀><队列号> XML default`；`IvrPreview` 增加 `queueEntryPrefix` 并对队列按键逐条给出「需存在同名队列入口」告警；`config.go`/`etc/fspbx-api.yaml` 增加 `Ivr` 配置；补 `TestIvrQueueEntryPrefix` | 菜单号与分机号/队列号重名时 dialplan 出现多个同名 extension，呼叫命中哪个入口不确定；`queue` 动作直接 transfer 队列号，而自研 ACD 的队列入口命名（先 `set pbx_queue_no` 再 park）无约定，生成的 XML 可能指向不存在的入口 |
 | 2026-12-16 | BUG-BE-045 | `ivr_service.go`：新增 `validateIvrPrompt`（`sound:` 前缀 / 绝对路径 / 相对路径与 `${变量}` 三种合法形态，禁止空白字符、`..` 与 XML 特殊字符），`normalizeIvrMenu` 的欢迎/无效提示音改走该校验；`Preview` 逐条提示「提示音形态需现场确认存在」；新增 `ApplyToDialplan`（写入 `fs_xml_config` section=dialplan，`<configuration><context>` 包裹 extension 片段，菜单停用时 enabled=0，写完调 `ReloadXmlIfDirty`）与 `buildIvrDialplanConfig`；`IvrService` 注入 `XmlConfigRepo`；新增 `POST /api/v1/ivr/menus/:menuNo/apply`（types/logic/handler/routes）；补 `TestValidateIvrPrompt`/`TestBuildIvrDialplanConfig` | 提示音路径此前只做长度/控制字符校验，空格会破坏 `play_and_get_digits` 参数、`..` 可穿越目录；生成的 XML 只能预览，管理员须手工合并进 dialplan 且极易漏 `reloadxml`，造成「预览通过但现网不生效」 |
 | 2026-12-16 | BUG-BE-046 | `device_template_service.go`：`SignToken`/`VerifyToken` 增加 `exp`（HMAC 原文 `deviceKey|exp`，过期/缺 exp/篡改 exp 一律拒绝），`buildProvisionURL` 改为方法并输出 `?token=…&exp=…`、校验地址前缀与 `RequireHTTPS`；`Provision` 按 `TokenTTLSeconds`（默认 600）生成有效期；新增 `validateTemplateSyntax`（XML 形态模板校验合法性，文本模板只拦控制字符）并在 `validateDeviceTemplate` 调用；`ProvisionConfig`/`config.go`/`etc/fspbx-api.yaml` 增加 `TokenTTLSeconds`、`RequireHTTPS`；`ProvisionFileReq` 增加 `exp`，handler 文案改「invalid or expired token」；补签名过期/篡改、URL 与模板语法单测 | 下发地址签名无过期时间，泄露一次即可长期拉取含分机注册密码的配置；`buildProvisionURL` 在 baseURL 为空时生成 `/provision/…` 相对地址；模板内容此前不校验任何语法，写坏的 XML 要等话机拉取失败才发现 |
+| 2026-12-16 | BUG-BE-051 | `internal/acd/engine.go` 新增 `ClaimEvent`（`SETNX <prefix>:event:<name>:<uuid>` + TTL，Redis 不可用返回 `ErrDisabled`）；`internal/acdbridge/dispatcher.go` 的 `HandleEvent` 开头增加 `eventTaken`：有 `instanceID` 时按「事件名 + Unique-ID」抢先处理，抢不到直接跳过，`BACKGROUND_JOB` 与无 Unique-ID 事件不做去重，Redis 出错按「未抢占」继续处理（宁重复不丢事件） | 此前只把定时任务 leader 化，ESL 事件仍由各实例同时消费，多实例下 `queue_enter`/挂断/桥接被重复处理，导致运行态计数、放弃数与 WS 广播事件重复 |
 

@@ -858,6 +858,12 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev esl.Event) {
 		return
 	}
 
+	// 多实例部署时同一 ESL 事件会被各实例同时消费，用 Redis 抢先者处理（审计 051）；
+	// BACKGROUND_JOB 例外：它是本实例 bgapi 的回执，抢不到会丢失 originate 追踪
+	if ev.Name != "BACKGROUND_JOB" && d.eventTaken(ctx, ev) {
+		return
+	}
+
 	switch ev.Name {
 	case "CHANNEL_HANGUP_COMPLETE":
 		d.onHangup(ctx, ev)
@@ -885,6 +891,32 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev esl.Event) {
 			d.onQueueEnter(ctx, queueNo, caller, uniqueID(ev))
 		}
 	}
+}
+
+// eventDedupTTL 事件去重窗口：覆盖 ESL 事件在各实例间的到达时差即可。
+const eventDedupTTL = 30 * time.Second
+
+// eventTaken 判断该事件是否已被其它实例抢先处理（true 表示本实例应跳过）。
+// 未启用 leader 选举（单实例/测试）、事件无 Unique-ID 或 Redis 不可用时一律返回 false，
+// 保证「宁可重复处理也不丢事件」。
+func (d *Dispatcher) eventTaken(ctx context.Context, ev esl.Event) bool {
+	if d.instanceID == "" {
+		return false
+	}
+	callUuid := uniqueID(ev)
+	if callUuid == "" {
+		return false
+	}
+
+	claimed, err := d.engine.ClaimEvent(ctx, ev.Name+":"+callUuid, eventDedupTTL)
+	if err != nil {
+		if err != acd.ErrDisabled {
+			logx.Errorf("acd event dedup failed name=%s call=%s err=%v", ev.Name, callUuid, err)
+		}
+		return false
+	}
+
+	return !claimed
 }
 
 // onQueueEnter 呼叫自动入队（幂等：已跟踪的呼叫不会重复入队）。

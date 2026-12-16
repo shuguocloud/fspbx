@@ -435,6 +435,23 @@ func (e *Engine) AcquireLeadership(ctx context.Context, instanceID string, ttlMs
 	return false, nil
 }
 
+// ClaimEvent 事件去重抢占：按 key 做 SETNX + TTL，返回 true 表示本次抢到（首个处理者）。
+// 多实例同时消费 ESL 事件时，只有抢到的实例继续处理，避免重复入队/重复计数（审计 051）。
+func (e *Engine) ClaimEvent(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	if err := e.available(); err != nil {
+		return false, err
+	}
+	if key == "" {
+		return false, errors.New("event key is empty")
+	}
+	seconds := int(ttl.Seconds())
+	if seconds <= 0 {
+		seconds = 30
+	}
+
+	return e.rds.SetnxExCtx(ctx, e.cfg.Prefix+":event:"+key, "1", seconds)
+}
+
 // IsLeader 当前实例是否仍持有 leader 租约。
 func (e *Engine) IsLeader(ctx context.Context) bool {
 	e.leaderMu.RLock()
