@@ -90,6 +90,8 @@ DROP TABLE IF EXISTS pbx_role_permission;   -- 删除后权限点回退代码静
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 执行 **15 号**（溢出规则唯一键）：盘点 `GROUP BY queue_no, overflow_type, priority HAVING COUNT(*)>1` 返回空（表内仅 1 条规则），随后成功创建 `uk_queue_type_priority(queue_no, overflow_type, priority)`（Non_unique=0，三列均参与） |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 部署 **18 号**（cdr 归档清理）：建 `cdr_archive`（同结构、已 REMOVE PARTITIONING）、部署 `cdr_archive_old_partitions(retention_days, keep_archive)`；**未启用**定时事件、未调用清理过程（保留期与归档策略待业务确认）。巡检：`oldest_partition_date=2019-12-31`（最早分区为 `p_init`，`VALUES LESS THAN (2020-01-01)` 的兜底桶）、`archive_rows=0`、`partition_count=39` |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 启用 18 号自动清理（业务确认保留 **365 天**）：过程游标加 `PARTITION_NAME REGEXP '^p[0-9]{8}$'`，`p_init` 兜底桶永不归档/删除；重新部署后 `CALL cdr_archive_old_partitions(365,1)` 空跑返回 `archived_partitions=0`，分区数仍 39、`p_init` 仍在；创建事件 `ev_cdr_archive_old`（每日 02:30 `CALL cdr_archive_old_partitions(365,1)`，ENABLED） |
+| 2026-12-17 | `192.168.100.130`（MySQL 5.7.38，`/usr/local/mysql`） | 核实 `event_scheduler` 持久化：`/usr/local/mysql/my.cnf` 的 `[mysqld]` 段已有 `event_scheduler=ON`，`mysqld --defaults-file=/usr/local/mysql/my.cnf --verbose --help` 解析结果为 `event-scheduler ON`，重启后可保持；运行期 `@@event_scheduler=ON` 一致 |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 审计备份表处理：全字段比对 `pbx_audit_log` 与 `pbx_audit_log_bak_20261217` 差异 0 行（129/129）；改造后应用写入正常（登录审计 `id=130 at=2026-12-17 01:16:34` 落入 `p202612`）；确认后 `DROP TABLE pbx_audit_log_bak_20261217`，现表 130 行 |
 
 > 16 号迁移本不在原清单内，是重启后端时被运行期 SQL 暴露的缺失项（代码 Select 已包含该列）。执行后日志 `stat backfill done days=30 failed=0`、`acd dispatcher started` 正常，`/api/v1/exports` 与 `/api/v1/acd/overview` 均返回 200。
 
