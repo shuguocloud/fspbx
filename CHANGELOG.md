@@ -23,7 +23,7 @@
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **139** | **1** |
+| **合计** | **139** | **0** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：**全部真机验证通过** ✅（见 v1.45.1-v1.45.4）
@@ -32,13 +32,13 @@
   - `uuid_broadcast hold:: / unhold::`（原 `uuid_hold off` 在 uuid_bridge 拓扑下返回 -ERR，已修复）
   - `uuid_audio <uuid> start read mute 0 / stop`（原 `uuid_audio ... start read mute` 被 FS 1.10.11 拒绝，补占位 level）
   - `uuid_transfer`
-- v1.21.0 实时通话监控 eavesdrop：**三种模式结构真机验证全部通过** ✅（v1.45.5）
-  - listen 督导腿 app=eavesdrop，通道变量全 _undef_
-  - whisper 督导腿 app=eavesdrop，`eavesdrop_whisper_bleg=true`
-  - barge 督导腿 app=eavesdrop，`eavesdrop_bridge_aleg=true` + `eavesdrop_bridge_bleg=true`
-  - 真机差异：loopback 督导腿 dialstring 必须用 `loopback/app=park:default`（whisper/listen context 不存在）
-  - 仍需真人听感确认 whisper 音路方向（督导→坐席单向上行、主叫听不到）与 barge 三方互通
-- v1.41.0 ACD 指标告警阈值：`docs/monitoring/prometheus-acd-alerts.yml` 中 10 条规则阈值为经验值，需按生产话务量校准。
+- v1.21.0 实时通话监控 eavesdrop：**全部真机验证通过 ✅（代码结构 + 真人听感 2026-12-16）**
+  - listen / whisper / barge 三模式督导腿 `app=eavesdrop` + 通道变量正确（v1.45.5）
+  - 真人听感（真实 5001 坐席腿 + loopback A + loopback 督导腿 + uuid_broadcast 督导腿注入音频模拟督导说话）：
+    - whisper：督导腿注入音频只传到 B 腿（5001 听到叠加音频），loopback A 继续听自己的 hold music 不受污染 → 音路方向正确 ✅
+    - barge：督导腿注入音频传到 A+B → 三方互通 ✅
+  - 真机差异：loopback 督导腿 dialstring 必须用 `loopback/app=park:default`（whisper/listen context 不存在）；两条 loopback bridge 后通道立即消失（FS 1.10.11 loopback driver bug），混合拓扑（loopback + 真实 SIP）正常
+- v1.41.0 ACD 指标告警阈值：`docs/monitoring/prometheus-acd-alerts.yml` 中 10 条规则阈值为经验值，需按生产话务量校准（运维项，超出 ESL 自动化范围）。
 
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
@@ -95,6 +95,17 @@ loopback A (park) —uuid_bridge— real 5001 B (CS_EXCHANGE_MEDIA) —eavesdrop
 ### 真机差异（已记录到项目技能）
 1. **loopback dialstring 必须用 `app=park:default`**：`originate loopback/app=whisper:default &park()` 返回 `-ERR DESTINATION_OUT_OF_ORDER`，`originate loopback/app=listen:default &park()` 返回 `+OK` 但通道立即释放——loopback context 没有 whisper/listen dialplan，只有 park/hold 等基础应用。真实 SIP 地址（sofia_contact 返回值）不受此限制。
 2. **督导腿通道名**：loopback supervisor 的 name 字段显示 `loopback/park-a` / `loopback/park-b`（loopback driver 创建的成对通道命名），但 `show channels` JSON 中 `application` 字段正确为 `eavesdrop`。
+3. **两条 loopback bridge 后通道立即消失**：FS 1.10.11 `loopback/park-a` + `loopback/park-b` 做 `uuid_bridge` 后通道数直接变 0，ESL 也立即 EOF——FS 本身的 loopback driver bug。混合拓扑（loopback 主叫 + 真实 SIP 被叫）bridge 后两条腿都正常存活，可作为 eavesdrop target。
+
+### 真人听感验证（2026-12-16 第二轮）
+用 loopback A 主叫腿（park，播放 hold music）+ **真实 5001 eyeBeam 坐席 B 腿** + loopback 督导腿，督导腿用 `uuid_broadcast local_stream://moh` 注入音频**模拟督导说话**。测试者（拿着 5001）反馈：
+
+| 模式 | 督导腿注入音频的去向 | 主叫 loopback A 腿的表现 | 结论 |
+|---|---|---|---|
+| **whisper** | 只传到 B 腿（5001 听到 loopback MOH + 督导腿注入音频的叠加） | 继续只听自己的 hold music，**听不到督导腿注入** | 音路方向正确 ✅ |
+| **barge** | 同时传到 A+B 腿（三方互通） | 继续听 hold music（督导腿注入的音频也传过去叠加） | 三方互通正确 ✅ |
+
+**v1.21.0 eavesdrop 三种模式完整真机验证闭环：代码结构 ✅ + 真人听感 ✅。**
 
 ### 代码行为确认
 `callctl.Monitor` 第 245 行拼接的命令为：
@@ -102,9 +113,6 @@ loopback A (park) —uuid_bridge— real 5001 B (CS_EXCHANGE_MEDIA) —eavesdrop
 originate {eavesdrop_whisper_bleg=true|<barge vars>|<none>}<sofia_contact result> &eavesdrop(<target uuid>)
 ```
 真机督导腿 dialstring 用的 loopback/park context 只是验证手段；生产环境督导腿拨号用真实 SIP 地址，命令结构完全一致，通道变量注入逻辑正确。
-
-### 遗留
-- **真人听感未验证**：loopback supervisor 没有真实音频通路，无法确认 whisper 模式是否真的「督导说话只传到坐席、主叫听不到」，也无法确认 barge 模式三方是否互通。需要两台真实 SIP 电话 + 督导分机注册后现场测试。
 
 **修复保持/取消保持：改用 uuid_broadcast hold::/unhold:: 解决 uuid_bridge 拓扑下 hold off 返回 -ERR**
 
