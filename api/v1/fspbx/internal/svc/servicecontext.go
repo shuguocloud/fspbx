@@ -79,7 +79,9 @@ type ServiceContext struct {
 	// P2-3：IVR 语音菜单（菜单/按键 CRUD + dialplan XML 预览）
 	IvrService *service.IvrService
 	// P2-4：话务统计
-	TrafficService   *service.TrafficService
+	TrafficService *service.TrafficService
+	// StatAgg 话务日汇总定时任务（审计 047）
+	StatAgg *service.StatAggregator
 	AgentService     *service.AgentService
 	QueueService     *service.QueueService
 	// P3-3：队列溢出规则
@@ -311,7 +313,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			UuidPattern: c.Recording.UuidPattern,
 		}),
 		IvrService:       service.NewIvrService(ivrRepo, queueRepo, extensionRepo, xmlConfigRepo, eslClient, c.Ivr.QueueEntryPrefix),
-		TrafficService:   service.NewTrafficService(trafficRepo),
+		TrafficService:   service.NewTrafficService(trafficRepo, repo.NewStatRepo(store)),
+		StatAgg:          service.NewStatAggregator(repo.NewStatRepo(store)),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 
 		Acd:        acdEngine,

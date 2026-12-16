@@ -47,6 +47,10 @@ func main() {
 		defer ctx.Dispatcher.Stop()
 	}
 
+	// 话务日汇总任务：启动回填最近 30 天，之后每小时重算最近两天（审计 047）
+	ctx.StatAgg.Start(context.Background())
+	defer ctx.StatAgg.Stop()
+
 	// 全局中间件：请求日志 + 客户端信息透传
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +82,7 @@ func main() {
 		}
 	})
 
-	// 全局 JWT 鉴权中间件。白名单路径（login/logout/ping/xml_curl）在 middleware 内部放行。
+	// 全局 JWT 鉴权中间件。白名单路径（login/ping/xml_curl/坐席 WS）在 middleware 内部放行。
 	server.Use(middleware.JwtMiddleware(ctx))
 	// P1-3 审计：紧跟 JWT，记录写操作与登录（含被 RBAC 拒绝的越权尝试）
 	server.Use(middleware.AuditMiddleware(ctx))

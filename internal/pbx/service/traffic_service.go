@@ -125,14 +125,15 @@ type TrafficReport struct {
 	Warnings  []string               `json:"warnings"`
 }
 
-// TrafficService 话务统计：基于 cdr 实时聚合，无新增统计表。
+// TrafficService 话务统计：优先读日汇总表（审计 047），缺失时回退 cdr 实时聚合。
 type TrafficService struct {
 	repo *repo.TrafficRepo
+	stat *repo.StatRepo
 	now  func() time.Time
 }
 
-func NewTrafficService(r *repo.TrafficRepo) *TrafficService {
-	return &TrafficService{repo: r, now: time.Now}
+func NewTrafficService(r *repo.TrafficRepo, stat *repo.StatRepo) *TrafficService {
+	return &TrafficService{repo: r, stat: stat, now: time.Now}
 }
 
 // Report 计算指定时间范围（与上一等长周期对比）的话务统计。
@@ -160,6 +161,19 @@ func (s *TrafficService) Report(ctx context.Context, q TrafficQuery) (*TrafficRe
 	byDay, err := s.repo.ByDay(ctx, curQuery, trafficMaxTrendDays)
 	if err != nil {
 		return nil, err
+	}
+
+	// 历史区间优先读日汇总表；汇总表缺天或查询失败时保留上面的明细实时结果（审计 047）
+	if s.useDailyStats(ctx, start, end) {
+		if daily, derr := s.stat.SummaryFromDaily(ctx, start, end, contextFilter); derr == nil && daily.Total > 0 {
+			cur = daily
+		}
+		if daily, derr := s.stat.SummaryFromDaily(ctx, prevStart, start, contextFilter); derr == nil && daily.Total > 0 {
+			prev = daily
+		}
+		if daily, derr := s.stat.ByDayFromDaily(ctx, start, end, contextFilter, trafficMaxTrendDays); derr == nil && len(daily) > 0 {
+			byDay = daily
+		}
 	}
 	byHour, err := s.repo.ByHour(ctx, curQuery)
 	if err != nil {
@@ -286,6 +300,42 @@ func (s *TrafficService) Report(ctx context.Context, q TrafficQuery) (*TrafficRe
 		ByAgent:   byAgentItems,
 		Warnings:  warnings,
 	}, nil
+}
+
+// useDailyStats 判断区间是否可安全使用日汇总表：
+//   - 未注入汇总仓储 / 未建表时不可用；
+//   - 区间必须整体早于今天（当天数据仍在增长）；
+//   - 汇总表必须覆盖区间内每一天，否则说明任务未跑全，回退明细。
+func (s *TrafficService) useDailyStats(ctx context.Context, start, end time.Time) bool {
+	if s.stat == nil {
+		return false
+	}
+
+	today := startOfDay(s.now())
+	if end.After(today) {
+		return false
+	}
+	// 汇总表按整天下线，只有起止都在零点时口径才与明细完全一致
+	if !start.Equal(startOfDay(start)) || !end.Equal(startOfDay(end)) {
+		return false
+	}
+	expected := int64(end.Sub(startOfDay(start)).Hours() / 24)
+	if expected <= 0 {
+		return false
+	}
+
+	covered, err := s.stat.DailyCoverage(ctx, start, end)
+	if err != nil {
+		// 表未建（迁移未执行）时静默回退明细
+		return false
+	}
+
+	return covered >= expected
+}
+
+// startOfDay 取当天零点。
+func startOfDay(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }
 
 // normalizeTrafficRange 归一化统计时间范围：默认最近 7 天，最大跨度 366 天。
