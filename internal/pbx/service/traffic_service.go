@@ -58,6 +58,9 @@ type TrafficCompare struct {
 	AvgDurationDelta float64 `json:"avgDurationDelta"`
 	AvgRingSecDelta  float64 `json:"avgRingSecDelta"`
 	BillsecSumDelta  float64 `json:"billsecSumDelta"`
+	// PrevZeroFields 上一周期为 0（环比不可计算）的字段名，
+	// 前端据此展示「—」或「新增」而不是误导性的 0%（审计 074）
+	PrevZeroFields []string `json:"prevZeroFields,omitempty"`
 }
 
 // TrafficBucketItem 时长分布项。
@@ -235,6 +238,7 @@ func (s *TrafficService) Report(ctx context.Context, q TrafficQuery) (*TrafficRe
 			AvgDurationDelta: deltaPercent(cur.AvgDuration, prev.AvgDuration),
 			AvgRingSecDelta:  deltaPercent(cur.AvgRingSec, prev.AvgRingSec),
 			BillsecSumDelta:  deltaPercent(float64(cur.BillsecSum), float64(prev.BillsecSum)),
+			PrevZeroFields:   trafficPrevZeroFields(prev),
 		},
 		ByDay:     dayPoints,
 		ByHour:    hourPoints,
@@ -281,6 +285,32 @@ func deltaPercent(cur, prev float64) float64 {
 	}
 
 	return roundTraffic2((cur - prev) / prev * 100)
+}
+
+// trafficPrevZeroFields 列出一周期为 0、导致环比不可计算的字段（审计 074）。
+func trafficPrevZeroFields(prev *repo.TrafficSummary) []string {
+	if prev == nil {
+		return nil
+	}
+
+	out := make([]string, 0, 5)
+	if prev.Total == 0 {
+		out = append(out, "total")
+	}
+	if prev.Answered == 0 {
+		out = append(out, "answered")
+	}
+	if prev.AvgDuration == 0 {
+		out = append(out, "avgDuration")
+	}
+	if prev.AvgRingSec == 0 {
+		out = append(out, "avgRingSec")
+	}
+	if prev.BillsecSum == 0 {
+		out = append(out, "billsecSum")
+	}
+
+	return out
 }
 
 // roundTraffic2 保留两位小数。

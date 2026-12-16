@@ -7,6 +7,26 @@ import (
 	"fspbx/internal/pbx/repo"
 )
 
+// TestTrafficPrevZeroFields 覆盖审计 074：上一周期为 0 的字段要显式标记，前端据此显示「—」。
+func TestTrafficPrevZeroFields(t *testing.T) {
+	prev := &repo.TrafficSummary{Total: 0, Answered: 2, AvgDuration: 1.5, AvgRingSec: 0, BillsecSum: 30}
+
+	got := trafficPrevZeroFields(prev)
+	want := []string{"total", "avgRingSec"}
+	if len(got) != len(want) {
+		t.Fatalf("标记字段=%v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("标记字段=%v, want %v", got, want)
+		}
+	}
+
+	if got := trafficPrevZeroFields(nil); got != nil {
+		t.Fatalf("上一周期为空时应返回 nil, got=%v", got)
+	}
+}
+
 func mustTime(t *testing.T, value string) time.Time {
 	t.Helper()
 

@@ -234,6 +234,11 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Path:    "/api/v1/stats/traffic",
 				Handler: traffic.GetTrafficReportHandler(serverCtx),
 			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/stats/traffic/export",
+				Handler: traffic.TrafficExportHandler(serverCtx),
+			},
 		},
 	)
 

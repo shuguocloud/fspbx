@@ -71,6 +71,10 @@ func requiredRank(method, path string) int {
 	if path == "/api/v1/cdrs/export" {
 		return rankOperator
 	}
+	// 话务统计导出同为批量导出（审计 074）
+	if path == "/api/v1/stats/traffic/export" {
+		return rankOperator
+	}
 	// 录音含客户语音，下载要求 operator 及以上；列表保持 viewer 只读。
 	if path == "/api/v1/recordings/download" {
 		return rankOperator

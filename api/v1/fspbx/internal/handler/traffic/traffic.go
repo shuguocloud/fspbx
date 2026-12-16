@@ -25,3 +25,20 @@ func GetTrafficReportHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		xhttp.HttpResult(r, w, resp, err)
 	}
 }
+
+// TrafficExportHandler GET /api/v1/stats/traffic/export
+// 参数错误发生在写响应头之前，仍按统一 JSON 错误返回（审计 074）。
+func TrafficExportHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.TrafficExportReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("TrafficExportHandler", r, w, err)
+			return
+		}
+
+		l := traffic.NewTrafficLogic(r.Context(), ctx)
+		if err := l.Export(w, req); err != nil {
+			xhttp.HttpResult(r, w, nil, err)
+		}
+	}
+}
