@@ -97,7 +97,14 @@ func (s *XmlConfigService) Update(ctx context.Context, cfg *model.FsXmlConfig) (
 		return nil, err
 	}
 	if affected == 0 {
-		return nil, ErrNotFound("XmlConfigService.Update", "id 不存在或内容未变化")
+		// affected==0 既可能是 id 不存在，也可能是内容与原值一致（MySQL 不更新同值行）：
+		// 回查主键区分，后者按幂等保存处理（审计 052）
+		if _, ferr := s.repo.FindById(ctx, cfg.Id); ferr != nil {
+			if repo.IsNotFound(ferr) {
+				return nil, ErrNotFound("XmlConfigService.Update", "id 不存在")
+			}
+			return nil, ferr
+		}
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "xmlconfig.Update", xmlConfigTarget(cfg.CfgSection, cfg.CfgTag, cfg.CfgKey))

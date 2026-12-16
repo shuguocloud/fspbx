@@ -122,12 +122,9 @@ func (s *QueueOverflowService) Update(ctx context.Context, rule *model.PbxQueueO
 		return nil, err
 	}
 
-	affected, err := s.repo.Update(ctx, rule)
-	if err != nil {
+	// affected==0 只说明内容与原值完全一致（MySQL 不更新同值行），幂等保存按成功处理（审计 052）
+	if _, err := s.repo.Update(ctx, rule); err != nil {
 		return nil, err
-	}
-	if affected == 0 {
-		return nil, ErrNotFound("QueueOverflowService.Update", "id 不存在或内容未变化")
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "queueOverflow.Update", "id="+itoa(rule.Id)+" was "+current.QueueNo)
