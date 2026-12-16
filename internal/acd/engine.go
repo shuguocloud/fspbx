@@ -928,6 +928,11 @@ func (e *Engine) GetQueueSkills(ctx context.Context, queueNo string) ([]QueueSki
 		return nil, err
 	}
 
+	return queueSkillsFromHash(m), nil
+}
+
+// queueSkillsFromHash 把技能 HASH（skillKey → minLevel）解析为有序切片，供批量统计复用（审计 038）。
+func queueSkillsFromHash(m map[string]string) []QueueSkill {
 	out := make([]QueueSkill, 0, len(m))
 	for key, value := range m {
 		minLevel, _ := strconv.ParseInt(value, 10, 64)
@@ -935,7 +940,7 @@ func (e *Engine) GetQueueSkills(ctx context.Context, queueNo string) ([]QueueSki
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SkillKey < out[j].SkillKey })
 
-	return out, nil
+	return out
 }
 
 // UpdateAgentSkills 更新在线坐席技能；离线坐席下次登录时由业务层重新加载。
@@ -1046,6 +1051,11 @@ func (e *Engine) GetQueueRoutes(ctx context.Context, queueNo string) ([]QueueRou
 		return nil, err
 	}
 
+	return queueRoutesFromHash(m), nil
+}
+
+// queueRoutesFromHash 把路由 HASH（groupKey → priority）解析为有序切片，供批量统计复用（审计 038）。
+func queueRoutesFromHash(m map[string]string) []QueueRoute {
 	out := make([]QueueRoute, 0, len(m))
 	for key, value := range m {
 		priority, _ := strconv.ParseInt(value, 10, 64)
@@ -1058,7 +1068,7 @@ func (e *Engine) GetQueueRoutes(ctx context.Context, queueNo string) ([]QueueRou
 		return out[i].Priority < out[j].Priority
 	})
 
-	return out, nil
+	return out
 }
 
 // agentStatesScanBatch 单次 Pipeline 批量读取的坐席数，避免一次 Pipeline 过大。
@@ -1079,13 +1089,35 @@ func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
 		return []AgentState{}, nil
 	}
 
-	out := make([]AgentState, 0, len(members))
-	for start := 0; start < len(members); start += agentStatesScanBatch {
-		end := start + agentStatesScanBatch
-		if end > len(members) {
-			end = len(members)
+	states, err := e.agentStatesByNos(ctx, members)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]AgentState, 0, len(states))
+	for _, agentNo := range members {
+		if st, ok := states[agentNo]; ok {
+			out = append(out, *st)
 		}
-		batch := members[start:end]
+	}
+
+	return out, nil
+}
+
+// agentStatesByNos 分片 Pipeline 批量读取指定坐席的运行态，返回 agentNo → 状态。
+// 状态已过期的坐席不会出现在结果中；供队列统计、就绪判断等批量场景复用（审计 038）。
+func (e *Engine) agentStatesByNos(ctx context.Context, agentNos []string) (map[string]*AgentState, error) {
+	out := make(map[string]*AgentState, len(agentNos))
+	if len(agentNos) == 0 {
+		return out, nil
+	}
+
+	for start := 0; start < len(agentNos); start += agentStatesScanBatch {
+		end := start + agentStatesScanBatch
+		if end > len(agentNos) {
+			end = len(agentNos)
+		}
+		batch := agentNos[start:end]
 
 		cmds := make([]*goredis.MapStringStringCmd, len(batch))
 		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
@@ -1097,12 +1129,12 @@ func (e *Engine) AgentStates(ctx context.Context) ([]AgentState, error) {
 			return nil, err
 		}
 
-		for _, cmd := range cmds {
+		for i, cmd := range cmds {
 			m, err := cmd.Result()
 			if err != nil || len(m) == 0 {
 				continue
 			}
-			out = append(out, *agentStateFromHash(m))
+			out[batch[i]] = agentStateFromHash(m)
 		}
 	}
 
@@ -1284,29 +1316,40 @@ func (e *Engine) ReleaseCall(ctx context.Context, callUuid string) (*CallInfo, b
 
 // RemoveWaiting 把呼叫从所有队列等待集合中移除（挂断时兜底清理）。
 // 返回每个队列实际移除的成员数，调用方据此累计「放弃」计数。
+// 先按呼叫跟踪的 queue_no 定向 ZREM，未命中再逐队列 ZREM 兜底，
+// 不再对每个队列 ZRANGE 全量拉取（审计 038；member 已统一为 callUuid，审计 015）。
 func (e *Engine) RemoveWaiting(ctx context.Context, callUuid string) (map[string]int, error) {
 	if err := e.available(); err != nil {
 		return nil, err
 	}
 
 	removed := make(map[string]int)
+	if callUuid == "" {
+		return removed, nil
+	}
+
+	if info, err := e.GetCall(ctx, callUuid); err == nil && info != nil && info.QueueNo != "" {
+		n, err := e.rds.ZremCtx(ctx, e.queueWaitingKey(info.QueueNo), callUuid)
+		if err != nil {
+			return removed, err
+		}
+		if n > 0 {
+			removed[info.QueueNo] = int(n)
+			return removed, nil
+		}
+	}
+
 	queues, err := e.ListQueues(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, queueNo := range queues {
-		key := e.queueWaitingKey(queueNo)
-		members, err := e.rds.ZrangeCtx(ctx, key, 0, -1)
+		n, err := e.rds.ZremCtx(ctx, e.queueWaitingKey(queueNo), callUuid)
 		if err != nil {
-			continue
+			return removed, err
 		}
-		for _, member := range members {
-			if member == callUuid || strings.HasPrefix(member, callUuid+"|") {
-				if _, err := e.rds.ZremCtx(ctx, key, member); err != nil {
-					return removed, err
-				}
-				removed[queueNo]++
-			}
+		if n > 0 {
+			removed[queueNo] += int(n)
 		}
 	}
 
@@ -1547,15 +1590,18 @@ func (e *Engine) hasReadyAgents(ctx context.Context, queueNo string) bool {
 	if err != nil || len(members) == 0 {
 		return false
 	}
-	for _, agentNo := range members {
-		val, err := e.rds.HgetCtx(ctx, e.agentKey(agentNo), "status")
-		if err != nil || val == "" {
-			continue
-		}
-		if val == "1" { // StatusIdle
+
+	// 批量读取坐席状态：逐个 HGET status 会产生 O(坐席数) 次往返（审计 038）
+	states, err := e.agentStatesByNos(ctx, members)
+	if err != nil {
+		return false
+	}
+	for _, st := range states {
+		if st.Status == StatusIdle {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -1779,19 +1825,41 @@ func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// 先收集各队列成员，再一次性批量读取呼叫跟踪，避免逐成员 HGETALL（审计 038）
+	membersByQueue := make(map[string][]string, len(queues))
+	callUuids := make([]string, 0)
+	seenCall := make(map[string]bool)
 	for _, queueNo := range queues {
-		key := e.queueWaitingKey(queueNo)
-		members, err := e.rds.ZrangeCtx(ctx, key, 0, -1)
+		members, err := e.rds.ZrangeCtx(ctx, e.queueWaitingKey(queueNo), 0, -1)
 		if err != nil {
 			continue
 		}
+		membersByQueue[queueNo] = members
 		for _, member := range members {
+			callUuid := member
+			if idx := strings.Index(member, "|"); idx > 0 {
+				callUuid = member[:idx]
+			}
+			if !seenCall[callUuid] {
+				seenCall[callUuid] = true
+				callUuids = append(callUuids, callUuid)
+			}
+		}
+	}
+	calls, err := e.callsBatch(ctx, callUuids)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, queueNo := range queues {
+		key := e.queueWaitingKey(queueNo)
+		for _, member := range membersByQueue[queueNo] {
 			callUuid, caller := member, ""
 			if idx := strings.Index(member, "|"); idx > 0 {
 				callUuid, caller = member[:idx], member[idx+1:]
 			}
-			info, err := e.GetCall(ctx, callUuid)
-			if err != nil || info != nil {
+			if _, ok := calls[callUuid]; ok {
 				continue
 			}
 			if _, err := e.rds.ZremCtx(ctx, key, member); err != nil {
@@ -1803,6 +1871,48 @@ func (e *Engine) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 				CallUuid: callUuid,
 				Caller:   caller,
 			})
+		}
+	}
+
+	return out, nil
+}
+
+// callScanBatch 呼叫跟踪批量读取的单次 Pipeline 大小。
+const callScanBatch = 200
+
+// callsBatch 分片 Pipeline 批量读取呼叫跟踪记录，结果只包含仍存在的 callUuid（审计 038）。
+func (e *Engine) callsBatch(ctx context.Context, callUuids []string) (map[string]*CallInfo, error) {
+	out := make(map[string]*CallInfo, len(callUuids))
+	for start := 0; start < len(callUuids); start += callScanBatch {
+		end := start + callScanBatch
+		if end > len(callUuids) {
+			end = len(callUuids)
+		}
+		batch := callUuids[start:end]
+
+		cmds := make([]*goredis.MapStringStringCmd, len(batch))
+		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+			for i, callUuid := range batch {
+				cmds[i] = pipe.HGetAll(ctx, e.callKey(callUuid))
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+
+		for i, cmd := range cmds {
+			m, err := cmd.Result()
+			if err != nil || len(m) == 0 {
+				continue
+			}
+			enqueueAt, _ := strconv.ParseInt(m["enqueue_at"], 10, 64)
+			out[batch[i]] = &CallInfo{
+				CallUuid:  batch[i],
+				QueueNo:   m["queue_no"],
+				AgentNo:   m["agent_no"],
+				Caller:    m["caller"],
+				EnqueueAt: enqueueAt,
+			}
 		}
 	}
 
@@ -1933,37 +2043,89 @@ func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, err
 		return nil, err
 	}
 
-	stat := &QueueStat{QueueNo: queueNo, UpdatedAt: nowMs()}
-
-	waiting, err := e.rds.ZcardCtx(ctx, e.queueWaitingKey(queueNo))
+	stats, err := e.queueStatBatch(ctx, []string{queueNo})
 	if err != nil {
 		return nil, err
 	}
-	stat.Waiting = waiting
+	stat, ok := stats[queueNo]
+	if !ok {
+		return &QueueStat{QueueNo: queueNo, UpdatedAt: nowMs()}, nil
+	}
 
-	// 最长等待：等待队列 score 最小的即最早入队
-	if waiting > 0 {
-		pairs, err := e.rds.ZrangeWithScoresCtx(ctx, e.queueWaitingKey(queueNo), 0, 0)
-		if err == nil {
-			for _, p := range pairs {
+	return stat, nil
+}
+
+// queueStatBatch 用一次 Pipeline 读取多个队列的实时/累计指标，涉及坐席状态再批量读取一次。
+// 逐队列统计会产生 O(队列 × 坐席) 次网络往返（Dispatcher 每 2s 轮询全部队列），改为按轮批量（审计 038）。
+func (e *Engine) queueStatBatch(ctx context.Context, queueNos []string) (map[string]*QueueStat, error) {
+	stats := make(map[string]*QueueStat, len(queueNos))
+	if len(queueNos) == 0 {
+		return stats, nil
+	}
+
+	now := nowMs()
+	waitingCards := make([]*goredis.IntCmd, len(queueNos))
+	waitingHeads := make([]*goredis.ZSliceCmd, len(queueNos))
+	agentMembers := make([]*goredis.StringSliceCmd, len(queueNos))
+	counterHashes := make([]*goredis.MapStringStringCmd, len(queueNos))
+	skillHashes := make([]*goredis.MapStringStringCmd, len(queueNos))
+	routeHashes := make([]*goredis.MapStringStringCmd, len(queueNos))
+
+	if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+		for i, queueNo := range queueNos {
+			waitingCards[i] = pipe.ZCard(ctx, e.queueWaitingKey(queueNo))
+			waitingHeads[i] = pipe.ZRangeWithScores(ctx, e.queueWaitingKey(queueNo), 0, 0)
+			agentMembers[i] = pipe.ZRange(ctx, e.queueAgentsKey(queueNo), 0, -1)
+			counterHashes[i] = pipe.HGetAll(ctx, e.statsKey(queueNo))
+			skillHashes[i] = pipe.HGetAll(ctx, e.queueSkillsKey(queueNo))
+			routeHashes[i] = pipe.HGetAll(ctx, e.queueRoutesKey(queueNo))
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// 队列绑定的坐席一次批量读状态，避免每个队列每名坐席各一次 HGETALL
+	agentSet := make(map[string]bool)
+	membersByQueue := make([][]string, len(queueNos))
+	for i := range queueNos {
+		members, err := agentMembers[i].Result()
+		if err != nil {
+			continue
+		}
+		membersByQueue[i] = members
+		for _, agentNo := range members {
+			agentSet[agentNo] = true
+		}
+	}
+	agentNos := make([]string, 0, len(agentSet))
+	for agentNo := range agentSet {
+		agentNos = append(agentNos, agentNo)
+	}
+	states, err := e.agentStatesByNos(ctx, agentNos)
+	if err != nil {
+		return nil, err
+	}
+
+	for i, queueNo := range queueNos {
+		stat := &QueueStat{QueueNo: queueNo, UpdatedAt: now}
+
+		if waiting, err := waitingCards[i].Result(); err == nil {
+			stat.Waiting = int(waiting)
+		}
+		// 最长等待：等待队列 score 最小即最早入队
+		if heads, err := waitingHeads[i].Result(); err == nil {
+			for _, p := range heads {
 				if p.Score > 0 {
-					stat.LongestWaitMs = nowMs() - p.Score
+					stat.LongestWaitMs = now - int64(p.Score)
 				}
 			}
 		}
-	}
 
-	agents, err := e.rds.ZcardCtx(ctx, e.queueAgentsKey(queueNo))
-	if err != nil {
-		return nil, err
-	}
-	stat.Agents = agents
-
-	members, err := e.rds.ZrangeCtx(ctx, e.queueAgentsKey(queueNo), 0, -1)
-	if err == nil {
-		for _, agentNo := range members {
-			st, err := e.GetAgentState(ctx, agentNo)
-			if err != nil || st == nil {
+		stat.Agents = len(membersByQueue[i])
+		for _, agentNo := range membersByQueue[i] {
+			st, ok := states[agentNo]
+			if !ok {
 				continue
 			}
 			switch st.Status {
@@ -1975,28 +2137,30 @@ func (e *Engine) QueueStat(ctx context.Context, queueNo string) (*QueueStat, err
 				stat.PausedAgents++
 			}
 		}
-	}
 
-	// 当日累计（Redis 不可用或统计缺失时保持 0，不影响实时字段）
-	if counters, err := e.DailyCounters(ctx, queueNo); err == nil {
-		stat.Offered = counters.Offered
-		stat.Answered = counters.Answered
-		stat.Abandoned = counters.Abandoned
-		if counters.Answered > 0 {
-			stat.AvgWaitMs = counters.WaitMsSum / counters.Answered
-			stat.ServiceLevel = float64(counters.SLAHits) / float64(counters.Answered) * 100
+		// 当日累计（统计缺失时保持 0，不影响实时字段）
+		if m, err := counterHashes[i].Result(); err == nil {
+			counters := queueCountersFromHash(m)
+			stat.Offered = counters.Offered
+			stat.Answered = counters.Answered
+			stat.Abandoned = counters.Abandoned
+			if counters.Answered > 0 {
+				stat.AvgWaitMs = counters.WaitMsSum / counters.Answered
+				stat.ServiceLevel = float64(counters.SLAHits) / float64(counters.Answered) * 100
+			}
 		}
-	}
-	// 技能要求（技能队列）
-	if skills, err := e.GetQueueSkills(ctx, queueNo); err == nil {
-		stat.Skills = skills
-	}
-	// 技能路由（队列 → 技能组优先级）
-	if routes, err := e.GetQueueRoutes(ctx, queueNo); err == nil {
-		stat.Routes = routes
+		// 技能要求 + 技能路由
+		if m, err := skillHashes[i].Result(); err == nil {
+			stat.Skills = queueSkillsFromHash(m)
+		}
+		if m, err := routeHashes[i].Result(); err == nil {
+			stat.Routes = queueRoutesFromHash(m)
+		}
+
+		stats[queueNo] = stat
 	}
 
-	return stat, nil
+	return stats, nil
 }
 
 // Overview 汇总全局运行态。Redis 不可用时返回 redisAvailable=false 的降级快照，
@@ -2011,10 +2175,15 @@ func (e *Engine) Overview(ctx context.Context) (*Overview, error) {
 	if err != nil {
 		return ov, err
 	}
+	// 全部队列一次批量统计，避免逐队列 QueueStat 的 O(队列 × 坐席) 往返（审计 038）
+	queueStats, err := e.queueStatBatch(ctx, queues)
+	if err != nil {
+		return ov, err
+	}
 	for _, queueNo := range queues {
-		stat, err := e.QueueStat(ctx, queueNo)
-		if err != nil {
-			return ov, err
+		stat, ok := queueStats[queueNo]
+		if !ok {
+			continue
 		}
 		ov.Queues = append(ov.Queues, *stat)
 		ov.WaitingTotal += stat.Waiting
@@ -2036,9 +2205,14 @@ func (e *Engine) Overview(ctx context.Context) (*Overview, error) {
 	ov.StaleReleasedToday = e.StaleReleasedToday(ctx)
 	ov.IsLeader = e.IsLeader(ctx)
 	ov.LeaderInstance = e.LeaderInstance(ctx)
+	// 采样坐席状态一次批量读取，避免 500 次 HGETALL 往返（审计 038）
+	agentStates, err := e.agentStatesByNos(ctx, agentNos)
+	if err != nil {
+		return ov, err
+	}
 	for _, agentNo := range agentNos {
-		st, err := e.GetAgentState(ctx, agentNo)
-		if err != nil || st == nil {
+		st, ok := agentStates[agentNo]
+		if !ok {
 			continue
 		}
 		ov.Agents = append(ov.Agents, *st)

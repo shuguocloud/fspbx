@@ -99,6 +99,12 @@ func (e *Engine) DailyCounters(ctx context.Context, queueNo string) (QueueCounte
 		return out, err
 	}
 
+	return queueCountersFromHash(m), nil
+}
+
+// queueCountersFromHash 把当日统计 HASH 解析为计数结构，供批量统计复用（审计 038）。
+func queueCountersFromHash(m map[string]string) QueueCounters {
+	var out QueueCounters
 	out.Offered, _ = strconv.ParseInt(m[statFieldOffered], 10, 64)
 	out.Answered, _ = strconv.ParseInt(m[statFieldAnswered], 10, 64)
 	out.Abandoned, _ = strconv.ParseInt(m[statFieldAbandoned], 10, 64)
@@ -106,5 +112,5 @@ func (e *Engine) DailyCounters(ctx context.Context, queueNo string) (QueueCounte
 	out.SLAHits, _ = strconv.ParseInt(m[statFieldSLAHits], 10, 64)
 	out.TalkMsSum, _ = strconv.ParseInt(m[statFieldTalkMsSum], 10, 64)
 
-	return out, nil
+	return out
 }

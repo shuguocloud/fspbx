@@ -73,3 +73,113 @@ func TestAgentRuntimeBatch(t *testing.T) {
 		t.Fatal("离线坐席不应被批量同步创建运行态")
 	}
 }
+
+// TestQueueStatBatchCounts 覆盖审计 038：批量统计与单队列统计口径一致，
+// 坐席状态一次批量读取后仍正确区分 空闲/通话中/暂停。
+func TestQueueStatBatchCounts(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	states := []AgentState{
+		{AgentNo: "a1", Status: StatusIdle},
+		{AgentNo: "a2", Status: StatusBusy},
+		{AgentNo: "a3", Status: StatusPaused},
+	}
+	for _, st := range states {
+		if err := e.SetAgentState(ctx, st); err != nil {
+			t.Fatalf("set agent %s: %v", st.AgentNo, err)
+		}
+		if err := e.AddAgentToQueue(ctx, "q1", st.AgentNo); err != nil {
+			t.Fatalf("add agent %s: %v", st.AgentNo, err)
+		}
+	}
+	if err := e.RegisterQueue(ctx, "q1"); err != nil {
+		t.Fatalf("register queue: %v", err)
+	}
+	if err := e.SetQueueSkills(ctx, "q1", []QueueSkill{{SkillKey: "en", MinLevel: 3}}); err != nil {
+		t.Fatalf("set skills: %v", err)
+	}
+	if err := e.SetQueueRoutes(ctx, "q1", []QueueRoute{{GroupKey: "g1", Priority: 2}}); err != nil {
+		t.Fatalf("set routes: %v", err)
+	}
+	if _, err := e.Enqueue(ctx, "q1", "call-1", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	batch, err := e.queueStatBatch(ctx, []string{"q1"})
+	if err != nil {
+		t.Fatalf("queueStatBatch: %v", err)
+	}
+	stat, ok := batch["q1"]
+	if !ok {
+		t.Fatal("批量统计缺少 q1")
+	}
+	if stat.Waiting != 1 || stat.Agents != 3 {
+		t.Fatalf("排队/坐席数不正确: waiting=%d agents=%d", stat.Waiting, stat.Agents)
+	}
+	if stat.ReadyAgents != 1 || stat.BusyAgents != 1 || stat.PausedAgents != 1 {
+		t.Fatalf("坐席状态分布不正确: ready=%d busy=%d paused=%d",
+			stat.ReadyAgents, stat.BusyAgents, stat.PausedAgents)
+	}
+	if len(stat.Skills) != 1 || stat.Skills[0].SkillKey != "en" || stat.Skills[0].MinLevel != 3 {
+		t.Fatalf("技能要求未解析: %+v", stat.Skills)
+	}
+	if len(stat.Routes) != 1 || stat.Routes[0].GroupKey != "g1" {
+		t.Fatalf("技能路由未解析: %+v", stat.Routes)
+	}
+
+	// 单队列入口复用同一批量实现，结果应一致
+	single, err := e.QueueStat(ctx, "q1")
+	if err != nil {
+		t.Fatalf("QueueStat: %v", err)
+	}
+	if single.Waiting != stat.Waiting || single.Agents != stat.Agents ||
+		single.ReadyAgents != stat.ReadyAgents || single.BusyAgents != stat.BusyAgents {
+		t.Fatalf("单队列统计与批量统计不一致: %+v vs %+v", single, stat)
+	}
+}
+
+// TestRemoveWaitingByCallTrack 覆盖审计 038：RemoveWaiting 按呼叫跟踪定位队列，
+// 命中后即返回，不再全量扫描所有队列。
+func TestRemoveWaitingByCallTrack(t *testing.T) {
+	e, ctx, _ := newTestEngine(t)
+
+	if err := e.RegisterQueue(ctx, "q1"); err != nil {
+		t.Fatalf("register queue: %v", err)
+	}
+	if _, err := e.Enqueue(ctx, "q1", "call-x", "1001"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	removed, err := e.RemoveWaiting(ctx, "call-x")
+	if err != nil {
+		t.Fatalf("RemoveWaiting: %v", err)
+	}
+	if removed["q1"] != 1 {
+		t.Fatalf("应按跟踪记录移除 q1 的等待成员: %+v", removed)
+	}
+	if calls, err := e.WaitingCalls(ctx, "q1", 10); err != nil || len(calls) != 0 {
+		t.Fatalf("等待队列应已清空: %+v err=%v", calls, err)
+	}
+}
+
+// TestQueueHashParsers 纯函数口径：HASH → 有序切片/计数解析。
+func TestQueueHashParsers(t *testing.T) {
+	skills := queueSkillsFromHash(map[string]string{"en": "3", "fr": "5"})
+	if len(skills) != 2 || skills[0].SkillKey != "en" || skills[1].MinLevel != 5 {
+		t.Fatalf("技能解析不正确: %+v", skills)
+	}
+
+	routes := queueRoutesFromHash(map[string]string{"g2": "9", "g1": "2"})
+	if len(routes) != 2 || routes[0].GroupKey != "g1" || routes[1].Priority != 9 {
+		t.Fatalf("路由解析不正确: %+v", routes)
+	}
+
+	counters := queueCountersFromHash(map[string]string{
+		statFieldOffered: "10", statFieldAnswered: "4", statFieldAbandoned: "6",
+		statFieldWaitMsSum: "8000", statFieldSLAHits: "3", statFieldTalkMsSum: "120000",
+	})
+	if counters.Offered != 10 || counters.Answered != 4 || counters.Abandoned != 6 ||
+		counters.WaitMsSum != 8000 || counters.SLAHits != 3 || counters.TalkMsSum != 120000 {
+		t.Fatalf("累计计数解析不正确: %+v", counters)
+	}
+}
