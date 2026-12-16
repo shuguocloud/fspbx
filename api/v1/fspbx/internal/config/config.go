@@ -131,6 +131,16 @@ type Config struct {
 		UuidPattern string `json:",optional"`
 	}
 
+	// Export 异步导出中心（审计 075）：任务后台生成 CSV 后落盘，前端轮询状态再下载。
+	Export struct {
+		// Dir 导出文件落盘目录（相对路径按进程工作目录解析）
+		Dir string `json:",default=data/exports"`
+		// KeepDays 任务记录与导出文件保留天数，过期由后台协程清理
+		KeepDays int64 `json:",default=7"`
+		// MaxConcurrent 同时生成的导出任务数
+		MaxConcurrent int64 `json:",default=2"`
+	}
+
 	Locate           string `json:",default=en,options=en|zh-CN"`
 	CorsAllowOrigins []string
 }

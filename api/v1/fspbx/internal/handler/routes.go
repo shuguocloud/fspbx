@@ -14,6 +14,7 @@ import (
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
+	export "fspbx/api/v1/fspbx/internal/handler/export"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
 	fs "fspbx/api/v1/fspbx/internal/handler/fs"
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
@@ -238,6 +239,28 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodGet,
 				Path:    "/api/v1/stats/traffic/export",
 				Handler: traffic.TrafficExportHandler(serverCtx),
+			},
+		},
+	)
+
+	// 异步导出中心（审计 075）：建任务 → 后台生成 → 轮询状态 → 下载；
+	// 原同步导出接口（/cdrs/export、/stats/traffic/export）保留兼容。
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodPost,
+				Path:    "/api/v1/exports",
+				Handler: export.CreateExportTaskHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/exports",
+				Handler: export.ListExportTasksHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/exports/:taskNo/download",
+				Handler: export.DownloadExportTaskHandler(serverCtx),
 			},
 		},
 	)

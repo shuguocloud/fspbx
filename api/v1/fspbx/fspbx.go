@@ -51,6 +51,10 @@ func main() {
 	ctx.StatAgg.Start(context.Background())
 	defer ctx.StatAgg.Stop()
 
+	// 导出中心：后台生成异步导出任务、清理过期文件（审计 075）
+	ctx.ExportTasks.Start(context.Background())
+	defer ctx.ExportTasks.Stop()
+
 	// 全局中间件：请求日志 + 客户端信息透传
 	server.Use(func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {

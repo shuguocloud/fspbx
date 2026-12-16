@@ -69,6 +69,15 @@ func (s *CdrService) NormalizeQuery(q *repo.CdrQuery) error {
 	return normalizeRange(q)
 }
 
+// Count 统计命中话单总数，供异步导出任务计算进度（审计 075）。
+func (s *CdrService) Count(ctx context.Context, q repo.CdrQuery) (int64, error) {
+	if err := normalizeRange(&q); err != nil {
+		return 0, err
+	}
+
+	return s.repo.Count(ctx, q)
+}
+
 // Each 按 end_stamp 倒序分批遍历命中话单，供流式导出使用。
 func (s *CdrService) Each(ctx context.Context, q repo.CdrQuery, batchSize int64, fn func([]model.Cdr) error) error {
 	if err := normalizeRange(&q); err != nil {

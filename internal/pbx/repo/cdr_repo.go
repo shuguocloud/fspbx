@@ -174,6 +174,18 @@ func (r *CdrRepo) List(ctx context.Context, q CdrQuery) ([]model.Cdr, int64, err
 	return rows, total, nil
 }
 
+// Count 统计命中话单数（只读计数，供导出任务计算进度）。
+func (r *CdrRepo) Count(ctx context.Context, q CdrQuery) (int64, error) {
+	cond, args := buildCdrWhere(q)
+
+	var total int64
+	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM cdr"+cond, args...); err != nil {
+		return 0, err
+	}
+
+	return total, nil
+}
+
 // Each 按 end_stamp 倒序分批遍历命中话单，供流式导出使用，避免一次载入全量。
 // v1.45.8 改用 (end_stamp DESC, uuid ASC) 双键游标，替代 LIMIT/OFFSET 深分页。
 func (r *CdrRepo) Each(ctx context.Context, q CdrQuery, batchSize int64, fn func([]model.Cdr) error) error {

@@ -82,6 +82,8 @@ type ServiceContext struct {
 	TrafficService *service.TrafficService
 	// StatAgg 话务日汇总定时任务（审计 047）
 	StatAgg *service.StatAggregator
+	// ExportTasks 异步导出中心（审计 075）：任务落库 + 后台生成 CSV + 下载
+	ExportTasks *service.ExportTaskService
 	AgentService     *service.AgentService
 	QueueService     *service.QueueService
 	// P3-3：队列溢出规则
@@ -257,6 +259,13 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		logx.Error("xml_curl access control not configured (XmlCurl.Token / XmlCurl.AllowedIPs empty), all xml_curl requests will be rejected with 403")
 	}
 
+	// 话务统计与导出中心共用日汇总仓储、Cdr/Traffic 服务（审计 047/075）
+	statRepo := repo.NewStatRepo(store)
+	cdrService := service.NewCdrService(cdrRepo)
+	trafficService := service.NewTrafficService(trafficRepo, statRepo)
+	exportTaskService := service.NewExportTaskService(repo.NewExportTaskRepo(store), cdrService, trafficService,
+		c.Export.Dir, c.Export.KeepDays, c.Export.MaxConcurrent)
+
 	return &ServiceContext{
 		Config:    c,
 		CommonRpc: newCommonRpc(c.CommonRpc),
@@ -286,7 +295,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		GatewayService:   service.NewGatewayService(extensionRepo, eslClient),
 		LcrService:       service.NewLcrService(lcrRepo, eslClient),
 		TransferService:  service.NewTransferService(transferRepo, extensionRepo, queueRepo, eslClient),
-		CdrService:       service.NewCdrService(cdrRepo),
+		CdrService:       cdrService,
 		XmlConfigService: xmlConfigService,
 		DialplanService:  service.NewDialplanService(xmlConfigService),
 		DeviceService:    service.NewDeviceService(deviceRepo, extensionRepo),
@@ -313,8 +322,9 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			UuidPattern: c.Recording.UuidPattern,
 		}),
 		IvrService:       service.NewIvrService(ivrRepo, queueRepo, extensionRepo, xmlConfigRepo, eslClient, c.Ivr.QueueEntryPrefix),
-		TrafficService:   service.NewTrafficService(trafficRepo, repo.NewStatRepo(store)),
-		StatAgg:          service.NewStatAggregator(repo.NewStatRepo(store)),
+		TrafficService:   trafficService,
+		StatAgg:          service.NewStatAggregator(statRepo),
+		ExportTasks:      exportTaskService,
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 
 		Acd:        acdEngine,

@@ -116,6 +116,16 @@ Provisioning:
   SipServer: 127.0.0.1
   SipPort: 5060
 
+# 异步导出中心（审计 075）：话单/话务统计导出改为「建任务 → 后台生成 → 下载」，
+# 避免大跨度导出长时间占用 HTTP 连接；同步导出接口仍保留。
+Export:
+  # 导出文件落盘目录（相对路径按进程工作目录解析），需保证进程有写权限
+  Dir: data/exports
+  # 任务记录与文件保留天数，过期由后台协程删除
+  KeepDays: 7
+  # 同时生成的导出任务数
+  MaxConcurrent: 2
+
 # 录音管理：只读扫描录音目录（不建表），文件名去扩展名后作为关联话单 UUID
 Recording:
   Enabled: true

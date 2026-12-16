@@ -79,6 +79,10 @@ func requiredRank(method, path string) int {
 	if path == "/api/v1/stats/traffic/export" {
 		return rankOperator
 	}
+	// 导出中心下载：导出文件含客户话单，与同步导出口径一致（审计 075）
+	if strings.HasPrefix(path, "/api/v1/exports/") && strings.HasSuffix(path, "/download") {
+		return rankOperator
+	}
 	// 录音含客户语音，下载要求 operator 及以上；列表保持 viewer 只读。
 	if path == "/api/v1/recordings/download" {
 		return rankOperator
