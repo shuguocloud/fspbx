@@ -200,6 +200,91 @@ func (r *SkillRepo) AgentSkillMap(ctx context.Context, agentNo string) (map[stri
 	return out, nil
 }
 
+// AgentSkillMaps 批量返回坐席技能（agent_no → skill_key → level）。
+// 技能组成员变更时用一次批量查询替代逐人查询（审计 070）。
+func (r *SkillRepo) AgentSkillMaps(ctx context.Context, agentNos []string) (map[string]map[string]int64, error) {
+	out := make(map[string]map[string]int64, len(agentNos))
+	if len(agentNos) == 0 {
+		return out, nil
+	}
+
+	const batchSize = 500
+	for start := 0; start < len(agentNos); start += batchSize {
+		end := start + batchSize
+		if end > len(agentNos) {
+			end = len(agentNos)
+		}
+		chunk := agentNos[start:end]
+
+		placeholders := make([]string, 0, len(chunk))
+		args := make([]interface{}, 0, len(chunk))
+		for _, agentNo := range chunk {
+			placeholders = append(placeholders, "?")
+			args = append(args, agentNo)
+		}
+
+		var rows []struct {
+			AgentNo  string `db:"agent_no"`
+			SkillKey string `db:"skill_key"`
+			Level    int64  `db:"level"`
+		}
+		if err := r.conn.QueryRowsCtx(ctx, &rows,
+			"SELECT agent_no, skill_key, level FROM pbx_agent_skill WHERE agent_no IN ("+
+				strings.Join(placeholders, ", ")+")", args...); err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			m, ok := out[row.AgentNo]
+			if !ok {
+				m = make(map[string]int64)
+				out[row.AgentNo] = m
+			}
+			m[row.SkillKey] = row.Level
+		}
+	}
+
+	return out, nil
+}
+
+// AgentGroupKeysBatch 批量返回坐席所属技能组（agent_no → group_key 列表）。
+func (r *SkillRepo) AgentGroupKeysBatch(ctx context.Context, agentNos []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(agentNos))
+	if len(agentNos) == 0 {
+		return out, nil
+	}
+
+	const batchSize = 500
+	for start := 0; start < len(agentNos); start += batchSize {
+		end := start + batchSize
+		if end > len(agentNos) {
+			end = len(agentNos)
+		}
+		chunk := agentNos[start:end]
+
+		placeholders := make([]string, 0, len(chunk))
+		args := make([]interface{}, 0, len(chunk))
+		for _, agentNo := range chunk {
+			placeholders = append(placeholders, "?")
+			args = append(args, agentNo)
+		}
+
+		var rows []struct {
+			AgentNo  string `db:"agent_no"`
+			GroupKey string `db:"group_key"`
+		}
+		if err := r.conn.QueryRowsCtx(ctx, &rows,
+			"SELECT agent_no, group_key FROM pbx_agent_skill_group WHERE agent_no IN ("+
+				strings.Join(placeholders, ", ")+") ORDER BY agent_no ASC, group_key ASC", args...); err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.AgentNo] = append(out[row.AgentNo], row.GroupKey)
+		}
+	}
+
+	return out, nil
+}
+
 // FindAgentSkill 查询单条坐席技能。
 func (r *SkillRepo) FindAgentSkill(ctx context.Context, agentNo, skillKey string) (*model.PbxAgentSkill, error) {
 	var row model.PbxAgentSkill

@@ -968,6 +968,56 @@ func (e *Engine) UpdateAgentGroups(ctx context.Context, agentNo string, groups [
 	return e.SetAgentState(ctx, *st)
 }
 
+// AgentRuntimeBatch 批量刷新多个在线坐席的技能与技能组（离线坐席跳过）。
+// 逐个 GetAgentState+SetAgentState 会退化成 O(坐席数) 次往返，
+// 这里用两段 Pipeline 完成「存在性判断 + HSET」（审计 070）。
+func (e *Engine) AgentRuntimeBatch(ctx context.Context, agentNos []string,
+	skills map[string]map[string]int64, groups map[string][]string) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if len(agentNos) == 0 {
+		return nil
+	}
+
+	for start := 0; start < len(agentNos); start += agentStatesScanBatch {
+		end := start + agentStatesScanBatch
+		if end > len(agentNos) {
+			end = len(agentNos)
+		}
+		batch := agentNos[start:end]
+
+		existsCmds := make([]*goredis.IntCmd, len(batch))
+		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+			for i, agentNo := range batch {
+				existsCmds[i] = pipe.Exists(ctx, e.agentKey(agentNo))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+
+		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+			for i, agentNo := range batch {
+				n, err := existsCmds[i].Result()
+				if err != nil || n == 0 {
+					// 离线坐席没有运行态 HASH，HSET 会凭空造 key，必须跳过
+					continue
+				}
+				pipe.HSet(ctx, e.agentKey(agentNo), map[string]interface{}{
+					"skills": encodeSkills(skills[agentNo]),
+					"groups": encodeGroups(groups[agentNo]),
+				})
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // SetQueueRoutes 覆盖式写入队列技能路由（空集合表示清除）。
 func (e *Engine) SetQueueRoutes(ctx context.Context, queueNo string, routes []QueueRoute) error {
 	if err := e.available(); err != nil {

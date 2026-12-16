@@ -10,6 +10,7 @@ import (
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 
+	"github.com/shuguocloud/go-zero/core/logx"
 	"github.com/shuguocloud/go-zero/core/stores/sqlx"
 )
 
@@ -60,6 +61,27 @@ func (s *SkillService) syncAgentAll(ctx context.Context, agentNo string) {
 	_ = s.acd.UpdateAgentGroups(ctx, agentNo, groups)
 }
 
+// syncAgentsRuntime 批量刷新多个坐席的 Engine 运行态：技能/技能组各一次批量查询，
+// 再用 Pipeline 一次写入，避免组内几十上百人时串行往返（审计 070）。
+func (s *SkillService) syncAgentsRuntime(ctx context.Context, agentNos []string) {
+	if s.acd == nil || !s.acd.Enabled() || len(agentNos) == 0 {
+		return
+	}
+	skills, err := s.skillRepo.AgentSkillMaps(ctx, agentNos)
+	if err != nil {
+		logx.WithContext(ctx).Errorf("[skill] batch load agent skills err=%v agents=%d", err, len(agentNos))
+		return
+	}
+	groups, err := s.skillRepo.AgentGroupKeysBatch(ctx, agentNos)
+	if err != nil {
+		logx.WithContext(ctx).Errorf("[skill] batch load agent groups err=%v agents=%d", err, len(agentNos))
+		return
+	}
+	if err := s.acd.AgentRuntimeBatch(ctx, agentNos, skills, groups); err != nil {
+		logx.WithContext(ctx).Errorf("[skill] batch sync agent runtime err=%v agents=%d", err, len(agentNos))
+	}
+}
+
 // syncGroupMembers 技能组成员变更后，批量刷新组内所有坐席的 Engine 运行态。
 func (s *SkillService) syncGroupMembers(ctx context.Context, groupKey string) {
 	if s.acd == nil || !s.acd.Enabled() {
@@ -67,11 +89,10 @@ func (s *SkillService) syncGroupMembers(ctx context.Context, groupKey string) {
 	}
 	agents, err := s.skillRepo.ListGroupAgentNos(ctx, groupKey)
 	if err != nil {
+		logx.WithContext(ctx).Errorf("[skill] list group agents err=%v group=%s", err, groupKey)
 		return
 	}
-	for _, agentNo := range agents {
-		s.syncAgentAll(ctx, agentNo)
-	}
+	s.syncAgentsRuntime(ctx, agents)
 }
 
 // syncQueueSkills 队列技能变更后刷新 Engine 运行态（覆盖式写入）。
