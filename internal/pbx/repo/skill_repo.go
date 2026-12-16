@@ -362,6 +362,31 @@ func (r *SkillRepo) ListQueueSkills(ctx context.Context, queueNo string) ([]Queu
 	return rows, nil
 }
 
+// ListQueueSkillsByQueues 批量查询多个队列的技能要求（技能画像避免逐队列查询，审计 023）。
+func (r *SkillRepo) ListQueueSkillsByQueues(ctx context.Context, queueNos []string) ([]QueueSkillItem, error) {
+	out := make([]QueueSkillItem, 0, len(queueNos)*2)
+	err := inChunks(queueNos, func(placeholders string, args []interface{}) error {
+		var rows []QueueSkillItem
+		if err := r.conn.QueryRowsCtx(ctx, &rows,
+			`SELECT q.id, q.queue_no, q.skill_key, COALESCE(k.name, '') AS skill_name,
+			        q.min_level, COALESCE(k.enabled, 0) AS enabled, q.updated_at
+			   FROM pbx_queue_skill q
+			   LEFT JOIN pbx_skill k ON k.skill_key = q.skill_key
+			  WHERE q.queue_no IN (`+placeholders+`)
+			  ORDER BY q.queue_no ASC, q.skill_key ASC`, args...); err != nil {
+			return err
+		}
+		out = append(out, rows...)
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 // QueueSkillMap 返回队列「技能标识 → 最低等级」，供 ACD 撮合使用。
 func (r *SkillRepo) QueueSkillMap(ctx context.Context, queueNo string) (map[string]int64, error) {
 	var rows []struct {
@@ -600,6 +625,31 @@ func (r *SkillRepo) ListGroupItems(ctx context.Context, groupKey string) ([]Skil
 	}
 
 	return rows, nil
+}
+
+// ListGroupItemsByGroups 批量查询多个技能组的成员技能（技能画像避免逐组查询，审计 023）。
+func (r *SkillRepo) ListGroupItemsByGroups(ctx context.Context, groupKeys []string) ([]SkillGroupItemView, error) {
+	out := make([]SkillGroupItemView, 0, len(groupKeys)*2)
+	err := inChunks(groupKeys, func(placeholders string, args []interface{}) error {
+		var rows []SkillGroupItemView
+		if err := r.conn.QueryRowsCtx(ctx, &rows,
+			`SELECT i.id, i.group_key, i.skill_key, COALESCE(k.name, '') AS skill_name,
+			        i.default_level, COALESCE(k.enabled, 0) AS enabled, i.updated_at
+			   FROM pbx_skill_group_item i
+			   LEFT JOIN pbx_skill k ON k.skill_key = i.skill_key
+			  WHERE i.group_key IN (`+placeholders+`)
+			  ORDER BY i.group_key ASC, i.skill_key ASC`, args...); err != nil {
+			return err
+		}
+		out = append(out, rows...)
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 // FindGroupItem 查询组成员技能。
@@ -844,6 +894,31 @@ func (r *SkillRepo) ListQueueRoutes(ctx context.Context, queueNo string) ([]Queu
 	return rows, nil
 }
 
+// ListQueueRoutesByQueues 批量查询多个队列的技能路由（技能画像避免逐队列查询，审计 023）。
+func (r *SkillRepo) ListQueueRoutesByQueues(ctx context.Context, queueNos []string) ([]QueueSkillRouteView, error) {
+	out := make([]QueueSkillRouteView, 0, len(queueNos))
+	err := inChunks(queueNos, func(placeholders string, args []interface{}) error {
+		var rows []QueueSkillRouteView
+		if err := r.conn.QueryRowsCtx(ctx, &rows,
+			`SELECT rt.id, rt.queue_no, rt.group_key, COALESCE(g.name, '') AS group_name,
+			        rt.priority, rt.enabled, rt.updated_at
+			   FROM pbx_queue_skill_route rt
+			   LEFT JOIN pbx_skill_group g ON g.group_key = rt.group_key
+			  WHERE rt.queue_no IN (`+placeholders+`)
+			  ORDER BY rt.queue_no ASC, rt.priority ASC, rt.group_key ASC`, args...); err != nil {
+			return err
+		}
+		out = append(out, rows...)
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 // FindQueueRoute 查询队列技能路由。
 func (r *SkillRepo) FindQueueRoute(ctx context.Context, queueNo, groupKey string) (*model.PbxQueueSkillRoute, error) {
 	var row model.PbxQueueSkillRoute
@@ -924,4 +999,32 @@ func (r *SkillRepo) QueueNosByGroup(ctx context.Context, groupKey string) ([]str
 	err := r.conn.QueryRowsCtx(ctx, &out,
 		"SELECT DISTINCT queue_no FROM pbx_queue_skill_route WHERE group_key = ?", groupKey)
 	return out, err
+}
+
+// inChunks 把标识列表按 500 分片，逐片回调生成 IN (?, ...) 占位符与参数，避免超长 SQL 与参数上限。
+func inChunks(keys []string, fn func(placeholders string, args []interface{}) error) error {
+	if len(keys) == 0 {
+		return nil
+	}
+
+	const batchSize = 500
+	for start := 0; start < len(keys); start += batchSize {
+		end := start + batchSize
+		if end > len(keys) {
+			end = len(keys)
+		}
+		chunk := keys[start:end]
+
+		placeholders := make([]string, 0, len(chunk))
+		args := make([]interface{}, 0, len(chunk))
+		for _, key := range chunk {
+			placeholders = append(placeholders, "?")
+			args = append(args, key)
+		}
+		if err := fn(strings.Join(placeholders, ", "), args); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

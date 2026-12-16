@@ -1402,48 +1402,55 @@ func (s *SkillService) GetSkillUtilization(ctx context.Context) (*SkillUtilizati
 	}
 	skillReqs := make(map[string][]queueReq) // skillKey → 队列需求列表
 
-	for _, qNo := range allQueues {
-		// 直接技能
-		qSkills, _ := s.skillRepo.ListQueueSkills(ctx, qNo)
-		for _, sk := range qSkills {
-			reqs := skillReqs[sk.SkillKey]
-			found := false
-			for i, r := range reqs {
-				if r.queueNo == qNo {
-					if sk.MinLevel > r.minLevel {
-						reqs[i].minLevel = sk.MinLevel
-					}
-					found = true
-					break
-				}
-			}
-			if !found {
-				reqs = append(reqs, queueReq{queueNo: qNo, minLevel: sk.MinLevel})
-			}
-			skillReqs[sk.SkillKey] = reqs
+	// 批量取队列技能/路由/组成员，避免逐队列 N+1 查询（审计 023）
+	qSkills, err := s.skillRepo.ListQueueSkillsByQueues(ctx, allQueues)
+	if err != nil {
+		return nil, err
+	}
+	routes, err := s.skillRepo.ListQueueRoutesByQueues(ctx, allQueues)
+	if err != nil {
+		return nil, err
+	}
+	groupKeys := make([]string, 0, len(routes))
+	seenGroup := make(map[string]bool, len(routes))
+	for _, rt := range routes {
+		if seenGroup[rt.GroupKey] {
+			continue
 		}
+		seenGroup[rt.GroupKey] = true
+		groupKeys = append(groupKeys, rt.GroupKey)
+	}
+	groupItems, err := s.skillRepo.ListGroupItemsByGroups(ctx, groupKeys)
+	if err != nil {
+		return nil, err
+	}
+	itemsByGroup := make(map[string][]repo.SkillGroupItemView, len(groupKeys))
+	for _, item := range groupItems {
+		itemsByGroup[item.GroupKey] = append(itemsByGroup[item.GroupKey], item)
+	}
 
-		// 路由展开
-		routes, _ := s.skillRepo.ListQueueRoutes(ctx, qNo)
-		for _, r := range routes {
-			items, _ := s.skillRepo.ListGroupItems(ctx, r.GroupKey)
-			for _, gi := range items {
-				reqs := skillReqs[gi.SkillKey]
-				found := false
-				for i, rr := range reqs {
-					if rr.queueNo == qNo {
-						if gi.DefaultLevel > rr.minLevel {
-							reqs[i].minLevel = gi.DefaultLevel
-						}
-						found = true
-						break
-					}
+	mergeReq := func(skillKey, queueNo string, minLevel int64) {
+		reqs := skillReqs[skillKey]
+		for i := range reqs {
+			if reqs[i].queueNo == queueNo {
+				if minLevel > reqs[i].minLevel {
+					reqs[i].minLevel = minLevel
 				}
-				if !found {
-					reqs = append(reqs, queueReq{queueNo: qNo, minLevel: gi.DefaultLevel})
-				}
-				skillReqs[gi.SkillKey] = reqs
+				skillReqs[skillKey] = reqs
+				return
 			}
+		}
+		skillReqs[skillKey] = append(reqs, queueReq{queueNo: queueNo, minLevel: minLevel})
+	}
+
+	// 直接技能
+	for _, sk := range qSkills {
+		mergeReq(sk.SkillKey, sk.QueueNo, sk.MinLevel)
+	}
+	// 路由展开
+	for _, rt := range routes {
+		for _, gi := range itemsByGroup[rt.GroupKey] {
+			mergeReq(gi.SkillKey, rt.QueueNo, gi.DefaultLevel)
 		}
 	}
 

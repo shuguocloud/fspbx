@@ -127,6 +127,7 @@ func (r *LcrRepo) List(ctx context.Context, q LcrQuery) ([]model.FsLcrRule, int6
 
 // Probe 按号码做最长前缀匹配，返回命中的候选网关顺序。
 // 与 mod_lcr_mysql 选路口径一致：LENGTH(prefix) DESC, priority ASC, rate ASC, weight DESC。
+// 条件写成 prefix = LEFT(?, LENGTH(prefix))，避免 `? LIKE CONCAT(prefix,'%')` 把列包进函数导致前缀索引失效（审计 023）。
 func (r *LcrRepo) Probe(ctx context.Context, profile, number string, limit int64) ([]model.FsLcrRule, error) {
 	if profile == "" {
 		profile = "default"
@@ -135,7 +136,7 @@ func (r *LcrRepo) Probe(ctx context.Context, profile, number string, limit int64
 	var rows []model.FsLcrRule
 	err := r.conn.QueryRowsCtx(ctx, &rows,
 		"SELECT "+lcrColumns+" FROM fs_lcr_rule"+
-			" WHERE enabled = 1 AND lcr_profile = ? AND ? LIKE CONCAT(prefix, '%')"+
+			" WHERE enabled = 1 AND lcr_profile = ? AND prefix = LEFT(?, LENGTH(prefix))"+
 			" AND (effective_from IS NULL OR effective_from <= ?)"+
 			" AND (effective_to IS NULL OR effective_to >= ?)"+
 			" ORDER BY LENGTH(prefix) DESC, priority ASC, rate ASC, weight DESC LIMIT ?",
