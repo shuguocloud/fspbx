@@ -74,8 +74,8 @@ func isWhitelisted(path string) bool {
 		return true
 	case "/xml_curl":
 		return true
-	// 坐席 WS：浏览器 WebSocket API 无法带 Authorization 头，token 走 query，
-	// 由 handler 内部自行校验 JWT。
+	// 坐席 WS：浏览器 WebSocket API 无法带 Authorization 头，改为校验
+	// POST /api/v1/ws/agent/ticket 签发的一次性票据（审计 FE-002）。
 	case "/api/v1/ws/agent":
 		return true
 	}

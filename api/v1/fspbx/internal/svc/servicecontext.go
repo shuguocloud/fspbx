@@ -88,6 +88,8 @@ type ServiceContext struct {
 	Acd        *acd.Engine
 	AgentHub   *ws.Hub
 	Dispatcher *acdbridge.Dispatcher
+	// WSTickets 坐席 WS 一次性票据存储（审计 FE-002）：避免长期 JWT 出现在 WS URL
+	WSTickets *ws.TicketStore
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
@@ -280,7 +282,25 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Acd:        acdEngine,
 		AgentHub:   agentHub,
 		Dispatcher: dispatcher,
+		WSTickets:  ws.NewTicketStore(newWSTicketRedis(c)),
 	}
+}
+
+// newWSTicketRedis 为 WS 一次性票据单独准备 Redis 客户端。
+// 票据与 ACD 运行态解耦：ACD 未启用时也要能签发（否则坐席工具条无法连接），
+// 未配置 CacheRedis 时返回 nil，由 TicketStore 降级并在接口层给出明确错误。
+func newWSTicketRedis(c config.Config) *redis.Redis {
+	if len(c.CacheRedis) == 0 {
+		return nil
+	}
+
+	rds, err := redis.NewRedis(c.CacheRedis[0].RedisConf)
+	if err != nil {
+		logx.Errorf("init ws ticket redis failed: %v", err)
+		return nil
+	}
+
+	return rds
 }
 
 // newCommonRpc 创建 common RPC 客户端。

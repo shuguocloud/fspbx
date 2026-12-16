@@ -507,6 +507,8 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 	engine.AddRoutes(
 		[]rest.Route{
 			{Method: http.MethodGet, Path: "/api/v1/ws/agent", Handler: agentws.AgentWSHandler(serverCtx)},
+			// 一次性 WS 票据（审计 FE-002）：WS URL 只带 30s ticket，不再带长期 JWT
+			{Method: http.MethodPost, Path: "/api/v1/ws/agent/ticket", Handler: agentws.AgentWSTicketHandler(serverCtx)},
 		},
 	)
 
