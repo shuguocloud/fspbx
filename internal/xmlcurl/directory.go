@@ -5,6 +5,9 @@ package xmlcurl
 import (
 	"context"
 	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
 	"strings"
 
 	"fspbx/internal/pbx/repo"
@@ -111,7 +114,12 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 		if xmlData, ok, err := s.lookupTemplate(ctx, account, domainName); err != nil {
 			return "", false, err
 		} else if ok {
-			return wrapUserTemplate(xmlData, domainName), true, nil
+			wrapped, wrapErr := wrapUserTemplate(xmlData, domainName)
+			if wrapErr != nil {
+				logx.WithContext(ctx).Errorf("[xmlcurl] template %s@%s rejected: %v", account, domainName, wrapErr)
+				return "", false, wrapErr
+			}
+			return wrapped, true, nil
 		}
 	}
 
@@ -171,7 +179,12 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 		return "", false, nil
 	}
 
-	return wrapSectionTemplate(section, cfg.XmlData), true, nil
+	wrapped, err := wrapSectionTemplate(section, cfg.XmlData)
+	if err != nil {
+		return "", false, err
+	}
+
+	return wrapped, true, nil
 }
 
 func (s *DirectoryService) lookupTemplate(ctx context.Context, account, domain string) (string, bool, error) {
@@ -281,11 +294,15 @@ func buildDirectoryXML(account, password, domain string) (string, error) {
 }
 
 // wrapSectionTemplate 将 fs_xml_config 中存储的任意 section 片段包装成完整 document。
-// 若模板本身已是完整 document，则原样返回。
-func wrapSectionTemplate(section, xmlData string) string {
+// 若模板本身已是完整 document，则原样返回；模板结构非法时返回错误（审计 062）。
+func wrapSectionTemplate(section, xmlData string) (string, error) {
+	whole, err := validateTemplate(xmlData)
+	if err != nil {
+		return "", err
+	}
 	trimmed := strings.TrimSpace(xmlData)
-	if strings.Contains(trimmed, "<document") {
-		return trimmed
+	if whole {
+		return trimmed, nil
 	}
 
 	var b strings.Builder
@@ -298,15 +315,19 @@ func wrapSectionTemplate(section, xmlData string) string {
 	b.WriteString(`</section>`)
 	b.WriteString(`</document>`)
 
-	return b.String()
+	return b.String(), nil
 }
 
 // wrapUserTemplate 将 fs_xml_config 中存储的 <user> 片段包装成完整 document。
-// 若模板本身已是完整 document，则原样返回。
-func wrapUserTemplate(xmlData, domain string) string {
+// 若模板本身已是完整 document，则原样返回；模板结构非法时返回错误（审计 062）。
+func wrapUserTemplate(xmlData, domain string) (string, error) {
+	whole, err := validateTemplate(xmlData, "user")
+	if err != nil {
+		return "", err
+	}
 	trimmed := strings.TrimSpace(xmlData)
-	if strings.Contains(trimmed, "<document") {
-		return trimmed
+	if whole {
+		return trimmed, nil
 	}
 
 	var b strings.Builder
@@ -323,5 +344,94 @@ func wrapUserTemplate(xmlData, domain string) string {
 	b.WriteString(`</section>`)
 	b.WriteString(`</document>`)
 
-	return b.String()
+	return b.String(), nil
+}
+
+// errTemplateInvalid fs_xml_config 模板结构非法。
+var errTemplateInvalid = errors.New("xml template invalid")
+
+// maxTemplateBytes 单个模板内容上限，避免超长内容拖垮解析。
+const maxTemplateBytes = 1 << 20
+
+// validateTemplate 校验模板 XML 结构，返回是否为整篇 <document>。
+//
+// 拼接式注入的根因是模板可以提前闭合外层节点：把片段包进合成根节点后交给 xml.Decoder，
+// 多余的 </section>、</document> 会造成标签不匹配而解析失败；DOCTYPE 等指令直接拒绝。
+// allowedRoots 非空时，顶层节点名必须落在白名单内（directory 模板只允许 <user>）。
+func validateTemplate(xmlData string, allowedRoots ...string) (bool, error) {
+	trimmed := strings.TrimSpace(xmlData)
+	if trimmed == "" {
+		return false, fmt.Errorf("%w: empty content", errTemplateInvalid)
+	}
+	if len(trimmed) > maxTemplateBytes {
+		return false, fmt.Errorf("%w: content too large (%d bytes)", errTemplateInvalid, len(trimmed))
+	}
+
+	// 合成根节点名故意不常见，避免与业务节点冲突
+	const wrapper = "fspbx-template-check"
+	dec := xml.NewDecoder(strings.NewReader("<" + wrapper + ">" + trimmed + "</" + wrapper + ">"))
+
+	depth := 0
+	roots := make([]string, 0, 4)
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: %v", errTemplateInvalid, err)
+		}
+
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if depth == 2 {
+				roots = append(roots, t.Name.Local)
+			}
+		case xml.EndElement:
+			depth--
+		case xml.Directive:
+			// DOCTYPE 等指令可引入外部实体，一律拒绝
+			return false, fmt.Errorf("%w: directive not allowed", errTemplateInvalid)
+		case xml.ProcInst:
+			if !strings.EqualFold(t.Target, "xml") {
+				return false, fmt.Errorf("%w: processing instruction %q not allowed", errTemplateInvalid, t.Target)
+			}
+		case xml.CharData:
+			if depth <= 1 && len(strings.TrimSpace(string(t))) > 0 {
+				return false, fmt.Errorf("%w: text outside elements", errTemplateInvalid)
+			}
+		}
+	}
+	if depth != 0 {
+		return false, fmt.Errorf("%w: unbalanced tags", errTemplateInvalid)
+	}
+	if len(roots) == 0 {
+		return false, fmt.Errorf("%w: no element", errTemplateInvalid)
+	}
+
+	// 整篇 <document> 只允许作为唯一顶层节点，否则会与外层包装叠加成双根
+	if roots[0] == "document" {
+		if len(roots) > 1 {
+			return false, fmt.Errorf("%w: document must be the only root node", errTemplateInvalid)
+		}
+		return true, nil
+	}
+
+	if len(allowedRoots) > 0 {
+		allowed := make(map[string]bool, len(allowedRoots))
+		for _, name := range allowedRoots {
+			allowed[name] = true
+		}
+		for _, name := range roots {
+			if name == "document" {
+				return false, fmt.Errorf("%w: document must be the only root node", errTemplateInvalid)
+			}
+			if !allowed[name] {
+				return false, fmt.Errorf("%w: unexpected root node <%s>", errTemplateInvalid, name)
+			}
+		}
+	}
+
+	return false, nil
 }
