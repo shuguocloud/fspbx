@@ -150,23 +150,29 @@ func (s *RecordingService) Resolve(relPath string) (string, os.FileInfo, error) 
 }
 
 // rootDir 返回校验通过的录音根目录绝对路径。
+// 未启用/未配置/目录不存在属于部署配置问题，返回 10503 并把原因写进 msg，
+// 避免前端只看到笼统的「参数错误」（audit 2026-12-17）。
 func (s *RecordingService) rootDir() (string, error) {
 	if !s.cfg.Enabled {
-		return "", ErrParam("RecordingService", "录音管理未启用（Recording.Enabled=false）")
+		return "", ErrServiceUnavailable("RecordingService.List",
+			"录音管理未启用，请设置 Recording.Enabled=true", "Recording.Enabled=false")
 	}
 
 	dir := strings.TrimSpace(s.cfg.Dir)
 	if dir == "" {
-		return "", ErrParam("RecordingService", "录音目录未配置（Recording.Dir）")
+		return "", ErrServiceUnavailable("RecordingService.List",
+			"录音目录未配置，请设置 Recording.Dir 指向 FreeSWITCH 录音目录", "Recording.Dir 为空")
 	}
 
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", ErrParam("RecordingService", "录音目录无效："+dir)
+		return "", ErrServiceUnavailable("RecordingService.List",
+			"录音目录无效："+dir, err.Error())
 	}
 	info, err := os.Stat(abs)
 	if err != nil || !info.IsDir() {
-		return "", ErrParam("RecordingService", "录音目录不存在："+abs)
+		return "", ErrServiceUnavailable("RecordingService.List",
+			"录音目录不存在："+abs, "请检查 Recording.Dir 与挂载")
 	}
 
 	return filepath.Clean(abs), nil

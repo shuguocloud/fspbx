@@ -96,6 +96,12 @@ func ErrNotFound(where, detail string) error {
 	return xerr.New(where, xerr.REUQES_PARAM_ERROR, "记录不存在", detail)
 }
 
+// ErrServiceUnavailable 依赖配置或外部条件不满足（不是用户输入错误）。
+// msg 会直接展示给用户，必须写明原因与处理办法；HTTP 层保持 200，由业务码 10503 承载语义。
+func ErrServiceUnavailable(where, msg, detail string) error {
+	return xerr.New(where, xerr.SERVICE_UNAVAILABLE_ERROR, msg, detail)
+}
+
 // ErrConflict 唯一约束冲突。
 func ErrConflict(where, detail string) error {
 	return xerr.New(where, xerr.REUQES_PARAM_ERROR, "记录已存在", detail)

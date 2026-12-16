@@ -32,10 +32,10 @@
 | 维度 | 数量 |
 |---|---|
 | 后端问题（BUG-BE） | 79（P0=3 / P1=15 / P2=34 / P3=27） |
-| 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
+| 前端问题（BUG-FE） | 20（P0=0 / P1=1 / P2=9 / P3=10） |
 | 未验证/决策缺口（GAP） | 8 |
-| 合计 | 106 |
-| 状态分布 | 已修复 97（后端 78 + 前端 19）/ 部分修复 0 / 暂缓 1（BUG-BE-064）/ 待修复 0 / 待验证 8（GAP-001~008；其中 GAP-003 密钥注入、GAP-007 真机联调已推进为「部分闭环」，待现场条件收尾） |
+| 合计 | 107 |
+| 状态分布 | 已修复 98（后端 78 + 前端 20）/ 部分修复 0 / 暂缓 1（BUG-BE-064）/ 待修复 0 / 待验证 8（GAP-001~008；其中 GAP-003 密钥注入、GAP-007 真机联调已推进为「部分闭环」，待现场条件收尾） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -179,6 +179,7 @@
 | BUG-FE-017 | 2026-12-16 | 前端 `src/api/index.ts:79-90` vs `372` | 新增登记 | extensions 路径直接插值，其他模块均 `encodeURIComponent` → 后续放开分机命名即出错 | 统一 `encodeURIComponent` | 编码规范 | 已修复（2026-12-16，含网关 contact/route 路径） |
 | BUG-FE-018 | 2026-12-16 | 前端 `package.json:8`、`vite.config.ts:38-39`、`.env`、`.env.production:2` | 新增登记 | 端口三处不一致（脚本 8080/127.0.0.1、vite 5173/0.0.0.0、`.env` VITE_PORT=5173）；`.env.production` 的 `VITE_API_BASE=https://api.fspbx.example.com` 为占位域，忘改即生产不可达 | 收敛为单一来源（`.env`），脚本与 vite 读同一变量；生产域名改为部署时注入 | 编码规范 | 已修复（2026-12-16） |
 | BUG-FE-019 | 2026-12-16 | 前端全仓：无 `.eslintrc*`/`eslint.config.js`、无 `src/i18n`、`api/index.ts:1028` 无统一 WS 封装 | 新增登记 | `lint` 脚本存在但无 ESLint 配置；未引入 i18n（中文硬编码）；WS 心跳/重连在 `agent/list.vue` 与 `skill/monitor.vue` 各写一套 → 行为不一致 | 补 ESLint + Prettier 配置；抽 `useAgentSocket` composable 统一心跳/重连/事件分发；i18n 视产品需求再排 | 架构隐患 | 已修复（2026-12-17，i18n 已完成） |
+| BUG-FE-020 | 2026-12-17 | 前端 `src/views/recording/list.vue:45-55`；后端 `internal/pbx/service/recording_service.go:152-179` | 新增登记（页面截图） | 「工作台 / 录音查询与播放」整页报 `页面渲染异常 - Request failed with status code 400`：`load()` 只有 `try/finally` 没有 `catch`，接口失败时 Promise 拒绝冒泡到全局错误边界；同时后端把「录音目录未配置」当成参数错误返回 `10002 参数错误`（HTTP 400），用户看不到真实原因 | 前端 `load()` 补 `catch`（清空列表与扫描目录，保留顶部「未配置」提示，错误提示交给拦截器展示后端 msg）；后端新增 `ErrServiceUnavailable`（10503），把未启用/未配置/目录不存在三类配置问题的原因写入 `msg`（如「录音目录未配置，请设置 Recording.Dir 指向 FreeSWITCH 录音目录」），HTTP 保持 200 由业务码承载语义 | Bug/可用性 | 已修复（2026-12-17，后端 v1.46.73 / 前端 v1.41.1） |
 
 ---
 
