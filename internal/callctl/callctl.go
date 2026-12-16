@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"fspbx/internal/esl"
+
+	"github.com/shuguocloud/go-zero/core/logx"
 )
 
 var (
@@ -219,6 +221,8 @@ func (c *Controller) Monitor(ctx context.Context, targetUuid, supervisorExtensio
 	if err != nil {
 		return "", err
 	}
+	// 督导腿同样固定注入 presence_id，便于归属匹配（审计 041）
+	vars = append(vars, "presence_id="+supervisorExtension)
 
 	rows, err := c.fetchChannels(ctx)
 	if err != nil {
@@ -423,13 +427,15 @@ func (c *Controller) MakeCall(ctx context.Context, agentNo, extension, dest, cal
 		return "", fmt.Errorf("%w：主叫号码仅允许数字与 +，长度 1~32", ErrParam)
 	}
 
-	vars := make([]string, 0, 2)
+	vars := make([]string, 0, 3)
 	if agentNo != "" && agentNoPattern.MatchString(agentNo) {
 		vars = append(vars, "pbx_agent_no="+agentNo)
 	}
 	if callerId != "" {
 		vars = append(vars, "origination_caller_id_number="+callerId)
 	}
+	// 固定注入 presence_id=<坐席分机>：dialplan 未设置时也能按 presence_id 命中归属（审计 041）
+	vars = append(vars, "presence_id="+extension)
 	prefix := ""
 	if len(vars) > 0 {
 		prefix = "{" + strings.Join(vars, ",") + "}"
@@ -528,6 +534,7 @@ func normalizeCause(cause string) (string, error) {
 }
 
 // ownedSet 计算归属当前分机的通道集合（含桥接 b-leg，迭代到不动点）。
+// ownedSet 计算归属于该分机的通道集合（含桥接 b-leg，迭代到不动点）。
 func ownedSet(rows []channelRow, extension string) map[string]struct{} {
 	owned := make(map[string]struct{}, len(rows))
 	for changed := true; changed; {
@@ -540,8 +547,13 @@ func ownedSet(rows []channelRow, extension string) map[string]struct{} {
 				continue
 			}
 			_, linked := owned[row.CallUUID]
-			if !linked && !matchExtension(row, extension) {
-				continue
+			if !linked {
+				source := matchSource(row, extension)
+				if source == "" {
+					continue
+				}
+				// 记录命中来源，便于现场判断归属是靠 presence_id 还是兜底字段（审计 041）
+				logx.Debugf("[callctl] channel owned extension=%s uuid=%s name=%s source=%s", extension, row.UUID, row.Name, source)
 			}
 			owned[row.UUID] = struct{}{}
 			changed = true
@@ -553,18 +565,49 @@ func ownedSet(rows []channelRow, extension string) map[string]struct{} {
 
 // matchExtension 判断通道是否与分机号关联。
 func matchExtension(row channelRow, extension string) bool {
-	if row.CIDNum == extension || row.Dest == extension {
-		return true
-	}
-	if row.PresenceID == extension || strings.HasPrefix(row.PresenceID, extension+"@") {
-		return true
-	}
-	name := row.Name
-	if strings.HasSuffix(name, "/"+extension) || strings.Contains(name, "/"+extension+"@") {
-		return true
+	return matchSource(row, extension) != ""
+}
+
+// matchSource 返回通道与分机号命中的字段来源，未命中返回空串。
+// 顺序即优先级：cid_num → dest → presence_id → name（含 sip: 前缀与端口兜底）。
+func matchSource(row channelRow, extension string) string {
+	switch {
+	case row.CIDNum == extension:
+		return "cid_num"
+	case row.Dest == extension:
+		return "dest"
+	case row.PresenceID == extension, strings.HasPrefix(row.PresenceID, extension+"@"):
+		return "presence_id"
+	case nameUser(row.Name) == extension:
+		return "name"
 	}
 
-	return false
+	return ""
+}
+
+// nameUser 从 show channels 的 name 列提取用户部分：
+//
+//	"user/1001"                                  → "1001"
+//	"sofia/internal/1001@pbx.local"              → "1001"
+//	"sofia/internal/sip:1001@10.0.0.1:5060"      → "1001"
+//	"sofia/internal/sip:1001@10.0.0.1:5060;..."  → "1001"
+//
+// dialplan 未设置 presence_id 时，这是最后的归属兜底（审计 041）。
+func nameUser(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.TrimPrefix(name, "sip:")
+	name = strings.TrimPrefix(name, "user:")
+	if i := strings.IndexAny(name, "@;"); i >= 0 {
+		name = name[:i]
+	}
+
+	return strings.TrimSpace(name)
 }
 
 // peerOf 取通道的桥接对端号码（对端通道的主叫号优先，其次被叫号）。

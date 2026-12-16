@@ -189,7 +189,7 @@ func TestMakeCall(t *testing.T) {
 		t.Fatalf("expect job uuid reply, got %q", reply)
 	}
 	contact := "sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123"
-	want := "originate {pbx_agent_no=1001,origination_caller_id_number=01012345678}" + contact + " &bridge(" + contact + ")"
+	want := "originate {pbx_agent_no=1001,origination_caller_id_number=01012345678,presence_id=1001}" + contact + " &bridge(" + contact + ")"
 	if len(f.bgCmds) != 1 || f.bgCmds[0] != want {
 		t.Fatalf("expect %q, got %v", want, f.bgCmds)
 	}
@@ -265,15 +265,50 @@ func TestActiveChannelsReturnsAll(t *testing.T) {
 	}
 }
 
+// TestChannelsFallbackByChannelName dialplan 未设置 presence_id 时，
+// 仍要能通过通道名（sip: 前缀 + 端口/参数）兜底命中坐席归属（审计 041）。
+func TestChannelsFallbackByChannelName(t *testing.T) {
+	const rows = `{"row_count":2,"rows":[
+	 {"uuid":"uuid-agent-1001","name":"sofia/internal/sip:1001@10.0.0.10:5060;rinstance=abc","cid_num":"","dest":"","state":"CS_EXECUTE","direction":"inbound","presence_id":"","call_uuid":"uuid-agent-1001"},
+	 {"uuid":"uuid-peer-1002","name":"sofia/internal/sip:1002@10.0.0.11:5060","cid_num":"13900000002","dest":"1001","state":"CS_EXECUTE","direction":"outbound","presence_id":"","call_uuid":"uuid-agent-1001"}
+	]}`
+	c := New(&fakeESL{channels: rows, apiFail: map[string]string{}})
+
+	list, err := c.Channels(context.Background(), "1001", "1001")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expect 2 channels by fallback match, got %d: %+v", len(list), list)
+	}
+}
+
+// TestNameUser 通道名 → 用户部分解析。
+func TestNameUser(t *testing.T) {
+	cases := map[string]string{
+		"user/1001":                                  "1001",
+		"sofia/internal/1001@pbx.local":              "1001",
+		"sofia/internal/sip:1001@10.0.0.10:5060":     "1001",
+		"sofia/internal/sip:1001@10.0.0.10:5060;abc": "1001",
+		"":                                           "",
+		"garbage":                                    "garbage",
+	}
+	for in, want := range cases {
+		if got := nameUser(in); got != want {
+			t.Fatalf("nameUser(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestMonitorCommands 监听/耳语/强插的通道变量固定，前端无法传任意变量。
 func TestMonitorCommands(t *testing.T) {
 	cases := []struct {
 		mode string
 		want string
 	}{
-		{"listen", "originate sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
-		{"whisper", "originate {eavesdrop_whisper_bleg=true}sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
-		{"barge", "originate {eavesdrop_bridge_aleg=true,eavesdrop_bridge_bleg=true}sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
+		{"listen", "originate {presence_id=8001}sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
+		{"whisper", "originate {eavesdrop_whisper_bleg=true,presence_id=8001}sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
+		{"barge", "originate {eavesdrop_bridge_aleg=true,eavesdrop_bridge_bleg=true,presence_id=8001}sofia/internal/sip:8001@10.0.0.10:5060;rinstance=abc123 &eavesdrop(uuid-agent-1001)"},
 	}
 
 	for _, tc := range cases {

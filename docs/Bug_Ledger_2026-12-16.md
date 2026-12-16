@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 40（后端 39 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 54（后端 36 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 41（后端 40 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 53（后端 35 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -107,7 +107,7 @@
 | BUG-BE-038 | 2026-12-16 | 后端 `internal/acdbridge/dispatcher.go:241-248,302-318,343-348`、`engine.go:1768-1784,1132-1159,1592-1617` | 新增登记 | 每 2s 对全部队列跑 `QueueStat`（ZRANGE 全量 + 每坐席 HGETALL），`sweepWaiting` 每条过期呼叫再跑一次；`RemoveWaiting`/`Reconcile` 全量扫描 → Redis 往返 O(队列×坐席) | 坐席状态批量 HMGET / Pipeline；统计合并为每轮一次；RemoveWaiting 用 `ZSCAN` 或按 call 跟踪定位 | 性能隐患 | 待修复 |
 | BUG-BE-039 | 2026-12-16 | 后端 `engine.go:689-701`、`dispatcher.go:926-933`、`state.go:55-61` | 新增登记 | 通话中 WS 断开走 `RemoveAgentState` 直接删运行态（不看 status），随后挂断事件 `ReleaseAgent` 返回 nil 提前 return → 坐席不再回队列且无告警 | `RemoveAgentState` 对 busy 走 `ForceAgentStatus(offline)` 保留历史；挂断时状态缺失按 call 跟踪 agentNo 广播 offline + 告警 | 状态机未覆盖 | 已修复（2026-12-16：busy 断开走强制离线保留历史） |
 | BUG-BE-040 | 2026-12-16 | 后端 `engine.go:1410-1417,1348-1351` | 新增登记 | 溢出 transfer 到 queue 时用裸 `callUuid`（无 caller）写回等待队列 → 主叫信息丢失；且不校验 `TargetNo != 源队列`，自环规则每轮重复溢出计数、呼叫永不放弃 | 统一 member 格式；目标队列==源队列时拒绝执行并记错误 | Bug | 已修复（2026-12-16：自环/空目标规则过滤 + member 统一 callUuid） |
-| BUG-BE-041 | 2026-12-16 | 后端 `internal/callctl/callctl.go:490-527`、`docs/P1_Softphone_Call_Control_2026-12-13.md §5` | 新增登记 | 通道归属依赖 `show channels` 的 `cid_num/dest/presence_id/name` 与分机对应；dialplan 未设 `presence_id` 时查不到坐席通道 → 坐席工具条「我的通话」为空 | 固化 dialplan 模板统一 `set presence_id=${sip_from_user}@${domain}`；归属匹配增加多字段兜底并记录命中来源 | Bug | 待修复 |
+| BUG-BE-041 | 2026-12-16 | 后端 `internal/callctl/callctl.go:490-527`、`docs/P1_Softphone_Call_Control_2026-12-13.md §5` | 新增登记 | 通道归属依赖 `show channels` 的 `cid_num/dest/presence_id/name` 与分机对应；dialplan 未设 `presence_id` 时查不到坐席通道 → 坐席工具条「我的通话」为空 | 固化 dialplan 模板统一 `set presence_id=${sip_from_user}@${domain}`；归属匹配增加多字段兜底并记录命中来源 | Bug | 已修复（2026-12-16：originate 固定注入 presence_id + 通道名兜底；dialplan 模板侧建议保留） |
 | BUG-BE-042 | 2026-12-16 | 后端 `middleware/rbac.go:60-89`、`CHANGELOG v1.18.0 备注` | 新增登记 | 强制置状态（force-status）跳过状态机，RBAC 却把 `agents/:no/force-status` 归入「其余写操作」仅要求 operator，非 admin 也能强制他人上下线 | `rbac.go` 为 `force-status` 单列 admin 规则；前端按钮同步按 admin 隐藏 | 安全风险 | 已修复（2026-12-16：RBAC 单列 admin；前端按钮未改） |
 | BUG-BE-043 | 2026-12-16 | 后端 `internal/pbx/repo/audit_repo.go`、`docs/P1_User_Role_Audit_2026-12-13.md §10` | 新增登记 | `pbx_audit_log` 无分区/归档策略，长期线性增长，审计查询随之变慢 | 按月 RANGE 分区 + 定时归档任务（参考 cdr 分区滚动）；补保留期配置项 | 性能隐患 | 待修复 |
 | BUG-BE-044 | 2026-12-16 | 后端 `internal/pbx/service/ivr_service.go:170-223`、`docs/P2_IVR_Menu_2026-12-13.md §8-3/§8-6` | 新增登记 | 菜单号与 extension/context 重名冲突未检测；`queue` 动作按「transfer 到同名队列入口」生成，现网队列入口命名未确认 → 生成 dialplan 可能指向不存在入口 | 创建菜单时校验 menu_no 与分机号/context 冲突；队列入口名改为可配字段（默认 `queue_<queueNo>`）并加映射 | Bug | 待修复 |
@@ -265,4 +265,5 @@
 | 2026-12-16 | BUG-BE-025 | `ReloadXmlIfDirty` 改为「任何 reloadxml 失败都 `MarkDirty`」（不再只认离线/禁用，无 storer 时升级为 Error 日志）；`svc/servicecontext.go` 的 storer 注入与 ACD 解耦——ACD 未启用时单独建 Redis 客户端，仍不可用时启动日志告警；新增 `common_test.go` 用例验证禁用/离线均入账 | 原来只有 `ErrNotConnected/ErrDisabled` 才存脏标记，超时/命令失败只打日志；且未启用 ACD 时不注入 storer，脏标记直接丢失，DB 改完 FS 不生效且无人知晓 |
 | 2026-12-16 | BUG-BE-027 | 删除硬编码 `defaultAdminPassword="admin123"`，改 `initialAdminPassword()`：优先 `FSPBX_ADMIN_PASSWORD`（校验 6~64 位），未配置时 `crypto/rand` 生成 16 位随机口令并写入工作目录 `initial-admin-password.txt`（0600，admin 已存在时自动删除）；日志只打印口令来源与文件路径；新增 `auth_service_test.go` | 默认口令硬编码且启动日志明文打印 `admin/admin123`，全网默认口令等于后门；登录错误虽已在 logic 层统一提示，但弱口令仍是最直接的入侵路径 |
 | 2026-12-16 | BUG-BE-037 | `acdbridge/metrics.go` 增加队列白名单 `SetQueueAllowlist`/`metricQueueLabel`（白名单外统一 `queue="unknown"`）与 `ClearQueueMetrics`（Gauge 归零）；所有 `fspbx_acd_*` 队列标签统一过归一化；`svc.RefreshAcdQueueMetrics` 按 `pbx_queue enabled=1` 刷新，启动（`SyncQueuesToAcd`）与队列增删改（`logic/queue`）后调用；新增 `metrics_test.go` 白名单用例 | 指标标签直接取运行态队列号（可被 RegisterQueue 任意写入），删队列后 series 不回收，标签基数可被外部构造放大直至 Prometheus 内存暴涨 |
+| 2026-12-16 | BUG-BE-041 | ACD 撮合 originate（`dispatcher.originateAgent`）、`callctl.MakeCall`、`callctl.Monitor` 的 originate 变量统一注入 `presence_id=<分机>`；`callctl` 归属匹配抽 `matchSource`（cid_num→dest→presence_id→name）并新增 `nameUser` 解析 `sip:1001@ip:port;params` 形态，命中来源打 Debug 日志；`callctl_test.go` 补 name 兜底与 `nameUser` 用例 | dialplan 未设置 `presence_id` 时 `show channels` 匹配不到坐席通道，坐席工具条「我的通话」为空且所有通话动作报「坐席当前没有通话」 |
 

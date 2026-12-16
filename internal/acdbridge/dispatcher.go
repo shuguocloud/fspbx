@@ -499,9 +499,11 @@ func (d *Dispatcher) originateAgent(ctx context.Context, callUuid, agentNo, exte
 	// &park()：originate 必须带应用，否则 FreeSWITCH 直接返回 -USAGE，不会发起任何呼叫。
 	// 桥接不放 execute_on_answer：FreeSWITCH dialstring 里的单引号不是引号语义（应用名会带上引号
 	// 导致执行失败），改为监听 CHANNEL_ANSWER 后由 onAgentAnswer 显式下发 uuid_bridge。
+	// presence_id 固定注入坐席分机号：dialplan 未设置 presence_id 时，
+	// show channels 的归属匹配仍能命中坐席通道（审计 041）。
 	cmd := fmt.Sprintf(
-		"originate {pbx_agent_no=%s,pbx_call_uuid=%s,origination_caller_id_number=%s}sofia/internal/%s &park()",
-		agentNo, callUuid, callUuid, extension,
+		"originate {pbx_agent_no=%s,pbx_call_uuid=%s,origination_caller_id_number=%s,presence_id=%s}sofia/internal/%s &park()",
+		agentNo, callUuid, callUuid, extension, extension,
 	)
 	ctx2, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
