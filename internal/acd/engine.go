@@ -221,6 +221,18 @@ local callsTTL = tonumber(ARGV[idx]) or 0
 idx = idx + 1
 local agentTTL = tonumber(ARGV[idx]) or 0
 
+-- 技能→坐席索引（审计 049）：KEYS[3..] 为 (meta, skillSet) 成对出现。
+-- meta 存在表示该技能索引已建立；任一技能缺索引时回退全量扫描，保证升级期兼容。
+local skillSets = {}
+local indexReady = skillCount > 0
+for i = 1, skillCount do
+  local metaKey = KEYS[2 + (i - 1) * 2 + 1]
+  skillSets[i] = KEYS[2 + (i - 1) * 2 + 2]
+  if indexReady and redis.call('EXISTS', metaKey) == 0 then
+    indexReady = false
+  end
+end
+
 local function hashField(agentNo, field)
   return redis.call('HGET', prefix .. agentNo, field) or ''
 end
@@ -242,11 +254,42 @@ local function skillOK(agentNo)
   return true
 end
 
+-- candidates：满足技能要求的坐席，按空闲时间升序。
+-- 索引可用时只处理技能集合交集，成本随命中坐席数增长，而非队列坐席总数。
+local candidates = agents
+if skillCount > 0 and indexReady then
+  local matched = nil
+  for i, need in ipairs(skills) do
+    local members = redis.call('ZRANGEBYSCORE', skillSets[i], need[2], '+inf')
+    if matched == nil then
+      matched = {}
+      for _, a in ipairs(members) do matched[a] = true end
+    else
+      local keep = {}
+      for _, a in ipairs(members) do
+        if matched[a] then keep[a] = true end
+      end
+      matched = keep
+    end
+  end
+  local pool = {}
+  for a in pairs(matched or {}) do pool[#pool + 1] = a end
+  local idle = {}
+  for _, a in ipairs(pool) do
+    idle[a] = tonumber(redis.call('ZSCORE', KEYS[2], a)) or 0
+  end
+  table.sort(pool, function(l, r) return idle[l] < idle[r] end)
+  candidates = pool
+end
+
 -- 只有运行态存在且处于空闲(1)的坐席才可参与撮合：
 -- 避免坐席在 A 队列通话中，又被 B 队列的撮合脚本重复分配。
 local function selectable(agentNo)
   if hashField(agentNo, 'status') ~= '1' then
     return false
+  end
+  if indexReady then
+    return true
   end
   return skillOK(agentNo)
 end
@@ -260,26 +303,29 @@ local function inGroup(agentNo, groupKey)
   return false
 end
 
+-- 按路由优先级收集候选；groupKey 为空表示不限制技能组
+local function collect(groupKey)
+  local list = {}
+  for _, agentNo in ipairs(candidates) do
+    if selectable(agentNo) and (groupKey == '' or inGroup(agentNo, groupKey)) then
+      list[#list + 1] = agentNo
+    end
+  end
+  return list
+end
+
 -- 先按路由优先级收集候选中，路由内无人可用时回退到全体满足技能者
 local eligible = {}
 if routeCount > 0 then
   for _, route in ipairs(routes) do
-    for _, agentNo in ipairs(agents) do
-      if inGroup(agentNo, route[1]) and selectable(agentNo) then
-        eligible[#eligible + 1] = agentNo
-      end
-    end
+    eligible = collect(route[1])
     if #eligible > 0 then
       break
     end
   end
 end
 if #eligible == 0 then
-  for _, agentNo in ipairs(agents) do
-    if selectable(agentNo) then
-      eligible[#eligible + 1] = agentNo
-    end
-  end
+  eligible = collect('')
 end
 if #eligible == 0 then
   redis.call('ZADD', KEYS[1], call[2], call[1])
@@ -569,6 +615,43 @@ func (e *Engine) queueSkillsKey(queueNo string) string {
 	return e.cfg.Prefix + ":queue:" + queueNo + ":skills"
 }
 
+// skillAgentsKey 技能→坐席索引 ZSET（member=agentNo，score=技能等级），审计 049。
+// 撮合脚本据此做技能集合交集，避免逐个坐席解析 skills 字段。
+func (e *Engine) skillAgentsKey(skillKey string) string {
+	return e.cfg.Prefix + ":skill:" + skillKey
+}
+
+// skillMetaKey 技能索引建立标记；存在表示该技能的索引可用。
+func (e *Engine) skillMetaKey(skillKey string) string {
+	return e.cfg.Prefix + ":skillmeta:" + skillKey
+}
+
+// syncSkillIndex 按「旧技能 → 新技能」差异维护技能索引（审计 049）。
+// 索引不是权威数据（坐席 HASH 才是），失败只记日志、不影响状态写入；
+// 脚本侧发现索引缺失会自动回退全量扫描。
+func (e *Engine) syncSkillIndex(ctx context.Context, agentNo string, prev, next map[string]int64) error {
+	if err := e.available(); err != nil {
+		return err
+	}
+	if agentNo == "" {
+		return nil
+	}
+
+	return e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+		for skillKey := range prev {
+			if _, ok := next[skillKey]; !ok {
+				pipe.ZRem(ctx, e.skillAgentsKey(skillKey), agentNo)
+			}
+		}
+		for skillKey, level := range next {
+			pipe.ZAdd(ctx, e.skillAgentsKey(skillKey), goredis.Z{Score: float64(level), Member: agentNo})
+			pipe.Set(ctx, e.skillMetaKey(skillKey), "1", 0)
+		}
+
+		return nil
+	})
+}
+
 // queueRoutesKey 队列技能路由 HASH（field=groupKey，value=priority）。
 func (e *Engine) queueRoutesKey(queueNo string) string {
 	return e.cfg.Prefix + ":queue:" + queueNo + ":routes"
@@ -645,6 +728,8 @@ func (e *Engine) writeAgentState(ctx context.Context, st AgentState) error {
 	}
 
 	key := e.agentKey(st.AgentNo)
+	// 旧技能用于维护技能→坐席索引（审计 049）
+	oldSkillsRaw, _ := e.rds.HgetCtx(ctx, key, "skills")
 	fields := map[string]string{
 		"agent_no":        st.AgentNo,
 		"name":            st.Name,
@@ -666,8 +751,16 @@ func (e *Engine) writeAgentState(ctx context.Context, st AgentState) error {
 	if _, err := e.rds.ZaddCtx(ctx, e.agentsIndexKey(), st.UpdatedAt, st.AgentNo); err != nil {
 		return err
 	}
+	if err := e.rds.ExpireCtx(ctx, key, int(e.cfg.AgentTTLSeconds)); err != nil {
+		return err
+	}
 
-	return e.rds.ExpireCtx(ctx, key, int(e.cfg.AgentTTLSeconds))
+	// 技能索引失败不阻断状态写入：撮合脚本会因子索引缺失回退全量扫描
+	if err := e.syncSkillIndex(ctx, st.AgentNo, decodeSkills(oldSkillsRaw), st.Skills); err != nil {
+		logx.Errorf("[acd] sync skill index failed agent=%s err=%v", st.AgentNo, err)
+	}
+
+	return nil
 }
 
 // GetAgentState 读取坐席状态，不存在返回 (nil, nil)。
@@ -723,11 +816,21 @@ func (e *Engine) RemoveAgentState(ctx context.Context, agentNo string) error {
 	if err := e.available(); err != nil {
 		return err
 	}
+	// 读取技能用于清理技能索引（审计 049）
+	var skills map[string]int64
+	if st, err := e.GetAgentState(ctx, agentNo); err == nil && st != nil {
+		skills = st.Skills
+	}
 	if _, err := e.rds.DelCtx(ctx, e.agentKey(agentNo)); err != nil {
 		return err
 	}
 	if _, err := e.rds.ZremCtx(ctx, e.agentsIndexKey(), agentNo); err != nil {
 		return err
+	}
+	if len(skills) > 0 {
+		if err := e.syncSkillIndex(ctx, agentNo, skills, nil); err != nil {
+			logx.Errorf("[acd] clean skill index failed agent=%s err=%v", agentNo, err)
+		}
 	}
 
 	return e.removeAgentFromAllQueues(ctx, agentNo)
@@ -997,15 +1100,19 @@ func (e *Engine) AgentRuntimeBatch(ctx context.Context, agentNos []string,
 		batch := agentNos[start:end]
 
 		existsCmds := make([]*goredis.IntCmd, len(batch))
+		// 旧技能用于维护技能→坐席索引（审计 049）
+		oldSkillCmds := make([]*goredis.StringCmd, len(batch))
 		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
 			for i, agentNo := range batch {
 				existsCmds[i] = pipe.Exists(ctx, e.agentKey(agentNo))
+				oldSkillCmds[i] = pipe.HGet(ctx, e.agentKey(agentNo), "skills")
 			}
 			return nil
 		}); err != nil {
 			return err
 		}
 
+		online := make([]bool, len(batch))
 		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
 			for i, agentNo := range batch {
 				n, err := existsCmds[i].Result()
@@ -1013,6 +1120,7 @@ func (e *Engine) AgentRuntimeBatch(ctx context.Context, agentNos []string,
 					// 离线坐席没有运行态 HASH，HSET 会凭空造 key，必须跳过
 					continue
 				}
+				online[i] = true
 				pipe.HSet(ctx, e.agentKey(agentNo), map[string]interface{}{
 					"skills": encodeSkills(skills[agentNo]),
 					"groups": encodeGroups(groups[agentNo]),
@@ -1021,6 +1129,29 @@ func (e *Engine) AgentRuntimeBatch(ctx context.Context, agentNos []string,
 			return nil
 		}); err != nil {
 			return err
+		}
+
+		if err := e.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+			for i, agentNo := range batch {
+				if !online[i] {
+					continue
+				}
+				oldRaw, _ := oldSkillCmds[i].Result()
+				prev := decodeSkills(oldRaw)
+				next := skills[agentNo]
+				for skillKey := range prev {
+					if _, ok := next[skillKey]; !ok {
+						pipe.ZRem(ctx, e.skillAgentsKey(skillKey), agentNo)
+					}
+				}
+				for skillKey, level := range next {
+					pipe.ZAdd(ctx, e.skillAgentsKey(skillKey), goredis.Z{Score: float64(level), Member: agentNo})
+					pipe.Set(ctx, e.skillMetaKey(skillKey), "1", 0)
+				}
+			}
+			return nil
+		}); err != nil {
+			logx.Errorf("[acd] batch sync skill index failed err=%v", err)
 		}
 	}
 
@@ -2010,8 +2141,14 @@ func (e *Engine) Match(ctx context.Context, queueNo string) (*MatchResult, error
 	}
 	args = append(args, strategy, e.queueRRKey(queueNo), e.callsKey(), e.cfg.StatsTTLSeconds, e.cfg.AgentTTLSeconds)
 
-	raw, err := e.rds.EvalCtx(ctx, matchScript,
-		[]string{e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)}, args...)
+	// 技能→坐席索引（审计 049）：每个技能附带 (meta, set) 两个 key，
+	// 索引缺失时脚本自动回退全量扫描，保证升级期/脏数据下撮合行为不变。
+	keys := []string{e.queueWaitingKey(queueNo), e.queueAgentsKey(queueNo)}
+	for _, skill := range skills {
+		keys = append(keys, e.skillMetaKey(skill.SkillKey), e.skillAgentsKey(skill.SkillKey))
+	}
+
+	raw, err := e.rds.EvalCtx(ctx, matchScript, keys, args...)
 	if err != nil {
 		return nil, err
 	}
