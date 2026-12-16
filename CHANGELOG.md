@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.6（2026-12-16）
+### 当前版本：v1.45.7（2026-12-16）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 32 | 0 |
+| 修复 | 33 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **139** | **0** |
+| **合计** | **141** | **0** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：**全部真机验证通过** ✅（见 v1.45.1-v1.45.4）
@@ -45,6 +45,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-16 | v1.45.7 | 修复 v1.28.0 遗留：ESL 断线时 ReloadXmlIfDirty 把脏标记存 Redis Set，重连后自动补偿 reloadxml | 修复 | 已完成 |
 | 2026-12-16 | v1.45.6 | 新增 ACD 告警阈值推导工具 cmd/acd-threshold-calibrate（Prometheus 分位基线 → 建议阈值 + expr 片段） | 新增 | 已完成 |
 | 2026-12-16 | v1.45.5 | 真机完整验证监听/耳语/强插：三腿拓扑（loopback A + 真实 5001 B + loopback supervisor via park context）三种模式全部通过 | 验证 | 已完成 |
 | 2026-12-15 | v1.45.4 | 修复保持/取消保持：改用 uuid_broadcast hold::/unhold:: 解决 uuid_bridge 拓扑下 hold off 返回 -ERR | 修复 | 已完成 |
@@ -69,6 +70,53 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.7（2026-12-16）
+
+**修复 v1.28.0 遗留：ESL 断线时 ReloadXmlIfDirty 静默降级，重连后不自动补刷**
+
+### 背景
+v1.28.0 P3-1 引入 `ReloadXmlIfDirty`：Extension/Queue/IVR/Transfer 等 CRUD 成功后触发 `reloadxml` 让 FS 同步生效。CHANGELOG v1.28.0 备注/风险指出一个缺口——ESL 短暂断线时 `ReloadXmlIfDirty` 走 `ErrNotConnected` 分支只打日志 `skip reloadxml (esl offline)`，**重连后不会自动补刷**。这意味着运营在后台改了 Extension 密码 → DB 落盘 → ESL 刚好断线 → FS 没 reloadxml → 生产继续跑旧密码直到下一次有人手动触发。
+
+### 实现
+
+新增 `ReloadStorer` 接口（`pbx/service/common.go`）：
+```go
+type ReloadStorer interface {
+    MarkDirty(ctx, marker)            // ESL 离线时存脏标记
+    FlushAndReload(ctx, eslClient)    // 重连时遍历 + reloadxml + 清空
+}
+```
+
+`ReloadXmlIfDirty` 在 ESL 离线时调 `reloadStorer.MarkDirty(ctx, action+":"+target)` 存到 Redis Set（key = `fspbx:reloadxml:pending`），而非只打日志。
+
+svcCtx 初始化里注入 Redis 实现 + 注册 `SetOnConnect` 回调：
+```go
+if eslClient != nil && acdRedis != nil {
+    storer := &reloadStorer{rds: acdRedis}
+    service.SetReloadStorer(storer)
+    eslClient.SetOnConnect(func() {
+        ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+        defer cancel()
+        storer.FlushAndReload(ctx, eslClient)
+    })
+}
+```
+
+### 降级策略
+- ACD 未启用 / Redis 不可用 / ESL 未启用时 **不注入 storer**，回退到原行为（只打日志、不阻塞 CRUD）——与 v1.28.0 行为完全一致，不会让现有部署出问题
+- reloadxml 失败时 **不清空脏标记**，下次重连再试（最多残留到下一次 reloadxml 成功）
+- 一次 reloadxml 覆盖所有 directory + dialplan 变更，不需要逐 marker reload
+
+### 验证
+`go build ./...` ✅
+`go test ./... -count=1` ✅（service / esl / ws / callctl 全绿，无回归）
+
+### 关联文件
+- [common.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/pbx/service/common.go) — ReloadStorer 接口 + ReloadXmlIfDirty 存脏标记
+- [servicecontext.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/api/v1/fspbx/internal/svc/servicecontext.go) — reloadStorer Redis 实现 + SetOnConnect 注册
 
 ---
 

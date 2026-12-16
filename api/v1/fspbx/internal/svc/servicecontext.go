@@ -131,6 +131,19 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			acdRedis = rds
 		}
 	}
+
+	// v1.28.0 补偿逻辑：ESL 离线期间 CRUD 写入的脏标记存 Redis Set，
+	// 重连后 SetOnConnect 回调触发 reloadxml 补偿。
+	// 与 ACD 复用同一个 Redis；ACD 未启用或 Redis 不可用时降级（不注入 storer）。
+	if eslClient != nil && acdRedis != nil {
+		storer := &reloadStorer{rds: acdRedis}
+		service.SetReloadStorer(storer)
+		eslClient.SetOnConnect(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			storer.FlushAndReload(ctx, eslClient)
+		})
+	}
 	acdEngine := acd.NewEngine(acdRedis, acd.Config{
 		Prefix:              c.Acd.KeyPrefix,
 		AgentTTLSeconds:     c.Acd.AgentTTLSeconds,
@@ -321,4 +334,45 @@ func (s *ServiceContext) SyncQueuesToAcd(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// ---- v1.28.0 reloadxml 补偿：ReloadStorer 实现 ----
+
+// reloadStorer 用 Redis Set 存 ESL 离线期间累积的脏标记。
+// key = fspbx:reloadxml:pending；member = "action:target"（去重，同一 CRUD 多次只存一条）。
+type reloadStorer struct {
+	rds *redis.Redis
+}
+
+const reloadPendingKey = "fspbx:reloadxml:pending"
+
+func (s *reloadStorer) MarkDirty(ctx context.Context, marker string) {
+	if _, err := s.rds.Sadd(reloadPendingKey, marker); err != nil {
+		logx.WithContext(ctx).Errorf("[reloadStorer] sadd err=%v", err)
+	}
+}
+
+func (s *reloadStorer) FlushAndReload(ctx context.Context, eslClient *esl.Client) {
+	items, err := s.rds.SmembersCtx(ctx, reloadPendingKey)
+	if err != nil {
+		logx.WithContext(ctx).Errorf("[reloadStorer] smembers err=%v, skip flush", err)
+		return
+	}
+	if len(items) == 0 {
+		return // 没有待补偿的脏标记
+	}
+
+	// 一次 reloadxml 就能覆盖所有 FS XML 变更（directory + dialplan），
+	// 不需要逐 marker reload，那样反而增加命令量。
+	out, err := eslClient.ReloadXmlIfConnected(ctx)
+	if err != nil {
+		logx.WithContext(ctx).Errorf("[reloadStorer] reloadxml failed on reconnect. pendings=%d err=%v", len(items), err)
+		return // 不清空，下次重连再试
+	}
+
+	// reloadxml 成功后清空脏标记
+	if _, err := s.rds.DelCtx(ctx, reloadPendingKey); err != nil {
+		logx.WithContext(ctx).Errorf("[reloadStorer] clear pending err=%v (reload already done, mark is lost acceptable)", err)
+	}
+	logx.WithContext(ctx).Infof("[reloadStorer] flushed %d pending reloadxml markers on reconnect. reply=%s", len(items), out)
 }

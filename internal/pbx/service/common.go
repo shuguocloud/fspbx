@@ -10,6 +10,25 @@ import (
 	"github.com/shuguocloud/go-zero/core/logx"
 )
 
+// ReloadStorer 存储 reloadxml 脏标记，供 ESL 重连时补偿。
+// ReloadXmlIfDirty 在 ESL 离线时把 CRUD 写入的 action:target 存到这里，
+// 重连回调遍历并逐个补偿。未注入时走空实现（降级为原行为：只打日志）。
+type ReloadStorer interface {
+	// MarkDirty 记录一条需要 reloadxml 的动作。
+	MarkDirty(ctx context.Context, marker string)
+	// FlushAndReload 取出所有脏标记、调用一次 reloadxml，然后清空。
+	// eslClient 已确保在线（由 SetOnConnect 回调触发）。
+	FlushAndReload(ctx context.Context, eslClient *esl.Client)
+}
+
+// reloadStorer 包级注入点，svcCtx 初始化时 SetReloadStorer 注册。
+var reloadStorer ReloadStorer
+
+// SetReloadStorer 注入 ReloadStorer；传 nil 则清空（测试用）。
+func SetReloadStorer(s ReloadStorer) {
+	reloadStorer = s
+}
+
 const (
 	// DefaultPageSize 默认每页条数。
 	DefaultPageSize = 20
@@ -17,9 +36,9 @@ const (
 	MaxPageSize = 500
 )
 
-// ReloadXmlIfDirty 当 ES L 在线时执行 reloadxml，离线或禁用时静默跳过。
-// 故意不返回错误：CRUD 语义只关心 DB 事务，FS 同步由运维关注。
-// 参数 action/target 用于结构化日志，帮助定位哪条 CRUD 触发了 reload。
+// ReloadXmlIfDirty 当 ESL 在线时执行 reloadxml，离线或禁用时把脏标记存入 ReloadStorer，
+// 等 ESL 重连后 SetOnConnect 回调会补偿。
+// 故意不返回错误：CRUD 语义只关心 DB 事务，FS 同步由 reloadxml 补偿链路保证。
 func ReloadXmlIfDirty(ctx context.Context, eslClient *esl.Client, action, target string) {
 	if eslClient == nil {
 		return
@@ -27,7 +46,14 @@ func ReloadXmlIfDirty(ctx context.Context, eslClient *esl.Client, action, target
 	out, err := eslClient.ReloadXmlIfConnected(ctx)
 	if err != nil {
 		if err == esl.ErrNotConnected || err == esl.ErrDisabled {
-			logx.WithContext(ctx).Infof("[xmlcurl] skip reloadxml (esl offline), defer to next connect. action=%s target=%s", action, target)
+			// 存脏标记，等重连补偿。storer 未注入时只打日志（降级）。
+			marker := action + ":" + target
+			if reloadStorer != nil {
+				reloadStorer.MarkDirty(ctx, marker)
+				logx.WithContext(ctx).Infof("[xmlcurl] defer reloadxml to reconnect. action=%s target=%s (stored)", action, target)
+			} else {
+				logx.WithContext(ctx).Infof("[xmlcurl] skip reloadxml (esl offline, no storer). action=%s target=%s", action, target)
+			}
 			return
 		}
 		logx.WithContext(ctx).Errorf("[xmlcurl] reloadxml failed. action=%s target=%s err=%v", action, target, err)
