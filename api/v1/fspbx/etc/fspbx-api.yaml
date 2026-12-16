@@ -98,9 +98,14 @@ ESL:
 # xml_curl 访问控制（directory 响应含分机明文密码，生产环境至少配置一项）
 # Token 非空时 FreeSWITCH 的 xml_curl 地址需带 ?token=<值>；
 # AllowedIPs 支持单 IP 与 CIDR；两项均留空时 xml_curl 全部请求返回 403（fail-close）。
+# 当前按「来源 IP 白名单」放行：本机 + FreeSWITCH 主机（192.168.100.130）。
+# 若后端部署在反向代理之后（RemoteAddr 变成代理 IP），请改用 Token 方式并清理本列表。
 XmlCurl:
   Token: ""
-  AllowedIPs: []
+  AllowedIPs:
+    - "127.0.0.1"
+    - "::1"
+    - "192.168.100.130"
 
 # 话机自动配置：按设备渲染模板，话机通过 /provision/{deviceKey}?token=<签名> 拉取
 # Token 为下发地址签名密钥（HMAC-SHA256），留空视为未启用；渲染内容含分机注册密码，生产必须配置
