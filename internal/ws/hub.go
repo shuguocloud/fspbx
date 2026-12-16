@@ -323,6 +323,9 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 	atomic.StoreInt64(&c.lastSeen, now)
 	h.register(c)
 
+	// 读空闲超时由协议层统一维护：ping/pong 帧到达即顺延，避免只发心跳的客户端被误踢（审计 061）
+	conn.SetReadIdle(readTimeout)
+
 	// 动作消费者：handler 内含 Redis/ESL 往返（最长数十秒），放在读循环里同步执行会阻塞接帧，
 	// 心跳、挂断等信令被拖住；改为单协程串行消费，既让读循环只做分发，又保持同一会话的动作顺序（审计 035）
 	actCtx, actCancel := context.WithCancel(ctx)

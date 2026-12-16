@@ -48,6 +48,21 @@ type Conn struct {
 
 	writeMu   sync.Mutex
 	closeOnce sync.Once
+	// readIdle 读空闲超时：>0 时每收到 ping/pong 顺延，避免只发心跳的客户端被误判断线（审计 061）
+	readIdle time.Duration
+}
+
+// SetReadIdle 设置读空闲超时，ping/pong 帧到达后自动顺延。
+func (c *Conn) SetReadIdle(d time.Duration) {
+	c.readIdle = d
+}
+
+// touchReadDeadline 收到心跳帧后顺延读超时。
+func (c *Conn) touchReadDeadline() {
+	if c.readIdle <= 0 {
+		return
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(c.readIdle))
 }
 
 // Upgrade 完成 HTTP → WebSocket 握手并接管连接。
@@ -58,10 +73,18 @@ func Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 	if !headerContains(r.Header.Get("Connection"), "upgrade") {
 		return nil, errors.New("websocket: missing Connection: Upgrade")
 	}
+	// 只支持 RFC 6455（版本 13），其余版本握手语义不同（审计 061）
+	if version := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Version")); version != "13" {
+		return nil, fmt.Errorf("websocket: unsupported Sec-WebSocket-Version %q (want 13)", version)
+	}
 
-	key := r.Header.Get("Sec-WebSocket-Key")
+	key := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
 	if key == "" {
 		return nil, errors.New("websocket: missing Sec-WebSocket-Key")
+	}
+	// Key 必须是 16 字节随机数的 base64（RFC 6455 §4.1）
+	if decoded, err := base64.StdEncoding.DecodeString(key); err != nil || len(decoded) != 16 {
+		return nil, errors.New("websocket: invalid Sec-WebSocket-Key")
 	}
 
 	hijacker, ok := w.(http.Hijacker)
@@ -188,8 +211,10 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 		switch opcode {
 		case OpPing:
 			_ = c.WriteMessage(OpPong, payload)
+			c.touchReadDeadline()
 			continue
 		case OpPong:
+			c.touchReadDeadline()
 			continue
 		case OpClose:
 			_ = c.WriteMessage(OpClose, nil)

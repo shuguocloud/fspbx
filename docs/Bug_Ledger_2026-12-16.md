@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 46（后端 45 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 47（后端 29 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 47（后端 46 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 46（后端 28 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -134,7 +134,7 @@
 | BUG-BE-058 | 2026-12-16 | 后端 `internal/callctl/callctl.go:300-303` | 新增登记 | `show channels as json` 解析失败被包装为 `ErrParam` → 前端文案「通话控制参数非法」，误导排障 | 新增 `ErrFSReply`/`ErrInternal` 并在 `fetchChannels` 使用 | 编码规范 | 已修复（2026-12-16：新增 ErrInternal） |
 | BUG-BE-059 | 2026-12-16 | 后端 `internal/esl/esl.go:2,121-148,269-288,479-491` | 新增登记 | 包注释称「指数退避重连」实际是固定间隔；`Start(ctx)` 忽略 ctx；`Stop()` 不关闭 `events` → 消费方（`dispatcher.go:257-262`）永远收不到关闭信号，停机协程无法退出 | 改指数退避+抖动；`Start` 尊重 ctx；提供 `Done()` 或在 `Stop` 关闭 events（仅由 publish 方关闭） | 架构隐患 | 待修复 |
 | BUG-BE-060 | 2026-12-16 | 后端 `internal/auth/claims.go:74-111` | 新增登记 | 不校验 header `alg/typ`，不校验 `iss/aud`；`Exp==0` 被视为永不过期 → 误签/无 exp 的 token 可长期使用 | 断言 `alg=="HS256"`，校验 `iss=="fspbx"`，`Exp==0` 直接拒绝 | 安全风险 | 已修复（2026-12-16） |
-| BUG-BE-061 | 2026-12-16 | 后端 `internal/ws/websocket.go:52-66,176-201`、`hub.go:323-329` | 新增登记 | `Upgrade` 未校验 `Sec-WebSocket-Version: 13` 与 Key 格式；读超时在 `ReadMessage` 前一次性设置，ping 帧不刷新 deadline → 只发心跳的客户端 90s 被踢 | 补版本/Key 校验；收到 ping/pong 时刷新 deadline | 编码规范 | 待修复 |
+| BUG-BE-061 | 2026-12-16 | 后端 `internal/ws/websocket.go:52-66,176-201`、`hub.go:323-329` | 新增登记 | `Upgrade` 未校验 `Sec-WebSocket-Version: 13` 与 Key 格式；读超时在 `ReadMessage` 前一次性设置，ping 帧不刷新 deadline → 只发心跳的客户端 90s 被踢 | 补版本/Key 校验；收到 ping/pong 时刷新 deadline | 编码规范 | 已修复（2026-12-16） |
 | BUG-BE-062 | 2026-12-16 | 后端 `internal/xmlcurl/directory.go:277-294,298-318` | 新增登记 | 模板内容原样拼进 `<document>`，只用 `strings.Contains(trimmed,"<document")` 判断是否完整文档 → 模板含 `</section></document>` 可注入任意 XML（含跨 domain 覆盖） | 用 `xml.Decoder` 解析校验片段结构，只允许单个 `<user>`/`<section>` 节点，其余拒绝 | 安全风险 | 待修复 |
 | BUG-BE-063 | 2026-12-16 | 后端 `internal/acd/engine.go:1023-1038`、`logic/acd/acd.go:275` | 新增登记 | 入队把 `ZCARD` 总数当排位返回（注释称 1=队首）→ 前端排队位次恒等于队列长度 | 用 `ZRANK member`+1 返回真实排位 | Bug/展示 | 待修复 |
 | BUG-BE-064 | 2026-12-16 | 后端 `docs/monitoring/prometheus-acd-alerts.yml:7-105`、`cmd/acd-threshold-calibrate/main.go:107-112` | 新增登记 | 10 条告警阈值硬编码经验值（10/50/120/0.2/0.1/0.05）；`AcdMatchLoopStalled` 用 `increase[...]==0`，无 series 时也会触发 | 阈值抽为 configmap/模板变量并纳入发布流程；停滞告警改 `absent()` 组合或 `unless` 已有 series | 编码规范 | 暂缓（需生产 Prometheus 基线，工具已就绪：`go run ./cmd/acd-threshold-calibrate -range 30d`） |
@@ -272,4 +272,5 @@
 | 2026-12-16 | BUG-BE-046 | `device_template_service.go`：`SignToken`/`VerifyToken` 增加 `exp`（HMAC 原文 `deviceKey|exp`，过期/缺 exp/篡改 exp 一律拒绝），`buildProvisionURL` 改为方法并输出 `?token=…&exp=…`、校验地址前缀与 `RequireHTTPS`；`Provision` 按 `TokenTTLSeconds`（默认 600）生成有效期；新增 `validateTemplateSyntax`（XML 形态模板校验合法性，文本模板只拦控制字符）并在 `validateDeviceTemplate` 调用；`ProvisionConfig`/`config.go`/`etc/fspbx-api.yaml` 增加 `TokenTTLSeconds`、`RequireHTTPS`；`ProvisionFileReq` 增加 `exp`，handler 文案改「invalid or expired token」；补签名过期/篡改、URL 与模板语法单测 | 下发地址签名无过期时间，泄露一次即可长期拉取含分机注册密码的配置；`buildProvisionURL` 在 baseURL 为空时生成 `/provision/…` 相对地址；模板内容此前不校验任何语法，写坏的 XML 要等话机拉取失败才发现 |
 | 2026-12-16 | BUG-BE-051 | `internal/acd/engine.go` 新增 `ClaimEvent`（`SETNX <prefix>:event:<name>:<uuid>` + TTL，Redis 不可用返回 `ErrDisabled`）；`internal/acdbridge/dispatcher.go` 的 `HandleEvent` 开头增加 `eventTaken`：有 `instanceID` 时按「事件名 + Unique-ID」抢先处理，抢不到直接跳过，`BACKGROUND_JOB` 与无 Unique-ID 事件不做去重，Redis 出错按「未抢占」继续处理（宁重复不丢事件） | 此前只把定时任务 leader 化，ESL 事件仍由各实例同时消费，多实例下 `queue_enter`/挂断/桥接被重复处理，导致运行态计数、放弃数与 WS 广播事件重复 |
 | 2026-12-16 | BUG-BE-056 | `queue_overflow_service.go`/`transfer_service.go`/`lcr_service.go`/`xmlconfig_service.go` 的 `enabled` 校验由「非法值静默改写为 1」改为 `ErrParam("…", "enabled 只能为 0 或 1")` | 脏入参被静默改成启用，前端以为保存成功、实际配置语义被篡改，排障时无从发现；与 queue/agent 服务返回参数错误的口径也不一致 |
+| 2026-12-16 | BUG-BE-061 | `internal/ws/websocket.go`：`Upgrade` 增加 `Sec-WebSocket-Version` 必须为 13、`Sec-WebSocket-Key` 必须是 16 字节 base64 的校验；`Conn` 增加 `readIdle` 与 `SetReadIdle`/`touchReadDeadline`，`ReadMessage` 收到 ping/pong 后顺延读超时；`internal/ws/hub.go` 的 `Serve` 调用 `conn.SetReadIdle(readTimeout)` | 握手不校验版本/Key，异常客户端可建立连接；读超时只在每轮读循环前设置一次，而 `ReadMessage` 内部处理 ping/pong 不返回，导致只发心跳的客户端 90s 后被误判断线 |
 
