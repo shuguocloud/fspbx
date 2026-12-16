@@ -69,6 +69,8 @@ type ListAgentsReq struct {
 	Name      string `form:"name,optional"`
 	Extension string `form:"extension,optional"`
 	Enabled   string `form:"enabled,optional"`
+	// Keyword 坐席号/姓名任一模糊匹配（下拉远程搜索），审计 FE-008
+	Keyword string `form:"keyword,optional"`
 }
 
 type ListAgentsResp struct {

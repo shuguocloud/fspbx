@@ -14,9 +14,11 @@ type AgentQuery struct {
 	AgentNo   string
 	Name      string
 	Extension string
-	Enabled   *int64
-	Offset    int64
-	Limit     int64
+	// Keyword 坐席号/姓名的联合模糊匹配（下拉远程搜索用，OR 关系），审计 FE-008
+	Keyword string
+	Enabled *int64
+	Offset  int64
+	Limit   int64
 }
 
 // AgentRepo 坐席数据访问（pbx_agent）。运行态在 Redis，本表只存静态配置。
@@ -59,6 +61,11 @@ func (r *AgentRepo) List(ctx context.Context, q AgentQuery) ([]model.PbxAgent, i
 	if q.Extension != "" {
 		where = append(where, "extension = ?")
 		args = append(args, q.Extension)
+	}
+	if q.Keyword != "" {
+		// 下拉远程搜索：坐席号与姓名任一命中即可（审计 FE-008）
+		where = append(where, "(agent_no LIKE ? OR name LIKE ?)")
+		args = append(args, "%"+q.Keyword+"%", "%"+q.Keyword+"%")
 	}
 	if q.Enabled != nil {
 		where = append(where, "enabled = ?")

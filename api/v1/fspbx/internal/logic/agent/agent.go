@@ -38,6 +38,7 @@ func (l *AgentLogic) List(req types.ListAgentsReq) (*types.ListAgentsResp, error
 		AgentNo:   strings.TrimSpace(req.AgentNo),
 		Name:      strings.TrimSpace(req.Name),
 		Extension: strings.TrimSpace(req.Extension),
+		Keyword:   strings.TrimSpace(req.Keyword),
 		Enabled:   enabled,
 		Offset:    offset,
 		Limit:     limit,
