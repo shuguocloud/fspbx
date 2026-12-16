@@ -126,6 +126,9 @@ type Config struct {
 		Dir string `json:",optional"`
 		// MaxList 单次扫描最多返回的文件数，按修改时间倒序截断；0 使用默认 2000
 		MaxList int64 `json:",default=2000"`
+		// UuidPattern 从文件名提取话单 UUID 的正则（取第一个分组，无分组取整个匹配）；
+		// 留空时按「文件名去扩展名」关联，适配自定义录音命名（审计 073）
+		UuidPattern string `json:",optional"`
 	}
 
 	Locate           string `json:",default=en,options=en|zh-CN"`

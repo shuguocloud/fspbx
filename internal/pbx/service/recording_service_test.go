@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 )
@@ -52,6 +53,24 @@ func TestResolveRecordingPath(t *testing.T) {
 		if got != want {
 			t.Fatalf("resolve(%q)=%q, want %q", rel, got, want)
 		}
+	}
+}
+
+func TestRelatedUuid(t *testing.T) {
+	// 默认口径：文件名去扩展名即话单 UUID（FreeSWITCH record_session 默认命名）
+	if got := relatedUuid("7f1e-uuid.wav", nil); got != "7f1e-uuid" {
+		t.Fatalf("relatedUuid 默认口径=%q, want 7f1e-uuid", got)
+	}
+
+	// 自定义命名：正则第一个分组作为 UUID
+	re := regexp.MustCompile(`(?i)^rec-(.+)\.wav$`)
+	if got := relatedUuid("REC-abc-123.wav", re); got != "abc-123" {
+		t.Fatalf("relatedUuid 正则口径=%q, want abc-123", got)
+	}
+
+	// 正则不匹配时退回默认口径，避免关联列全空
+	if got := relatedUuid("plain.wav", re); got != "plain" {
+		t.Fatalf("relatedUuid 不匹配回退=%q, want plain", got)
 	}
 }
 

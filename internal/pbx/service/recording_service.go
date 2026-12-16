@@ -5,9 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/shuguocloud/go-zero/core/logx"
 )
 
 const (
@@ -26,6 +29,8 @@ type RecordingConfig struct {
 	Dir string
 	// MaxList 单次扫描最多返回的文件数，按修改时间倒序截断；<=0 使用默认值
 	MaxList int64
+	// UuidPattern 从文件名提取话单 UUID 的正则（取第一个分组）；留空时按「文件名去扩展名」关联
+	UuidPattern string
 }
 
 // RecordingFile 录音文件元信息（列表接口返回）。
@@ -76,7 +81,7 @@ func (s *RecordingService) List(_ context.Context, q RecordingQuery) ([]Recordin
 		return nil, 0, err
 	}
 
-	files, err := scanRecordingFiles(root, s.maxList(), func(f RecordingFile) bool {
+	files, err := scanRecordingFiles(root, s.maxList(), s.uuidMatcher(), func(f RecordingFile) bool {
 		return matchRecordingFile(f, q.Keyword, q.StartTime, q.EndTime)
 	})
 	if err != nil {
@@ -141,9 +146,25 @@ func (s *RecordingService) maxList() int64 {
 	return recordingDefaultMaxList
 }
 
-// scanRecordingFiles 递归扫描目录，match 为 nil 时不过滤。
+// uuidMatcher 编译文件名 UUID 提取正则；未配置时返回 nil（按文件名去扩展名关联）。
+// 正则非法时不阻断列表，退化为默认口径并在日志侧可见（构造期无法返回错误）。
+func (s *RecordingService) uuidMatcher() *regexp.Regexp {
+	pattern := strings.TrimSpace(s.cfg.UuidPattern)
+	if pattern == "" {
+		return nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		logx.Errorf("[recording] invalid Recording.UuidPattern=%q err=%v, fallback to filename", pattern, err)
+		return nil
+	}
+
+	return re
+}
+
+// scanRecordingFiles 递归扫描目录，uuidRe 用于提取话单 UUID（nil 时用文件名），match 为 nil 时不过滤。
 // 无权限的子目录/文件直接跳过，不阻断整体扫描；结果按修改时间倒序截断。
-func scanRecordingFiles(root string, maxList int64, match func(RecordingFile) bool) ([]RecordingFile, error) {
+func scanRecordingFiles(root string, maxList int64, uuidRe *regexp.Regexp, match func(RecordingFile) bool) ([]RecordingFile, error) {
 	files := make([]RecordingFile, 0, 64)
 
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -175,7 +196,7 @@ func scanRecordingFiles(root string, maxList int64, match func(RecordingFile) bo
 			Path:        filepath.ToSlash(rel),
 			Size:        info.Size(),
 			ModTime:     info.ModTime().Unix(),
-			RelatedUuid: strings.TrimSuffix(name, filepath.Ext(name)),
+			RelatedUuid: relatedUuid(name, uuidRe),
 			Ext:         ext,
 		}
 		if match != nil && !match(file) {
@@ -195,6 +216,20 @@ func scanRecordingFiles(root string, maxList int64, match func(RecordingFile) bo
 	}
 
 	return files, nil
+}
+
+// relatedUuid 由文件名推导关联话单 UUID：配置了正则取第一个分组（无分组取整个匹配），
+// 否则按 FreeSWITCH 默认命名「<uuid>.<ext>」去扩展名（审计 073）。
+func relatedUuid(name string, uuidRe *regexp.Regexp) string {
+	if uuidRe != nil {
+		if m := uuidRe.FindStringSubmatch(name); len(m) > 1 && m[1] != "" {
+			return m[1]
+		} else if len(m) == 1 && m[0] != "" {
+			return m[0]
+		}
+	}
+
+	return strings.TrimSuffix(name, filepath.Ext(name))
 }
 
 // sortRecordingFiles 修改时间倒序，同一时间按路径升序保证分页稳定。
@@ -245,7 +280,7 @@ func paginateRecordingFiles(files []RecordingFile, offset, limit int64) []Record
 }
 
 // resolveRecordingPath 把前端回传的相对路径解析到录音根目录内。
-// 拒绝绝对路径、盘符与 .. 穿越，保证只能访问 Recording.Dir 下的文件。
+// 拒绝绝对路径、盘符与 .. 穿越，并对符号链接按真实路径复核，保证只能访问 Recording.Dir 下的文件。
 func resolveRecordingPath(root, relPath string) (string, error) {
 	rel := strings.TrimSpace(relPath)
 	if rel == "" {
@@ -267,7 +302,24 @@ func resolveRecordingPath(root, relPath string) (string, error) {
 		return "", ErrParam("RecordingService", "path 超出录音目录范围")
 	}
 
-	return abs, nil
+	// 字符串前缀判断无法拦住符号链接：目录内的软链可指向根目录之外。
+	// 再按真实路径（EvalSymlinks）复核一次前缀（审计 073）
+	realRoot, err := filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		// 根目录无法解析（未创建/无权限）时退回上面的字符串前缀结果
+		return abs, nil
+	}
+	realAbs, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		// 目标不存在时无法解析真实路径，保留原路径交给调用方 Stat 返回 404
+		return abs, nil
+	}
+	inside, err = filepath.Rel(realRoot, realAbs)
+	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
+		return "", ErrParam("RecordingService", "path 超出录音目录范围")
+	}
+
+	return realAbs, nil
 }
 
 // allowedRecordingExt 扩展名白名单。注意 .wav 等已是小写，调用方需先 ToLower。

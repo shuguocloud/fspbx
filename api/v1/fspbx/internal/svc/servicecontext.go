@@ -268,9 +268,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		QueueOverflowService: service.NewQueueOverflowService(queueOverflowRepo, queueRepo, extensionRepo, ivrRepo, eslClient),
 		SkillService: skillService,
 		RecordingService: service.NewRecordingService(service.RecordingConfig{
-			Enabled: c.Recording.Enabled,
-			Dir:     c.Recording.Dir,
-			MaxList: c.Recording.MaxList,
+			Enabled:     c.Recording.Enabled,
+			Dir:         c.Recording.Dir,
+			MaxList:     c.Recording.MaxList,
+			UuidPattern: c.Recording.UuidPattern,
 		}),
 		IvrService:       service.NewIvrService(ivrRepo, queueRepo, extensionRepo, xmlConfigRepo, eslClient, c.Ivr.QueueEntryPrefix),
 		TrafficService:   service.NewTrafficService(trafficRepo),
