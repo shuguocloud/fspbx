@@ -33,6 +33,8 @@ DROP PROCEDURE IF EXISTS cdr_archive_old_partitions;
 DELIMITER $$
 CREATE PROCEDURE cdr_archive_old_partitions(IN retention_days INT, IN keep_archive TINYINT)
 BEGIN
+  -- MySQL 要求所有 DECLARE（变量 / 游标 / HANDLER）位于块内其它语句之前，
+  -- 否则报 1064（2026-12-17 实测，原布局把游标与 HANDLER 放在 IF/SET 之后）。
   DECLARE cutoff DATE;
   DECLARE pname VARCHAR(32);
   DECLARE pdesc VARCHAR(32);
@@ -41,12 +43,6 @@ BEGIN
   DECLARE src_rows INT DEFAULT 0;
   DECLARE done INT DEFAULT 0;
   DECLARE affected INT DEFAULT 0;
-
-  IF retention_days IS NULL OR retention_days < 1 THEN
-    SET retention_days = 365;
-  END IF;
-  SET cutoff = DATE_SUB(CURDATE(), INTERVAL retention_days DAY);
-
   DECLARE cur CURSOR FOR
     SELECT PARTITION_NAME, PARTITION_DESCRIPTION
       FROM information_schema.PARTITIONS
@@ -56,6 +52,11 @@ BEGIN
        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
      ORDER BY PARTITION_ORDINAL_POSITION;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+
+  IF retention_days IS NULL OR retention_days < 1 THEN
+    SET retention_days = 365;
+  END IF;
+  SET cutoff = DATE_SUB(CURDATE(), INTERVAL retention_days DAY);
 
   OPEN cur;
   read_loop: LOOP

@@ -87,7 +87,9 @@ DROP TABLE IF EXISTS pbx_role_permission;   -- 删除后权限点回退代码静
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 执行 **08 号**（cdr 分区滚动）：部署 `cdr_roll_partitions`，`CALL cdr_roll_partitions(31)` 后分区上界到 `2027-01-17`（共 39 个日分区）。执行前上界只到 `p20261114`，写入今日话单必报 `Table has no partition for value`；执行后插入今日测试话单成功并已删除 |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 执行 **17 号**（审计分区）：先备份 `pbx_audit_log_bak_20261217`（129 行），再改主键为 `(id, at)` + `RANGE COLUMNS(at)` 月分区，129 行全部落入 `p202612`（`TABLE_ROWS` 统计值 13 为估算，实测一致）；部署 `audit_roll_partitions` 与 `audit_drop_old_partitions`，`CALL audit_roll_partitions(12)` 后分区到 `p202712`（上界 2028-01-01）。`audit_drop_old_partitions` 仅部署未调用 |
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 分区滚动自动化：`SET GLOBAL event_scheduler=ON`，创建 `ev_cdr_roll_partition`（每日 01:00 `cdr_roll_partitions(7)`）与 `ev_audit_roll_partition`（每日 01:10 `audit_roll_partitions(3)`），均为 ENABLED。**注意 `event_scheduler` 不持久**，MySQL 重启后需在 `my.cnf/my.ini` 写 `event_scheduler=ON` 或改由 OS 定时任务调用 |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 执行 **15 号**（溢出规则唯一键）：盘点 `GROUP BY queue_no, overflow_type, priority HAVING COUNT(*)>1` 返回空（表内仅 1 条规则），随后成功创建 `uk_queue_type_priority(queue_no, overflow_type, priority)`（Non_unique=0，三列均参与） |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 部署 **18 号**（cdr 归档清理）：建 `cdr_archive`（同结构、已 REMOVE PARTITIONING）、部署 `cdr_archive_old_partitions(retention_days, keep_archive)`；**未启用**定时事件、未调用清理过程（保留期与归档策略待业务确认）。巡检：`oldest_partition_date=2019-12-31`（最早分区为 `p_init`，`VALUES LESS THAN (2020-01-01)` 的兜底桶）、`archive_rows=0`、`partition_count=39` |
 
 > 16 号迁移本不在原清单内，是重启后端时被运行期 SQL 暴露的缺失项（代码 Select 已包含该列）。执行后日志 `stat backfill done days=30 failed=0`、`acd dispatcher started` 正常，`/api/v1/exports` 与 `/api/v1/acd/overview` 均返回 200。
 
-> 后续批次：15 号（溢出规则唯一键）、18 号（cdr 归档）仍未执行，按文件头部「需 DBA 执行」说明单独排期；**16 号（队列 max_call_sec）、14 号（坐席账号归属）、08 号（cdr 分区滚动）、17 号（审计分区）已于 2026-12-17 执行**；19 号（数据一致性巡检）已跑只读部分、零命中。见上表。
+> 后续批次：**15 号（溢出规则唯一键）与 18 号（cdr 归档）已于 2026-12-17 执行/部署**；19 号（数据一致性巡检）已跑只读部分、零命中。仍待决策的是运营策略而非脚本：18 号的清理事件（保留天数、是否先归档）需业务确认后再启用；`p_init` 分区（`< 2020-01-01` 兜底桶）在有历史数据时会被清理过程视为过期分区处理。
