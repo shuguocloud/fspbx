@@ -34,6 +34,15 @@ func (l *AuditLogic) List(req types.ListAuditLogsReq) (*types.ListAuditLogsResp,
 	if err != nil {
 		return nil, err
 	}
+	// 未指定开始时间时只看最近 7 天，避免无条件全表扫描（审计 024）
+	if start == nil {
+		ref := time.Now()
+		if end != nil {
+			ref = *end
+		}
+		def := ref.Add(-auditDefaultWindow)
+		start = &def
+	}
 
 	page, pageSize := service.EchoPage(req.Page, req.PageSize)
 	offset, limit := service.NormalizePage(page, pageSize)
@@ -54,6 +63,9 @@ func (l *AuditLogic) List(req types.ListAuditLogsReq) (*types.ListAuditLogsResp,
 
 	return &types.ListAuditLogsResp{List: rows, Total: total, Page: page, PageSize: pageSize}, nil
 }
+
+// auditDefaultWindow 审计日志默认查询窗口。
+const auditDefaultWindow = 7 * 24 * time.Hour
 
 var auditTimeLayouts = []string{
 	"2006-01-02 15:04:05",

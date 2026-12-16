@@ -16,6 +16,10 @@ type CdrService struct {
 // MaxCdrExportRows 单次导出上限，避免一次导出拖垮数据库与浏览器。
 const MaxCdrExportRows int64 = 50000
 
+// MaxCdrRangeDays 单次话单查询/统计/导出的最大时间跨度（天）。
+// 未限制跨度时一次全表聚合即可打满 DB（审计 024）。
+const MaxCdrRangeDays = 90
+
 func NewCdrService(r *repo.CdrRepo) *CdrService {
 	return &CdrService{repo: r}
 }
@@ -33,6 +37,9 @@ func normalizeRange(q *repo.CdrQuery) error {
 	}
 	if !q.StartTime.Before(*q.EndTime) {
 		return ErrParam("CdrService", "startTime 必须早于 endTime")
+	}
+	if q.EndTime.Sub(*q.StartTime) > MaxCdrRangeDays*24*time.Hour {
+		return ErrParam("CdrService", "查询时间跨度不能超过 90 天，请缩小范围或分批查询")
 	}
 
 	return nil

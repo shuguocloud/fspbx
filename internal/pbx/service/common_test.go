@@ -33,3 +33,25 @@ func TestErrConflictIfDuplicate(t *testing.T) {
 		t.Fatalf("nil 应返回 nil，got=%v", got)
 	}
 }
+
+// TestEchoPageCaps 页码与页大小都必须夹在允许范围内，避免超大 offset 深度扫描。
+func TestEchoPageCaps(t *testing.T) {
+	page, pageSize := EchoPage(1e9, 1e6)
+	if page != MaxPage {
+		t.Fatalf("页码应被夹到 %d，got=%d", MaxPage, page)
+	}
+	if pageSize != MaxPageSize {
+		t.Fatalf("页大小应被夹到 %d，got=%d", MaxPageSize, pageSize)
+	}
+
+	offset, limit := NormalizePage(MaxPage, MaxPageSize)
+	if offset != (MaxPage-1)*MaxPageSize || limit != MaxPageSize {
+		t.Fatalf("offset/limit 计算错误，got=%d/%d", offset, limit)
+	}
+
+	// 非法输入回落到第一页 + 默认页大小
+	page, pageSize = EchoPage(0, -1)
+	if page != 1 || pageSize != DefaultPageSize {
+		t.Fatalf("非法分页参数应回落默认值，got=%d/%d", page, pageSize)
+	}
+}

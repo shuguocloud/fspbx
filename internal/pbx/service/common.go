@@ -34,6 +34,9 @@ const (
 	DefaultPageSize = 20
 	// MaxPageSize 单页上限，避免一次性拉取过多数据。
 	MaxPageSize = 500
+	// MaxPage 页码上限：offset=(page-1)*pageSize，页码无上限时 offset 可达亿级，
+	// 单请求即可让 DB 做深度扫描（审计 024）。
+	MaxPage int64 = 1000
 )
 
 // ReloadXmlIfDirty 当 ESL 在线时执行 reloadxml，离线或禁用时把脏标记存入 ReloadStorer，
@@ -79,6 +82,9 @@ func EchoPage(page, pageSize int64) (int64, int64) {
 	}
 	if pageSize > MaxPageSize {
 		pageSize = MaxPageSize
+	}
+	if page > MaxPage {
+		page = MaxPage
 	}
 
 	return page, pageSize
