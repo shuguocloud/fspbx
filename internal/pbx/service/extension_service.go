@@ -7,6 +7,7 @@ import (
 	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
+	"fspbx/pkg/xerr"
 )
 
 // accountPattern 分机/网关账号允许的字符，避免写入可改变 bridge 语义的特殊字符。
@@ -154,5 +155,8 @@ func checkExtensionRefs(account string, refs repo.ExtensionRefs) error {
 		used += "终端设备 " + itoa(uint64(refs.Devices)) + " 台"
 	}
 
-	return ErrParam("ExtensionService.Delete", "分机 "+account+" 仍被"+used+"引用，请先解除绑定后再删除")
+	// 拒绝删除属于业务约束，文案写在 msg 上（前端只渲染 msg），detail 保留同一句话便于日志排障
+	msg := "分机 " + account + " 仍被" + used + "引用，请先解除绑定后再删除"
+
+	return xerr.New("ExtensionService.Delete", xerr.REUQES_PARAM_ERROR, msg, msg)
 }

@@ -282,7 +282,10 @@ func checkIvrRefs(menuNo string, refs repo.IvrRefs) error {
 		used += itoa(uint64(refs.Overflows)) + " 条队列溢出规则"
 	}
 
-	return ErrParam("IvrService.Delete", "菜单 "+menuNo+" 仍被"+used+"引用，请先移除引用后再删除")
+	// 拒绝删除属于业务约束，文案写在 msg 上（前端只渲染 msg），detail 保留同一句话便于日志排障
+	msg := "菜单 " + menuNo + " 仍被" + used + "引用，请先移除引用后再删除"
+
+	return xerr.New("IvrService.Delete", xerr.REUQES_PARAM_ERROR, msg, msg)
 }
 
 // SetEnabled 切换菜单启停。
