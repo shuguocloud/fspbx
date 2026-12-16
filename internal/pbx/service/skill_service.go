@@ -1060,7 +1060,8 @@ func (s *SkillService) revokeSkillFromMembers(ctx context.Context, groupKey, ski
 // ---------- 批量关联 ----------
 
 // BindAgentGroupBatch 批量让多个坐席加入同一个技能组（技能自动下发，Engine 运行态自动同步）。
-// 事务内全部成功才提交；遇到已存在的绑定跳过（upsert 语义）。
+// 先全量校验，再在事务内一次写入，全部成功才提交；已存在的绑定跳过（upsert 语义）。
+// 提交后才同步运行态：同步失败不回滚 DB（DB 为权威，由 ResyncRuntime 对账补齐）。
 func (s *SkillService) BindAgentGroupBatch(ctx context.Context, agentNos []string, groupKey string) (int, error) {
 	if len(agentNos) == 0 {
 		return 0, ErrParam("SkillService.BindAgentGroupBatch", "agentNos 不能为空")
@@ -1073,34 +1074,36 @@ func (s *SkillService) BindAgentGroupBatch(ctx context.Context, agentNos []strin
 		return 0, err
 	}
 
-	// 批量校验坐席存在性
-	for _, agentNo := range agentNos {
-		if _, err := s.agentRepo.FindByAgentNo(ctx, Trimmed(agentNo)); err != nil {
-			if repo.IsNotFound(err) {
-				return 0, ErrParam("SkillService.BindAgentGroupBatch", "agentNo="+agentNo+" 不存在")
-			}
-			return 0, err
-		}
-	}
-
-	count := 0
+	// 事务外全量校验 + 去重：任一条非法直接返回，不产生任何写入
+	targets := make([]string, 0, len(agentNos))
+	seen := make(map[string]bool, len(agentNos))
 	for _, agentNo := range agentNos {
 		agentNo = Trimmed(agentNo)
-		if _, err := s.skillRepo.FindAgentGroup(ctx, agentNo, groupKey); err == nil {
-			continue // 已绑定，跳过
+		if agentNo == "" || seen[agentNo] {
+			continue
 		}
 		if err := s.checkAgentAndGroup(ctx, "BindAgentGroupBatch", agentNo, groupKey); err != nil {
-			return count, err
+			return 0, err
 		}
-		if _, err := s.skillRepo.InsertAgentGroup(ctx, &model.PbxAgentSkillGroup{AgentNo: agentNo, GroupKey: groupKey}); err != nil {
-			return count, err
-		}
-		count++
-		s.applySkillsToAgent(ctx, agentNo, s.groupSkillMap(ctx, groupKey))
+		seen[agentNo] = true
+		targets = append(targets, agentNo)
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	inserted, err := s.skillRepo.BindAgentGroupBatch(ctx, targets, groupKey)
+	if err != nil {
+		return 0, err
+	}
+
+	skills := s.groupSkillMap(ctx, groupKey)
+	for _, agentNo := range targets {
+		s.applySkillsToAgent(ctx, agentNo, skills)
 		s.syncAgentAll(ctx, agentNo)
 	}
 
-	return count, nil
+	return int(inserted), nil
 }
 
 // BindGroupAgentsBatch 反向批量：给技能组批量塞坐席（语义同 BindAgentGroupBatch）。
@@ -1121,12 +1124,14 @@ func (s *SkillService) BindQueueSkillsBatch(ctx context.Context, queueNo string,
 		return 0, ErrParam("SkillService.BindQueueSkillsBatch", "skills 不能为空")
 	}
 
+	// 事务外全量校验，事务内一次写入（审计 018）
+	targets := make([]model.PbxQueueSkill, 0, len(skills))
 	count := 0
 	for i := range skills {
 		skills[i].QueueNo = queueNo
 		skills[i].SkillKey = Trimmed(skills[i].SkillKey)
 		if _, err := s.skillRepo.FindQueueSkill(ctx, queueNo, skills[i].SkillKey); err == nil {
-			continue // 已存在跳过
+			continue // 已绑定，交由事务批量写入
 		}
 		if err := s.checkQueueAndSkill(ctx, "BindQueueSkillsBatch", queueNo, skills[i].SkillKey); err != nil {
 			return count, err
@@ -1134,12 +1139,20 @@ func (s *SkillService) BindQueueSkillsBatch(ctx context.Context, queueNo string,
 		if skills[i].MinLevel < MinSkillLevel || skills[i].MinLevel > MaxSkillLevel {
 			return count, ErrParam("SkillService.BindQueueSkillsBatch", "minLevel 取值范围 1~10 (skillKey="+skills[i].SkillKey+")")
 		}
-		if _, err := s.skillRepo.BindQueueSkill(ctx, &skills[i]); err != nil {
-			return count, err
-		}
-		count++
+		targets = append(targets, skills[i])
 	}
 
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	inserted, err := s.skillRepo.BindQueueSkillsBatch(ctx, queueNo, targets)
+	if err != nil {
+		return 0, err
+	}
+	count = int(inserted)
+
+	// 提交后统一同步运行态
 	s.syncQueueSkills(ctx, queueNo)
 	return count, nil
 }
@@ -1157,6 +1170,8 @@ func (s *SkillService) BindGroupItemsBatch(ctx context.Context, groupKey string,
 		return 0, ErrParam("SkillService.BindGroupItemsBatch", "items 不能为空")
 	}
 
+	// 事务外全量校验，事务内一次写入（审计 018）
+	targets := make([]model.PbxSkillGroupItem, 0, len(items))
 	count := 0
 	for i := range items {
 		items[i].GroupKey = groupKey
@@ -1170,12 +1185,20 @@ func (s *SkillService) BindGroupItemsBatch(ctx context.Context, groupKey string,
 		if items[i].DefaultLevel < MinSkillLevel || items[i].DefaultLevel > MaxSkillLevel {
 			return count, ErrParam("SkillService.BindGroupItemsBatch", "defaultLevel 取值范围 1~10")
 		}
-		if _, err := s.skillRepo.InsertGroupItem(ctx, &items[i]); err != nil {
-			return count, err
-		}
-		count++
+		targets = append(targets, items[i])
 	}
 
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	inserted, err := s.skillRepo.BindGroupItemsBatch(ctx, groupKey, targets)
+	if err != nil {
+		return 0, err
+	}
+	count = int(inserted)
+
+	// 提交后统一同步：先下发技能到组成员，再同步运行态
 	s.applyGroupSkillsToMembers(ctx, groupKey)
 	s.syncGroupMembers(ctx, groupKey)
 	return count, nil

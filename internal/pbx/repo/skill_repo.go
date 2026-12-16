@@ -624,6 +624,85 @@ func (r *SkillRepo) InsertAgentGroup(ctx context.Context, m *model.PbxAgentSkill
 	return res.LastInsertId()
 }
 
+// ---------- 批量绑定（事务，审计 018） ----------
+
+// BindAgentGroupBatch 事务内批量把坐席加入技能组（已存在跳过），返回实际新增条数。
+// 任一条失败整体回滚，保证「全部成功才提交」。
+func (r *SkillRepo) BindAgentGroupBatch(ctx context.Context, agentNos []string, groupKey string) (int64, error) {
+	if len(agentNos) == 0 {
+		return 0, nil
+	}
+
+	placeholders := make([]string, 0, len(agentNos))
+	args := make([]interface{}, 0, len(agentNos)*2)
+	for _, agentNo := range agentNos {
+		placeholders = append(placeholders, "(?, ?)")
+		args = append(args, agentNo, groupKey)
+	}
+
+	sqlText := "INSERT INTO pbx_agent_skill_group (agent_no, group_key) VALUES " +
+		strings.Join(placeholders, ", ") + " ON DUPLICATE KEY UPDATE id = id"
+
+	return r.execBatchTx(ctx, sqlText, args)
+}
+
+// BindQueueSkillsBatch 事务内批量给队列加技能要求（已存在跳过），返回实际新增条数。
+func (r *SkillRepo) BindQueueSkillsBatch(ctx context.Context, queueNo string, skills []model.PbxQueueSkill) (int64, error) {
+	if len(skills) == 0 {
+		return 0, nil
+	}
+
+	placeholders := make([]string, 0, len(skills))
+	args := make([]interface{}, 0, len(skills)*3)
+	for _, skill := range skills {
+		placeholders = append(placeholders, "(?, ?, ?)")
+		args = append(args, queueNo, skill.SkillKey, skill.MinLevel)
+	}
+
+	sqlText := "INSERT INTO pbx_queue_skill (queue_no, skill_key, min_level) VALUES " +
+		strings.Join(placeholders, ", ") + " ON DUPLICATE KEY UPDATE id = id"
+
+	return r.execBatchTx(ctx, sqlText, args)
+}
+
+// BindGroupItemsBatch 事务内批量给技能组加技能项（已存在跳过），返回实际新增条数。
+func (r *SkillRepo) BindGroupItemsBatch(ctx context.Context, groupKey string, items []model.PbxSkillGroupItem) (int64, error) {
+	if len(items) == 0 {
+		return 0, nil
+	}
+
+	placeholders := make([]string, 0, len(items))
+	args := make([]interface{}, 0, len(items)*3)
+	for _, item := range items {
+		placeholders = append(placeholders, "(?, ?, ?)")
+		args = append(args, groupKey, item.SkillKey, item.DefaultLevel)
+	}
+
+	sqlText := "INSERT INTO pbx_skill_group_item (group_key, skill_key, default_level) VALUES " +
+		strings.Join(placeholders, ", ") + " ON DUPLICATE KEY UPDATE id = id"
+
+	return r.execBatchTx(ctx, sqlText, args)
+}
+
+// execBatchTx 事务内执行一条批量 INSERT 并返回实际影响行数。
+func (r *SkillRepo) execBatchTx(ctx context.Context, sqlText string, args []interface{}) (int64, error) {
+	var affected int64
+	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		res, err := session.ExecCtx(ctx, sqlText, args...)
+		if err != nil {
+			return err
+		}
+		affected, err = res.RowsAffected()
+
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return affected, nil
+}
+
 // DeleteAgentGroup 坐席退出技能组。
 func (r *SkillRepo) DeleteAgentGroup(ctx context.Context, agentNo, groupKey string) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
