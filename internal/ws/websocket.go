@@ -34,6 +34,8 @@ const (
 	websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	// maxFrameSize 单帧上限 1 MiB，坐席信令远小于该值。
 	maxFrameSize = 1 << 20
+	// writeTimeout 单帧写超时：对端不读（TCP 窗口满）时不能让写协程永久阻塞（审计 035）。
+	writeTimeout = 10 * time.Second
 )
 
 // ErrClosed 连接已关闭。
@@ -144,6 +146,9 @@ func (c *Conn) WriteJSON(v interface{}) error {
 func (c *Conn) WriteMessage(opcode int, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+
+	// 写超时兜底：客户端长时间不读会导致内核发送缓冲区写满，无超时则写泵永久阻塞（审计 035）
+	_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 
 	var header []byte
 	first := byte(0x80 | opcode) // FIN=1

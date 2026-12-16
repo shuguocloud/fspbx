@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 41（后端 40 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 53（后端 35 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 42（后端 41 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 52（后端 34 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -101,7 +101,7 @@
 | BUG-BE-032 | 2026-12-16 | 后端 `internal/callctl/callctl.go:245-250,426-431` vs `468-471` | 新增登记 | 只有 `api()` 判定 `-ERR/-USAGE`；`Monitor`/`MakeCall` 走 `Bgapi` 后直接 `TrimSpace(reply)` 返回 → FS 拒绝时前端仍收到 `call_result` 成功（output 为 `-ERR ...`） | 抽 `checkReply(reply) (string, error)` 对 Bgapi 回复同样判定，并新增 `ErrFSReply` 错误类型 | Bug | 已修复（2026-12-16） |
 | BUG-BE-033 | 2026-12-16 | 后端 `internal/ws/hub.go:228-239,302-309,338-345` | 新增登记 | 同一 agentNo 允许多条连接（集合），任一连接断开都执行 `offline` → `RemoveAgentState` + 广播 `StatusOffline`，把仍在线终端的状态清掉 → 队列撮合中断 | `offline` 前判 `len(h.clients[agentNo])==0`；或实现单点登录（新连接踢旧） | Bug | 已修复（2026-12-16：无其它连接才置离线） |
 | BUG-BE-034 | 2026-12-16 | 后端 `internal/esl/esl.go:487-491`、`internal/ws/hub.go:268-272,361-371` | 新增登记 | 事件与推送均 `select/default` 静默丢弃（无计数无日志）；`Broadcast` 丢弃时对每个慢客户端 `Errorf` → 高事件量下既丢关键事件又刷爆日志 | 丢弃计数（原子）+ 限频日志；关键事件（CHANNEL_ANSWER/BRIDGE/DTMF）与普通事件分队列；Broadcast 降为 Debug+计数 | 性能隐患 | 已修复（2026-12-16：丢弃计数 + 每 100 次一条日志；事件分级未做） |
-| BUG-BE-035 | 2026-12-16 | 后端 `internal/ws/hub.go:323-357`、`websocket.go:144-173` | 新增登记 | `Serve` 在读循环内同步执行 handler（Redis+ESL，最长数十秒），期间不读 socket；`WriteMessage` 无 `SetWriteDeadline`，客户端不读时写协程永久阻塞 | 每会话一个动作串行队列（goroutine+channel）异步执行；写前 `SetWriteDeadline(now+10s)` | 性能隐患 | 待修复 |
+| BUG-BE-035 | 2026-12-16 | 后端 `internal/ws/hub.go:323-357`、`websocket.go:144-173` | 新增登记 | `Serve` 在读循环内同步执行 handler（Redis+ESL，最长数十秒），期间不读 socket；`WriteMessage` 无 `SetWriteDeadline`，客户端不读时写协程永久阻塞 | 每会话一个动作串行队列（goroutine+channel）异步执行；写前 `SetWriteDeadline(now+10s)` | 性能隐患 | 已修复（2026-12-16） |
 | BUG-BE-036 | 2026-12-16 | 后端 `logic/acd/acd.go:258-291`、`internal/acd/engine.go:983-1000,726` | 新增登记 | `AcdEnqueue`/`AcdMatch` 只校验 callUuid，queueNo 为空或任意串都会入队并 `RegisterQueue` → 产生 `acd:queue::waiting` 脏 key、越权注册队列、伪造呼叫占坐席 | 校验 queueNo 非空且存在于 `pbx_queue`（注入 QueueService）；RegisterQueue 前校验 | Bug/参数校验 | 已修复（2026-12-16） |
 | BUG-BE-037 | 2026-12-16 | 后端 `internal/acdbridge/metrics.go:16-68`、`engine.go:721-752` | 新增登记 | 全部 ACD 指标以 `queue` 为标签，值来自运行态任意注册的队列号（无白名单），删队列后 series 不回收 → 标签基数可被外部构造放大 | 标签值限定为 DB 已启用队列；`UnregisterQueue` 时清 Gauge；非法队列统一 `queue="unknown"` | 架构隐患 | 已修复（2026-12-16） |
 | BUG-BE-038 | 2026-12-16 | 后端 `internal/acdbridge/dispatcher.go:241-248,302-318,343-348`、`engine.go:1768-1784,1132-1159,1592-1617` | 新增登记 | 每 2s 对全部队列跑 `QueueStat`（ZRANGE 全量 + 每坐席 HGETALL），`sweepWaiting` 每条过期呼叫再跑一次；`RemoveWaiting`/`Reconcile` 全量扫描 → Redis 往返 O(队列×坐席) | 坐席状态批量 HMGET / Pipeline；统计合并为每轮一次；RemoveWaiting 用 `ZSCAN` 或按 call 跟踪定位 | 性能隐患 | 待修复 |
@@ -265,5 +265,6 @@
 | 2026-12-16 | BUG-BE-025 | `ReloadXmlIfDirty` 改为「任何 reloadxml 失败都 `MarkDirty`」（不再只认离线/禁用，无 storer 时升级为 Error 日志）；`svc/servicecontext.go` 的 storer 注入与 ACD 解耦——ACD 未启用时单独建 Redis 客户端，仍不可用时启动日志告警；新增 `common_test.go` 用例验证禁用/离线均入账 | 原来只有 `ErrNotConnected/ErrDisabled` 才存脏标记，超时/命令失败只打日志；且未启用 ACD 时不注入 storer，脏标记直接丢失，DB 改完 FS 不生效且无人知晓 |
 | 2026-12-16 | BUG-BE-027 | 删除硬编码 `defaultAdminPassword="admin123"`，改 `initialAdminPassword()`：优先 `FSPBX_ADMIN_PASSWORD`（校验 6~64 位），未配置时 `crypto/rand` 生成 16 位随机口令并写入工作目录 `initial-admin-password.txt`（0600，admin 已存在时自动删除）；日志只打印口令来源与文件路径；新增 `auth_service_test.go` | 默认口令硬编码且启动日志明文打印 `admin/admin123`，全网默认口令等于后门；登录错误虽已在 logic 层统一提示，但弱口令仍是最直接的入侵路径 |
 | 2026-12-16 | BUG-BE-037 | `acdbridge/metrics.go` 增加队列白名单 `SetQueueAllowlist`/`metricQueueLabel`（白名单外统一 `queue="unknown"`）与 `ClearQueueMetrics`（Gauge 归零）；所有 `fspbx_acd_*` 队列标签统一过归一化；`svc.RefreshAcdQueueMetrics` 按 `pbx_queue enabled=1` 刷新，启动（`SyncQueuesToAcd`）与队列增删改（`logic/queue`）后调用；新增 `metrics_test.go` 白名单用例 | 指标标签直接取运行态队列号（可被 RegisterQueue 任意写入），删队列后 series 不回收，标签基数可被外部构造放大直至 Prometheus 内存暴涨 |
-| 2026-12-16 | BUG-BE-041 | ACD 撮合 originate（`dispatcher.originateAgent`）、`callctl.MakeCall`、`callctl.Monitor` 的 originate 变量统一注入 `presence_id=<分机>`；`callctl` 归属匹配抽 `matchSource`（cid_num→dest→presence_id→name）并新增 `nameUser` 解析 `sip:1001@ip:port;params` 形态，命中来源打 Debug 日志；`callctl_test.go` 补 name 兜底与 `nameUser` 用例 | dialplan 未设置 `presence_id` 时 `show channels` 匹配不到坐席通道，坐席工具条「我的通话」为空且所有通话动作报「坐席当前没有通话」 |
+| 2026-12-16 | BUG-BE-041 | ACD 撮合 originate（`dispatcher.originateAgent`）、`callctl.MakeCall`、`callctl.Monitor` 的 originate 变量统一注入 `presence_id=<分机>`；`callctl` 归属匹配抽 `matchSource`（cid_num→dest→presence_id→name）并新增 `nameUser` 解析 `sip:1001@ip:port;params` 形态，命中来源打 Debug 日志；`callctl_test.go` 补 name 兜底与 `nameUser` 用例 |
+| 2026-12-16 | BUG-BE-035 | `internal/ws/hub.go`：`Client` 增加 `actCh`（容量 32）与 `actionTask`，`Serve` 内起单个消费者协程串行执行 handler（handler 先查表再入队，队列满直接回「操作排队过多」），读循环只做解析/限流/白名单/分发；退出时 `actCancel` → 关连接 → 等消费者退出 → `close(send)`；`internal/ws/websocket.go` 新增 `writeTimeout=10s` 并在 `WriteMessage` 持锁后 `SetWriteDeadline` | 原实现 handler 在读循环内同步执行（含 Redis/ESL 往返数十秒），期间不读 socket，心跳与挂断被拖住；写侧无超时，客户端不读即让写泵永久阻塞 | dialplan 未设置 `presence_id` 时 `show channels` 匹配不到坐席通道，坐席工具条「我的通话」为空且所有通话动作报「坐席当前没有通话」 |
 

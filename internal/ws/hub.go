@@ -86,6 +86,7 @@ type Client struct {
 	remoteAddr  string
 	connectedAt int64
 	send        chan []byte
+	actCh       chan actionTask // 动作串行队列（审计 035）
 	hub         *Hub
 	limiter     *rateLimiter
 
@@ -93,6 +94,12 @@ type Client struct {
 	actions   int64 // 原子：累计处理的动作数
 	throttled int64 // 原子：被限流拒绝的动作数
 	loggedIn  int32 // 原子：是否已 login
+}
+
+// actionTask 一条待执行的动作（处理器已查表解析，避免队列中二次查表）。
+type actionTask struct {
+	handler ActionHandler
+	msg     inbound
 }
 
 // Hub 坐席 WS 网关，维护 agentNo → 连接集合的映射。
@@ -306,6 +313,7 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 		remoteAddr:  conn.RemoteAddr(),
 		connectedAt: now,
 		send:        make(chan []byte, 64),
+		actCh:       make(chan actionTask, 32),
 		hub:         h,
 	}
 	// 每条连接独立令牌桶，避免单个客户端影响其它坐席
@@ -314,14 +322,34 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 	h.mu.RUnlock()
 	atomic.StoreInt64(&c.lastSeen, now)
 	h.register(c)
+
+	// 动作消费者：handler 内含 Redis/ESL 往返（最长数十秒），放在读循环里同步执行会阻塞接帧，
+	// 心跳、挂断等信令被拖住；改为单协程串行消费，既让读循环只做分发，又保持同一会话的动作顺序（审计 035）
+	actCtx, actCancel := context.WithCancel(ctx)
+	actDone := make(chan struct{})
+	go func() {
+		defer close(actDone)
+		for {
+			select {
+			case <-actCtx.Done():
+				return
+			case task := <-c.actCh:
+				task.handler(actCtx, c, task.msg)
+			}
+		}
+	}()
+
 	defer func() {
 		h.unregister(c)
 		// 多端登录：只有该工号再无其它连接时才置离线，否则会把仍在线端点的状态清掉（审计 033）
 		if atomic.LoadInt32(&c.loggedIn) == 1 && !h.hasClients(agentNo) {
 			h.offline(ctx, agentNo)
 		}
-		close(c.send)
+		// 先停消费者并等它退出，再关 send：避免关闭通道后仍有 push 写入导致 panic
+		actCancel()
 		_ = conn.Close()
+		<-actDone
+		close(c.send)
 	}()
 
 	// 写泵：串行发送，避免并发写帧交错
@@ -369,7 +397,12 @@ func (h *Hub) Serve(ctx context.Context, agentNo string, conn *Conn) {
 			c.push(outbound{Type: "error", Msg: "未知 action: " + msg.Action})
 			continue
 		}
-		handler(ctx, c, msg)
+		// 入队异步执行；队列满说明该坐席动作积压（多为下游慢），直接回错而不是阻塞读循环
+		select {
+		case c.actCh <- actionTask{handler: handler, msg: msg}:
+		default:
+			c.push(outbound{Type: "error", Msg: "操作排队过多，请稍后再试"})
+		}
 	}
 }
 
