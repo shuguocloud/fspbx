@@ -86,36 +86,32 @@ func (s *AuthService) GetUser(username string) (*StoredUser, error) {
 	return &StoredUser{Username: u.Username, Name: u.Name, Role: u.Role, Enabled: u.Enabled == 1}, nil
 }
 
-// seedDefaultAdmin 用户表为空时初始化管理员账号。
-// 仅首次部署生效，后续升级不会覆盖已有账号。
+// seedDefaultAdmin 初始化默认管理员账号。
+// v1.45.9 改 INSERT IGNORE 幂等：去掉先 Count 再 Insert 的两步竞态，
+// 多实例并发首次启动时只有一条成功，其他静默跳过，不再撞唯一键。
 func (s *AuthService) seedDefaultAdmin() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	total, err := s.repo.Count(ctx)
-	if err != nil {
-		logx.Errorf("init pbx_user failed (count): %v", err)
-		return
-	}
-	if total > 0 {
-		return
-	}
 
 	hash, err := HashPassword(defaultAdminPassword)
 	if err != nil {
 		logx.Errorf("init pbx_user failed (hash): %v", err)
 		return
 	}
-	if _, err := s.repo.Insert(ctx, &model.PbxUser{
+	id, affected, err := s.repo.InsertIgnore(ctx, &model.PbxUser{
 		Username:     "admin",
 		PasswordHash: hash,
 		Name:         "系统管理员",
 		Role:         RoleAdmin,
 		Enabled:      1,
 		Remark:       "初始化账号，请尽快修改密码",
-	}); err != nil {
+	})
+	if err != nil {
 		logx.Errorf("init pbx_user failed (insert admin): %v", err)
 		return
 	}
-	logx.Info("pbx_user 为空，已初始化管理员账号 admin/admin123")
+	if affected == 0 {
+		return // admin 已存在，正常跳过（包括多实例并发时的后到者）
+	}
+	logx.Infof("pbx_user 已初始化管理员账号 admin/admin123 (id=%d)", id)
 }

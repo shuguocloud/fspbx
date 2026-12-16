@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.8（2026-12-16）
+### 当前版本：v1.45.9（2026-12-16）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 34 | 0 |
+| 修复 | 35 | 0 |
 | 重构 | 0 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **142** | **0** |
+| **合计** | **143** | **0** |
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：**全部真机验证通过** ✅（见 v1.45.1-v1.45.4）
@@ -45,6 +45,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-16 | v1.45.9 | 修复 v1.22.0 遗留：RBAC seed 从 COUNT+INSERT 两步竞态改 INSERT IGNORE 幂等，消除多实例首次启动唯一键冲突 | 修复 | 已完成 |
 | 2026-12-16 | v1.45.8 | 修复 v1.23.0 遗留：话单导出 Each 从 LIMIT/OFFSET 深分页改 (end_stamp, uuid) 双键游标 | 修复 | 已完成 |
 | 2026-12-16 | v1.45.7 | 修复 v1.28.0 遗留：ESL 断线时 ReloadXmlIfDirty 把脏标记存 Redis Set，重连后自动补偿 reloadxml | 修复 | 已完成 |
 | 2026-12-16 | v1.45.6 | 新增 ACD 告警阈值推导工具 cmd/acd-threshold-calibrate（Prometheus 分位基线 → 建议阈值 + expr 片段） | 新增 | 已完成 |
@@ -71,6 +72,40 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.45.9（2026-12-16）
+
+**修复 v1.22.0 遗留：RBAC seed 从 COUNT+INSERT 两步竞态改 INSERT IGNORE 幂等**
+
+### 背景
+v1.22.0 P1-3 引入 `AuthService.seedDefaultAdmin`：构造时先 `UserRepo.Count(ctx)` 判断空表，再 `Insert` 默认 admin。CHANGELOG v1.22.0 备注/风险指出一个极端场景漏洞——多实例同时首次启动时（`serviceCount=2` 并发 `NewAuthService`），两个实例同时 COUNT 到 0、同时 Insert，后到的那条撞 `username` 唯一键报错并刷日志。
+
+### 实现
+去掉"先 COUNT 再 INSERT"的两步方案，直接用 `INSERT IGNORE INTO ...`：
+- `UserRepo` 新增 `InsertIgnore(ctx, user)` 返回 `(id, affected, err)`
+- seedDefaultAdmin 直接调用 InsertIgnore，affected=0 时静默跳过（admin 已存在或被并发实例先占）
+- 构造函数里不再需要先 Count，一条 SQL 搞定幂等
+
+### 为什么不用 Redis 分布式锁
+v1.28.0 reloadxml 补偿用了 Redis Set 方案，seed 场景要不要复用？——**不用**：
+1. seed 是启动时一次性动作，不像 CRUD × 重连补偿有持续流量，引入 Redis 依赖只为消一个极端竞态太重
+2. INSERT IGNORE 是 MySQL 原生提供的单语句幂等语义，正符 seed 场景
+3. 生产上 MySQL 一定有（整个应用都建在 MySQL 上），Redis 则是可选组件
+
+### 降级安全
+- pbx_user 没有 admin 的冷启动路径：正常 INSERT IGNORE 插入 + 打日志 `pbx_user 已初始化管理员账号 admin/admin123 (id=N)`
+- admin 已存在：affected=0，静默跳过，不打日志（正常启动路径，无噪声）
+- 多实例并发：一条成功，其余静默跳过，没有错误日志
+
+### 验证
+`go build ./...` ✅
+`go test ./... -count=1` ✅（repo / service / logic 全绿，无回归）
+
+### 关联文件
+- [auth_service.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/pbx/service/auth_service.go#L89-L117) — seedDefaultAdmin 改 INSERT IGNORE
+- [user_repo.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/pbx/repo/user_repo.go#L103-L115) — 新增 InsertIgnore 方法
 
 ---
 

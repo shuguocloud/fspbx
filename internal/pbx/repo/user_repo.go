@@ -100,6 +100,20 @@ func (r *UserRepo) Insert(ctx context.Context, u *model.PbxUser) (int64, error) 
 	return res.LastInsertId()
 }
 
+// InsertIgnore 新增用户，唯一键冲突时静默跳过（返回 id=0, rowsAffected=0）。
+// 用于 seedDefaultAdmin 这类幂等场景，避免多实例并发启动时撞唯一键。
+func (r *UserRepo) InsertIgnore(ctx context.Context, u *model.PbxUser) (int64, int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT IGNORE INTO pbx_user (username, password_hash, name, role, enabled, remark) VALUES (?, ?, ?, ?, ?, ?)",
+		u.Username, u.PasswordHash, u.Name, u.Role, u.Enabled, u.Remark)
+	if err != nil {
+		return 0, 0, err
+	}
+	id, _ := res.LastInsertId()
+	affected, _ := res.RowsAffected()
+	return id, affected, nil
+}
+
 // Update 更新用户基础信息（不含密码）。
 func (r *UserRepo) Update(ctx context.Context, u *model.PbxUser) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
