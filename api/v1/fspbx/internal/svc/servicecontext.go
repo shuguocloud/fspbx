@@ -311,6 +311,9 @@ func eslSyncOption(c config.Config, client *esl.Client) acdbridge.Option {
 // SyncQueuesToAcd 启动时把 pbx_queue 的启停与静态配置同步到 ACD 运行态，
 // 保证 v1.12.0 之前创建的历史队列也能生效 enabled/max_wait_sec/max_queue_size/strategy。
 func (s *ServiceContext) SyncQueuesToAcd(ctx context.Context) {
+	// 指标队列白名单与 ACD 是否启用无关：即便离线也先按 DB 刷新，避免标签基数失控（审计 037）
+	s.RefreshAcdQueueMetrics(ctx)
+
 	if s.Acd == nil || !s.Acd.Enabled() || s.QueueService == nil {
 		return
 	}
@@ -334,6 +337,7 @@ func (s *ServiceContext) SyncQueuesToAcd(ctx context.Context) {
 					logx.Errorf("unregister queue %s from acd err=%v", row.QueueNo, err)
 					continue
 				}
+				acdbridge.ClearQueueMetrics(row.QueueNo)
 			}
 			if err := s.Acd.SetQueueConfig(ctx, row.QueueNo, acd.QueueConfig{
 				Enabled:      row.Enabled,
@@ -348,6 +352,20 @@ func (s *ServiceContext) SyncQueuesToAcd(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// RefreshAcdQueueMetrics 按 DB 中启用中的队列刷新 ACD 指标标签白名单（审计 037）。
+// 队列增删改后调用，保证只有真实存在的队列才产生 Prometheus 序列。
+func (s *ServiceContext) RefreshAcdQueueMetrics(ctx context.Context) {
+	if s.QueueRepo == nil {
+		return
+	}
+	queues, err := s.QueueRepo.ListAllQueueNos(ctx)
+	if err != nil {
+		logx.Errorf("refresh acd metric queue allowlist err=%v", err)
+		return
+	}
+	acdbridge.SetQueueAllowlist(queues)
 }
 
 // ---- v1.28.0 reloadxml 补偿：ReloadStorer 实现 ----

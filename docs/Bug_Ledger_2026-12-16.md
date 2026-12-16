@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 39（后端 38 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 55（后端 37 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 40（后端 39 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 54（后端 36 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -103,7 +103,7 @@
 | BUG-BE-034 | 2026-12-16 | 后端 `internal/esl/esl.go:487-491`、`internal/ws/hub.go:268-272,361-371` | 新增登记 | 事件与推送均 `select/default` 静默丢弃（无计数无日志）；`Broadcast` 丢弃时对每个慢客户端 `Errorf` → 高事件量下既丢关键事件又刷爆日志 | 丢弃计数（原子）+ 限频日志；关键事件（CHANNEL_ANSWER/BRIDGE/DTMF）与普通事件分队列；Broadcast 降为 Debug+计数 | 性能隐患 | 已修复（2026-12-16：丢弃计数 + 每 100 次一条日志；事件分级未做） |
 | BUG-BE-035 | 2026-12-16 | 后端 `internal/ws/hub.go:323-357`、`websocket.go:144-173` | 新增登记 | `Serve` 在读循环内同步执行 handler（Redis+ESL，最长数十秒），期间不读 socket；`WriteMessage` 无 `SetWriteDeadline`，客户端不读时写协程永久阻塞 | 每会话一个动作串行队列（goroutine+channel）异步执行；写前 `SetWriteDeadline(now+10s)` | 性能隐患 | 待修复 |
 | BUG-BE-036 | 2026-12-16 | 后端 `logic/acd/acd.go:258-291`、`internal/acd/engine.go:983-1000,726` | 新增登记 | `AcdEnqueue`/`AcdMatch` 只校验 callUuid，queueNo 为空或任意串都会入队并 `RegisterQueue` → 产生 `acd:queue::waiting` 脏 key、越权注册队列、伪造呼叫占坐席 | 校验 queueNo 非空且存在于 `pbx_queue`（注入 QueueService）；RegisterQueue 前校验 | Bug/参数校验 | 已修复（2026-12-16） |
-| BUG-BE-037 | 2026-12-16 | 后端 `internal/acdbridge/metrics.go:16-68`、`engine.go:721-752` | 新增登记 | 全部 ACD 指标以 `queue` 为标签，值来自运行态任意注册的队列号（无白名单），删队列后 series 不回收 → 标签基数可被外部构造放大 | 标签值限定为 DB 已启用队列；`UnregisterQueue` 时清 Gauge；非法队列统一 `queue="unknown"` | 架构隐患 | 待修复 |
+| BUG-BE-037 | 2026-12-16 | 后端 `internal/acdbridge/metrics.go:16-68`、`engine.go:721-752` | 新增登记 | 全部 ACD 指标以 `queue` 为标签，值来自运行态任意注册的队列号（无白名单），删队列后 series 不回收 → 标签基数可被外部构造放大 | 标签值限定为 DB 已启用队列；`UnregisterQueue` 时清 Gauge；非法队列统一 `queue="unknown"` | 架构隐患 | 已修复（2026-12-16） |
 | BUG-BE-038 | 2026-12-16 | 后端 `internal/acdbridge/dispatcher.go:241-248,302-318,343-348`、`engine.go:1768-1784,1132-1159,1592-1617` | 新增登记 | 每 2s 对全部队列跑 `QueueStat`（ZRANGE 全量 + 每坐席 HGETALL），`sweepWaiting` 每条过期呼叫再跑一次；`RemoveWaiting`/`Reconcile` 全量扫描 → Redis 往返 O(队列×坐席) | 坐席状态批量 HMGET / Pipeline；统计合并为每轮一次；RemoveWaiting 用 `ZSCAN` 或按 call 跟踪定位 | 性能隐患 | 待修复 |
 | BUG-BE-039 | 2026-12-16 | 后端 `engine.go:689-701`、`dispatcher.go:926-933`、`state.go:55-61` | 新增登记 | 通话中 WS 断开走 `RemoveAgentState` 直接删运行态（不看 status），随后挂断事件 `ReleaseAgent` 返回 nil 提前 return → 坐席不再回队列且无告警 | `RemoveAgentState` 对 busy 走 `ForceAgentStatus(offline)` 保留历史；挂断时状态缺失按 call 跟踪 agentNo 广播 offline + 告警 | 状态机未覆盖 | 已修复（2026-12-16：busy 断开走强制离线保留历史） |
 | BUG-BE-040 | 2026-12-16 | 后端 `engine.go:1410-1417,1348-1351` | 新增登记 | 溢出 transfer 到 queue 时用裸 `callUuid`（无 caller）写回等待队列 → 主叫信息丢失；且不校验 `TargetNo != 源队列`，自环规则每轮重复溢出计数、呼叫永不放弃 | 统一 member 格式；目标队列==源队列时拒绝执行并记错误 | Bug | 已修复（2026-12-16：自环/空目标规则过滤 + member 统一 callUuid） |
@@ -264,4 +264,5 @@
 | 2026-12-16 | BUG-BE-024 | `common.go` 新增 `MaxPage=1000` 并在 `EchoPage` 夹紧页码；`CdrService.normalizeRange` 限制单次跨度 ≤90 天（列表/统计/导出共用）；`logic/audit.List` 未指定开始时间时默认取最近 7 天；新增单测 `common_test.go`/`cdr_service_test.go` | 页码无上限使 offset 可达亿级，CDR 查询跨度无上限、审计时间条件可全空，单请求即可让 DB 全表/深度扫描 |
 | 2026-12-16 | BUG-BE-025 | `ReloadXmlIfDirty` 改为「任何 reloadxml 失败都 `MarkDirty`」（不再只认离线/禁用，无 storer 时升级为 Error 日志）；`svc/servicecontext.go` 的 storer 注入与 ACD 解耦——ACD 未启用时单独建 Redis 客户端，仍不可用时启动日志告警；新增 `common_test.go` 用例验证禁用/离线均入账 | 原来只有 `ErrNotConnected/ErrDisabled` 才存脏标记，超时/命令失败只打日志；且未启用 ACD 时不注入 storer，脏标记直接丢失，DB 改完 FS 不生效且无人知晓 |
 | 2026-12-16 | BUG-BE-027 | 删除硬编码 `defaultAdminPassword="admin123"`，改 `initialAdminPassword()`：优先 `FSPBX_ADMIN_PASSWORD`（校验 6~64 位），未配置时 `crypto/rand` 生成 16 位随机口令并写入工作目录 `initial-admin-password.txt`（0600，admin 已存在时自动删除）；日志只打印口令来源与文件路径；新增 `auth_service_test.go` | 默认口令硬编码且启动日志明文打印 `admin/admin123`，全网默认口令等于后门；登录错误虽已在 logic 层统一提示，但弱口令仍是最直接的入侵路径 |
+| 2026-12-16 | BUG-BE-037 | `acdbridge/metrics.go` 增加队列白名单 `SetQueueAllowlist`/`metricQueueLabel`（白名单外统一 `queue="unknown"`）与 `ClearQueueMetrics`（Gauge 归零）；所有 `fspbx_acd_*` 队列标签统一过归一化；`svc.RefreshAcdQueueMetrics` 按 `pbx_queue enabled=1` 刷新，启动（`SyncQueuesToAcd`）与队列增删改（`logic/queue`）后调用；新增 `metrics_test.go` 白名单用例 | 指标标签直接取运行态队列号（可被 RegisterQueue 任意写入），删队列后 series 不回收，标签基数可被外部构造放大直至 Prometheus 内存暴涨 |
 

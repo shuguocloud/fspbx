@@ -48,3 +48,24 @@ func TestACDMetricsRegistered(t *testing.T) {
 		}
 	}
 }
+
+// TestMetricQueueLabel 白名单外的队列号统一归一化为 unknown，避免标签基数被放大。
+func TestMetricQueueLabel(t *testing.T) {
+	SetQueueAllowlist([]string{"8000", "8001"})
+	defer SetQueueAllowlist(nil)
+
+	if got := metricQueueLabel("8000"); got != "8000" {
+		t.Fatalf("白名单内队列应原样保留，got=%q", got)
+	}
+	for _, q := range []string{"", "evil-queue", "8002"} {
+		if got := metricQueueLabel(q); got != unknownQueueLabel {
+			t.Fatalf("队列 %q 应归一化为 %q，got=%q", q, unknownQueueLabel, got)
+		}
+	}
+
+	// 白名单刷新后旧队列同样归一化
+	SetQueueAllowlist([]string{"8001"})
+	if got := metricQueueLabel("8000"); got != unknownQueueLabel {
+		t.Fatalf("白名单刷新后应归一化，got=%q", got)
+	}
+}

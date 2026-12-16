@@ -8,6 +8,7 @@ import (
 	"fspbx/api/v1/fspbx/internal/svc"
 	"fspbx/api/v1/fspbx/internal/types"
 	"fspbx/internal/acd"
+	"fspbx/internal/acdbridge"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 	"fspbx/internal/pbx/service"
@@ -107,8 +108,11 @@ func (l *QueueLogic) Delete(req types.DeleteQueueReq) (*types.DeleteResp, error)
 	if l.svcCtx.Acd != nil {
 		if err := l.svcCtx.Acd.UnregisterQueue(l.ctx, req.QueueNo); err != nil {
 			l.Errorf("unregister queue %s from acd err=%s", req.QueueNo, err.Error())
+		} else {
+			acdbridge.ClearQueueMetrics(req.QueueNo)
 		}
 	}
+	l.svcCtx.RefreshAcdQueueMetrics(l.ctx)
 
 	return &types.DeleteResp{Affected: 1}, nil
 }
@@ -216,10 +220,16 @@ func (l *QueueLogic) syncQueue(row *model.PbxQueue) {
 		err = l.svcCtx.Acd.RegisterQueue(l.ctx, row.QueueNo)
 	} else {
 		err = l.svcCtx.Acd.UnregisterQueue(l.ctx, row.QueueNo)
+		if err == nil {
+			// 停用后把该队列的 Gauge 归零，避免指标停留在停用前的值（审计 037）
+			acdbridge.ClearQueueMetrics(row.QueueNo)
+		}
 	}
 	if err != nil {
 		l.Errorf("sync queue %s register state to acd err=%s", row.QueueNo, err.Error())
 	}
+	// 启停变化会影响指标白名单，按 DB 刷新一次
+	l.svcCtx.RefreshAcdQueueMetrics(l.ctx)
 
 	if err := l.svcCtx.Acd.SetQueueConfig(l.ctx, row.QueueNo, acd.QueueConfig{
 		Enabled:      row.Enabled,
