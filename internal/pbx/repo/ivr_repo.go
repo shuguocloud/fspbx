@@ -146,8 +146,22 @@ func (r *IvrRepo) ListMenuNos(ctx context.Context) ([]string, error) {
 
 // ListSubmenuEdges 返回全部「子菜单」引用关系，用于循环检测。
 func (r *IvrRepo) ListSubmenuEdges(ctx context.Context) ([]IvrSubmenuEdge, error) {
+	return r.listSubmenuEdges(ctx, r.conn)
+}
+
+// ListSubmenuEdgesTx 在给定事务内读取子菜单引用关系（循环检测与写入同事务，审计 072）。
+func (r *IvrRepo) ListSubmenuEdgesTx(ctx context.Context, session sqlx.Session) ([]IvrSubmenuEdge, error) {
+	return r.listSubmenuEdges(ctx, session)
+}
+
+// submenuEdgeConn 查询连接（sqlx.SqlConn 与 sqlx.Session 的公共方法集由调用方各自传入）。
+type submenuEdgeConn interface {
+	QueryRowsCtx(ctx context.Context, v interface{}, q string, args ...interface{}) error
+}
+
+func (r *IvrRepo) listSubmenuEdges(ctx context.Context, conn submenuEdgeConn) ([]IvrSubmenuEdge, error) {
 	var rows []IvrSubmenuEdge
-	if err := r.conn.QueryRowsCtx(ctx, &rows,
+	if err := conn.QueryRowsCtx(ctx, &rows,
 		"SELECT menu_no, target FROM pbx_ivr_menu_item WHERE action_type = 'submenu'"); err != nil {
 		return nil, err
 	}
@@ -155,10 +169,25 @@ func (r *IvrRepo) ListSubmenuEdges(ctx context.Context) ([]IvrSubmenuEdge, error
 	return rows, nil
 }
 
-// Insert 新增菜单与按键动作（同一事务）。
-func (r *IvrRepo) Insert(ctx context.Context, m *model.PbxIvrMenu, items []model.PbxIvrMenuItem) (int64, error) {
+// IvrTxCheck 事务内校验回调，在写入前执行（同一事务内读取快照 + 写入，审计 072）。
+type IvrTxCheck func(ctx context.Context, session sqlx.Session) error
+
+// Insert 新增菜单与按键动作（同一事务）；check 非空时在写入前于事务内执行。
+func (r *IvrRepo) Insert(ctx context.Context, m *model.PbxIvrMenu, items []model.PbxIvrMenuItem,
+	check IvrTxCheck) (int64, error) {
+
 	var id int64
 	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		if check != nil {
+			// 对全部菜单行加写锁，串行化并发菜单写入，缩小「互相改指」同时通过循环检测的窗口（审计 072）
+			if err := lockIvrMenus(ctx, session); err != nil {
+				return err
+			}
+			if err := check(ctx, session); err != nil {
+				return err
+			}
+		}
+
 		res, err := session.ExecCtx(ctx,
 			"INSERT INTO pbx_ivr_menu (menu_no, name, welcome_prompt, invalid_prompt, timeout_ms, max_retries, enabled, remark)"+
 				" VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -177,10 +206,21 @@ func (r *IvrRepo) Insert(ctx context.Context, m *model.PbxIvrMenu, items []model
 	return id, err
 }
 
-// Update 更新菜单并整体替换按键动作（同一事务）。
-func (r *IvrRepo) Update(ctx context.Context, m *model.PbxIvrMenu, items []model.PbxIvrMenuItem) (int64, error) {
+// Update 更新菜单并整体替换按键动作（同一事务）；check 非空时在写入前于事务内执行。
+func (r *IvrRepo) Update(ctx context.Context, m *model.PbxIvrMenu, items []model.PbxIvrMenuItem,
+	check IvrTxCheck) (int64, error) {
+
 	var affected int64
 	err := r.conn.TransactCtx(ctx, func(ctx context.Context, session sqlx.Session) error {
+		if check != nil {
+			if err := lockIvrMenus(ctx, session); err != nil {
+				return err
+			}
+			if err := check(ctx, session); err != nil {
+				return err
+			}
+		}
+
 		res, err := session.ExecCtx(ctx,
 			"UPDATE pbx_ivr_menu SET name = ?, welcome_prompt = ?, invalid_prompt = ?, timeout_ms = ?,"+
 				" max_retries = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE menu_no = ?",
@@ -232,6 +272,16 @@ func (r *IvrRepo) SetEnabled(ctx context.Context, menuNo string, enabled int64) 
 	}
 
 	return res.RowsAffected()
+}
+
+// lockIvrMenus 在事务内对全部菜单行加写锁，串行化并发菜单写入（审计 072）。
+// 加锁顺序固定为主键顺序，避免两个事务互等造成死锁。
+func lockIvrMenus(ctx context.Context, session sqlx.Session) error {
+	var rows []struct {
+		MenuNo string `db:"menu_no"`
+	}
+
+	return session.QueryRowsCtx(ctx, &rows, "SELECT menu_no FROM pbx_ivr_menu ORDER BY id FOR UPDATE")
 }
 
 // insertIvrItems 批量写入按键动作；空切片直接返回。

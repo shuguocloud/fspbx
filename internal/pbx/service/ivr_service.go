@@ -11,6 +11,8 @@ import (
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 	"fspbx/pkg/xerr"
+
+	"github.com/shuguocloud/go-zero/core/stores/sqlx"
 )
 
 const (
@@ -185,11 +187,9 @@ func (s *IvrService) Create(ctx context.Context, m *model.PbxIvrMenu,
 	if err := s.validateTargets(ctx, m.MenuNo, normItems); err != nil {
 		return nil, err
 	}
-	if err := s.validateNoCycle(ctx, m.MenuNo, normItems); err != nil {
-		return nil, err
-	}
 
-	if _, err := s.repo.Insert(ctx, m, normItems); err != nil {
+	// 循环检测与写入放在同一事务内，并对菜单行加写锁，避免两个菜单并发互指时都通过检测（审计 072）
+	if _, err := s.repo.Insert(ctx, m, normItems, s.cycleCheck(m.MenuNo, normItems)); err != nil {
 		if xerr.IsDuplicateKey(err) {
 			return nil, ErrConflict("IvrService.Create", "菜单号或按键重复")
 		}
@@ -225,11 +225,9 @@ func (s *IvrService) Update(ctx context.Context, m *model.PbxIvrMenu,
 	if err := s.validateTargets(ctx, m.MenuNo, normItems); err != nil {
 		return nil, err
 	}
-	if err := s.validateNoCycle(ctx, m.MenuNo, normItems); err != nil {
-		return nil, err
-	}
 
-	if _, err := s.repo.Update(ctx, m, normItems); err != nil {
+	// 循环检测与写入同事务（审计 072）
+	if _, err := s.repo.Update(ctx, m, normItems, s.cycleCheck(m.MenuNo, normItems)); err != nil {
 		if xerr.IsDuplicateKey(err) {
 			return nil, ErrConflict("IvrService.Update", "按键重复")
 		}
@@ -493,25 +491,28 @@ func (s *IvrService) validateTargets(ctx context.Context, menuNo string, items [
 	return nil
 }
 
-// validateNoCycle 检测子菜单循环引用（含自引用与多级回环）。
-func (s *IvrService) validateNoCycle(ctx context.Context, menuNo string, items []model.PbxIvrMenuItem) error {
-	edges, err := s.repo.ListSubmenuEdges(ctx)
-	if err != nil {
-		return err
-	}
+// cycleCheck 构造事务内循环检测回调：读取最新的子菜单引用关系后从 menuNo 做 DFS。
+// 由 repo.Insert/Update 在事务内、写入前调用（审计 072）。
+func (s *IvrService) cycleCheck(menuNo string, items []model.PbxIvrMenuItem) repo.IvrTxCheck {
+	return func(ctx context.Context, session sqlx.Session) error {
+		edges, err := s.repo.ListSubmenuEdgesTx(ctx, session)
+		if err != nil {
+			return err
+		}
 
-	graph := make(map[string][]string, len(edges)+1)
-	for _, edge := range edges {
-		graph[edge.MenuNo] = append(graph[edge.MenuNo], edge.Target)
-	}
-	// 当前菜单的边以最新提交为准
-	graph[menuNo] = submenuTargets(items)
+		graph := make(map[string][]string, len(edges)+1)
+		for _, edge := range edges {
+			graph[edge.MenuNo] = append(graph[edge.MenuNo], edge.Target)
+		}
+		// 当前菜单的边以最新提交为准
+		graph[menuNo] = submenuTargets(items)
 
-	if cycle := findIvrCycle(menuNo, graph); cycle != "" {
-		return ErrParam("IvrService.Validate", "子菜单存在循环引用："+cycle)
-	}
+		if cycle := findIvrCycle(menuNo, graph); cycle != "" {
+			return ErrParam("IvrService.Validate", "子菜单存在循环引用："+cycle)
+		}
 
-	return nil
+		return nil
+	}
 }
 
 // submenuTargets 提取子菜单目标。
