@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 48（后端 47 + 前端 1）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 45（后端 27 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 51（后端 47 + 前端 4）/ 部分修复 3（BUG-BE-020/028/046）/ 暂缓 1（BUG-BE-064）/ 待修复 42（后端 27 + 前端 15）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -161,10 +161,10 @@
 |---|---|---|---|---|---|---|---|
 | BUG-FE-001 | 2026-12-16 | 前端 `src/utils/request.ts:51`、`src/store/user.ts:18,34,58,76-79` | 新增登记 | 401 后只 `localStorage.removeItem('token')`，pinia 持久化键 `user` 里的 token 未清；刷新后 store 从 `user` 还原旧 token → `isLoggedIn()` 为真、进业务页但请求无 Authorization，反复 401 跳登录（伪登录态）；token 双写 localStorage 也放大 XSS 风险 | `handleAuthExpired` 改调 `useUserStore().clear()`；拦截器读 store 而非 localStorage；中长期改 httpOnly Cookie 或内存态 + refresh | 安全风险/Bug | 已修复（2026-12-16） |
 | BUG-FE-002 | 2026-12-16 | 前端 `src/api/index.ts:1028-1032` | 新增登记 | WS 连接 token 走 URL query（`?token=...&agentNo=...`），会落到网关 access log、浏览器历史与 Referer | 后端下发一次性 ws ticket，前端用它换连；或走 `Sec-WebSocket-Protocol` 子协议 | 安全风险 | 待修复 |
-| BUG-FE-003 | 2026-12-16 | 前端 `src/views/login/index.vue:12,63`、`vite.config.ts:38` | 新增登记 | 开发构建预填 `admin/admin123` 并页面提示初始密码；`host:'0.0.0.0'` 时局域网可直接登录 | 移除默认值，改 `.env.local` 注入测试账号；开发 host 收敛 `127.0.0.1` | 安全风险 | 待修复 |
+| BUG-FE-003 | 2026-12-16 | 前端 `src/views/login/index.vue:12,63`、`vite.config.ts:38` | 新增登记 | 开发构建预填 `admin/admin123` 并页面提示初始密码；`host:'0.0.0.0'` 时局域网可直接登录 | 移除默认值，改 `.env.local` 注入测试账号；开发 host 收敛 `127.0.0.1` | 安全风险 | 已修复（2026-12-16） |
 | BUG-FE-004 | 2026-12-16 | 前端 `src/utils/request.ts:24`、`views/cdr/list.vue:202`、`views/recording/list.vue:70` | 新增登记 | 全局 `timeout=15000` 复用到 CSV 导出（上限 5 万行）与录音整包下载 → 超 15s 必断，用户看到「网络异常」 | 导出/下载单独 `timeout: 0`（或 120s）+ `responseType:'blob'` + 进度提示 | 性能隐患 | 待修复 |
-| BUG-FE-005 | 2026-12-16 | 前端 `src/router/index.ts:82-86` | 新增登记 | `/` 子路由 `:pathMatch(.*)*` 先命中，未知路径渲染 `NotImplemented`，根级 404 路由成死配置 → 用户看到「后端未实现」而非 404 | 删除子级 catch-all 或限定已知前缀，404 提到根级 | Bug | 待修复 |
-| BUG-FE-006 | 2026-12-16 | 前端 `src/utils/date.ts:4-6`、`views/cdr/list.vue:344` | 新增登记 | `new Date('YYYY-MM-DD HH:mm:ss')` 非 ISO，Safari/iOS 返回 Invalid Date → 话单时间列整列空白 | `value.replace(' ','T')` 后再解析，或引入 dayjs 显式格式 | Bug | 待修复 |
+| BUG-FE-005 | 2026-12-16 | 前端 `src/router/index.ts:82-86` | 新增登记 | `/` 子路由 `:pathMatch(.*)*` 先命中，未知路径渲染 `NotImplemented`，根级 404 路由成死配置 → 用户看到「后端未实现」而非 404 | 删除子级 catch-all 或限定已知前缀，404 提到根级 | Bug | 已修复（2026-12-16） |
+| BUG-FE-006 | 2026-12-16 | 前端 `src/utils/date.ts:4-6`、`views/cdr/list.vue:344` | 新增登记 | `new Date('YYYY-MM-DD HH:mm:ss')` 非 ISO，Safari/iOS 返回 Invalid Date → 话单时间列整列空白 | `value.replace(' ','T')` 后再解析，或引入 dayjs 显式格式 | Bug | 已修复（2026-12-16） |
 | BUG-FE-007 | 2026-12-16 | 前端 `views/acd/monitor.vue:133-140`、`views/skill/monitor.vue:33-35` | 新增登记 | ACD 监控每 5s 打 3 个接口且不判页签可见性；技能监控每收到撮合事件就全量 `load()` → 后台标签页持续打后端、高并发打爆接口 | 加 `document.visibilityState` 判断；事件刷新 500ms 防抖且只刷受影响队列 | 性能隐患 | 待修复 |
 | BUG-FE-008 | 2026-12-16 | 前端 `views/queue/list.vue:139`、`skill/list.vue:104`、`skill/group.vue:171`、`agent/list.vue:292` | 新增登记 | 坐席下拉一次性拉 `pageSize:500` 塞进未虚拟化 `el-select`，4 处重复 → 坐席多时抽屉卡顿 | 改远程搜索（`remote`+`filterable`）或分页下拉，去掉 500 常量 | 性能隐患 | 待修复 |
 | BUG-FE-009 | 2026-12-16 | 前端 `layout/index.vue:5-7`、`package.json:16-24` | 新增登记 | 直接 import `@element-plus/icons-vue` 但未在 `dependencies` 声明，只靠 element-plus 传递依赖 → 升级/换包管理器即构建失败 | `npm i @element-plus/icons-vue` 写入 dependencies | 架构隐患 | 待修复 |
@@ -274,4 +274,8 @@
 | 2026-12-16 | BUG-BE-056 | `queue_overflow_service.go`/`transfer_service.go`/`lcr_service.go`/`xmlconfig_service.go` 的 `enabled` 校验由「非法值静默改写为 1」改为 `ErrParam("…", "enabled 只能为 0 或 1")` | 脏入参被静默改成启用，前端以为保存成功、实际配置语义被篡改，排障时无从发现；与 queue/agent 服务返回参数错误的口径也不一致 |
 | 2026-12-16 | BUG-BE-061 | `internal/ws/websocket.go`：`Upgrade` 增加 `Sec-WebSocket-Version` 必须为 13、`Sec-WebSocket-Key` 必须是 16 字节 base64 的校验；`Conn` 增加 `readIdle` 与 `SetReadIdle`/`touchReadDeadline`，`ReadMessage` 收到 ping/pong 后顺延读超时；`internal/ws/hub.go` 的 `Serve` 调用 `conn.SetReadIdle(readTimeout)` | 握手不校验版本/Key，异常客户端可建立连接；读超时只在每轮读循环前设置一次，而 `ReadMessage` 内部处理 ping/pong 不返回，导致只发心跳的客户端 90s 后被误判断线 |
 | 2026-12-16 | BUG-BE-059 | `internal/esl/esl.go`：`run` 改为指数退避（基准 `ReconnectInterval`，上限 60s，`jitterDelay` 加 ±20% 抖动，连接稳定 ≥1 分钟后重置），退出时 `close(c.events)`；`Start(ctx)` 尊重 ctx（取消等价 Stop，已 Stop 后再 Start 返回错误）；`Stop` 在未启动 run 时（ESL 未启用/未调用 Start）负责关闭 events，保证 dispatcher 的 `case ev, ok := <-d.events` 能收到关闭信号退出 | 包注释宣称指数退避实为固定间隔，FS 长时间不可用时多实例按固定节奏重连；`Start(ctx)` 忽略 ctx，`Stop()` 不关 events，dispatcher 停机协程只能靠 `stopCh` 兜底，消费方永远收不到通道关闭 |
+| 2026-12-16 | BUG-FE-001 | 前端 `src/utils/request.ts`：新增 `currentToken`（以 pinia user store 为唯一来源，未就绪回退 localStorage）与 `clearAuthState`，请求拦截器改用 `currentToken`，`handleAuthExpired` 改调 `clearAuthState`。（v1.40.1） | 401 后只清 localStorage，pinia 持久化的 `user` 仍带旧 token，刷新后成为「伪登录态」：页面能进但请求持续 401 |
+| 2026-12-16 | BUG-FE-003 | 前端 `src/views/login/index.vue` 删除 `admin/admin123` 预填与初始口令提示，改为读 `VITE_DEV_USERNAME`/`VITE_DEV_PASSWORD`（仅本地 `.env.local` 提供）；`src/env.d.ts` 补类型；`vite.config.ts` 的 `server.host` 由 `0.0.0.0` 收敛为 `127.0.0.1`。（v1.40.3） | 开发构建把弱口令写在代码里并在页面提示，配合 `host:0.0.0.0` 使同网段任何人可直接登录控制台 |
+| 2026-12-16 | BUG-FE-005 | 前端 `src/router/index.ts` 删除 layout 子路由的 `:pathMatch(.*)*` 占位页 fallback，未知路径统一落到根级 404。（v1.40.4） | 子级 catch-all 先命中，根级 404 成为死配置，用户输入错误地址看到「后端未实现」而非 404 |
+| 2026-12-16 | BUG-FE-006 | 前端 `src/utils/date.ts` 新增 `normalizeDateInput`：把 `YYYY-MM-DD HH:mm:ss` 转成 ISO 再 `new Date()`；`__tests__/date.test.ts` 补用例。（v1.40.5） | `new Date('YYYY-MM-DD HH:mm:ss')` 非 ISO，Safari/iOS 返回 Invalid Date，话单时间列整列空白 |
 
