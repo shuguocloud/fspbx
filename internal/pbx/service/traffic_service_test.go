@@ -9,7 +9,7 @@ import (
 
 // TestTrafficPrevZeroFields 覆盖审计 074：上一周期为 0 的字段要显式标记，前端据此显示「—」。
 func TestTrafficPrevZeroFields(t *testing.T) {
-	prev := &repo.TrafficSummary{Total: 0, Answered: 2, AvgDuration: 1.5, AvgRingSec: 0, BillsecSum: 30}
+	prev := &repo.TrafficSummary{Total: 0, Answered: 2, AvgDuration: 1.5, AvgRingSec: 0, BillsecSum: 30, DurationSum: 30}
 
 	got := trafficPrevZeroFields(prev)
 	want := []string{"total", "avgRingSec"}

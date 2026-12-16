@@ -46,18 +46,22 @@ type TrafficKpi struct {
 
 // TrafficCompare 与上一等长周期的对比；Delta 为百分比变化，AnswerRateDelta 为百分点差。
 type TrafficCompare struct {
-	PrevTotal        int64   `json:"prevTotal"`
-	PrevAnswered     int64   `json:"prevAnswered"`
-	PrevAnswerRate   float64 `json:"prevAnswerRate"`
-	PrevAvgDuration  float64 `json:"prevAvgDuration"`
-	PrevAvgRingSec   float64 `json:"prevAvgRingSec"`
-	PrevBillsecSum   int64   `json:"prevBillsecSum"`
+	PrevTotal       int64   `json:"prevTotal"`
+	PrevAnswered    int64   `json:"prevAnswered"`
+	PrevAnswerRate  float64 `json:"prevAnswerRate"`
+	PrevAvgDuration float64 `json:"prevAvgDuration"`
+	PrevAvgRingSec  float64 `json:"prevAvgRingSec"`
+	PrevBillsecSum  int64   `json:"prevBillsecSum"`
+	// PrevDurationSum 上一周期通话总时长（duration_sum），与 Kpi.DurationSum 同口径（审计 FE-016）
+	PrevDurationSum  int64   `json:"prevDurationSum"`
 	TotalDelta       float64 `json:"totalDelta"`
 	AnsweredDelta    float64 `json:"answeredDelta"`
 	AnswerRateDelta  float64 `json:"answerRateDelta"`
 	AvgDurationDelta float64 `json:"avgDurationDelta"`
 	AvgRingSecDelta  float64 `json:"avgRingSecDelta"`
 	BillsecSumDelta  float64 `json:"billsecSumDelta"`
+	// DurationSumDelta 通话总时长环比（与 Kpi.DurationSum 配对，避免用计费时长环比展示）
+	DurationSumDelta float64 `json:"durationSumDelta"`
 	// PrevZeroFields 上一周期为 0（环比不可计算）的字段名，
 	// 前端据此展示「—」或「新增」而不是误导性的 0%（审计 074）
 	PrevZeroFields []string `json:"prevZeroFields,omitempty"`
@@ -232,12 +236,14 @@ func (s *TrafficService) Report(ctx context.Context, q TrafficQuery) (*TrafficRe
 			PrevAvgDuration:  prev.AvgDuration,
 			PrevAvgRingSec:   prev.AvgRingSec,
 			PrevBillsecSum:   prev.BillsecSum,
+			PrevDurationSum:  prev.DurationSum,
 			TotalDelta:       deltaPercent(float64(cur.Total), float64(prev.Total)),
 			AnsweredDelta:    deltaPercent(float64(cur.Answered), float64(prev.Answered)),
 			AnswerRateDelta:  roundTraffic2(cur.AnswerRate - prev.AnswerRate),
 			AvgDurationDelta: deltaPercent(cur.AvgDuration, prev.AvgDuration),
 			AvgRingSecDelta:  deltaPercent(cur.AvgRingSec, prev.AvgRingSec),
 			BillsecSumDelta:  deltaPercent(float64(cur.BillsecSum), float64(prev.BillsecSum)),
+			DurationSumDelta: deltaPercent(float64(cur.DurationSum), float64(prev.DurationSum)),
 			PrevZeroFields:   trafficPrevZeroFields(prev),
 		},
 		ByDay:     dayPoints,
@@ -308,6 +314,9 @@ func trafficPrevZeroFields(prev *repo.TrafficSummary) []string {
 	}
 	if prev.BillsecSum == 0 {
 		out = append(out, "billsecSum")
+	}
+	if prev.DurationSum == 0 {
+		out = append(out, "durationSum")
 	}
 
 	return out

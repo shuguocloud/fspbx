@@ -78,6 +78,7 @@ func writeTrafficReportCSV(cw *csv.Writer, report *service.TrafficReport) {
 		{"avgDuration", "平均通话时长(s)", f2(report.Kpi.AvgDuration), f2(report.Compare.PrevAvgDuration), report.Compare.AvgDurationDelta},
 		{"avgRingSec", "平均应答时长(s)", f2(report.Kpi.AvgRingSec), f2(report.Compare.PrevAvgRingSec), report.Compare.AvgRingSecDelta},
 		{"billsecSum", "计费时长合计(s)", i64(report.Kpi.BillsecSum), i64(report.Compare.PrevBillsecSum), report.Compare.BillsecSumDelta},
+		{"durationSum", "通话总时长(s)", i64(report.Kpi.DurationSum), i64(report.Compare.PrevDurationSum), report.Compare.DurationSumDelta},
 	}
 	for _, row := range kpiRows {
 		delta := f2(row.delta)
