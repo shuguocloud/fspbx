@@ -286,6 +286,8 @@ func (h *Hub) login(ctx context.Context, c *Client, agentNo string, msg inbound)
 		UpdatedAt: time.Now().UnixMilli(),
 	}
 	if h.skills != nil {
+		// 登录态技能/技能组一律以 DB 为准重建（审计 066）：
+		// 离线期间的技能变更无需在 Redis 里维护快照，登录这一步就会覆盖成最新值。
 		if skillMap, err := h.skills.AgentSkillMap(ctx, agentNo); err == nil {
 			state.Skills = skillMap
 		}
