@@ -82,5 +82,8 @@ DROP TABLE IF EXISTS pbx_role_permission;   -- 删除后权限点回退代码静
 | 日期 | 环境 | 结果 |
 |---|---|---|
 | 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 20–23 号全部执行成功：5 张表存在，`pbx_role_permission` 共 73 行（admin 1 / operator 56 / viewer 16） |
+| 2026-12-17 | `freeswitch` @ `192.168.100.130:53306` | 补充执行 **16 号**（`ALTER TABLE pbx_queue ADD COLUMN max_call_sec`）：重启后队列/ACD 同步不再报 `Unknown column 'max_call_sec'`，`GET /api/v1/queues` 返回 `maxCallSec` 字段 |
 
-> 后续批次（15–19 号：溢出规则唯一键、队列 `max_call_sec`、审计分区、cdr 归档、数据一致性巡检）不属于本清单范围，按各自文件头部的「需 DBA 执行」说明单独排期。
+> 16 号迁移本不在原清单内，是重启后端时被运行期 SQL 暴露的缺失项（代码 Select 已包含该列）。执行后日志 `stat backfill done days=30 failed=0`、`acd dispatcher started` 正常，`/api/v1/exports` 与 `/api/v1/acd/overview` 均返回 200。
+
+> 后续批次：15 号（溢出规则唯一键）、17 号（审计分区）、18 号（cdr 归档）、19 号（数据一致性巡检）不属于本清单范围，按各自文件头部的「需 DBA 执行」说明单独排期；**16 号（队列 max_call_sec）已于 2026-12-17 补执行**，见上表。
