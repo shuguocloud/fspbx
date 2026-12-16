@@ -81,7 +81,7 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*model.Pb
 		Remark:       in.Remark,
 	}
 	if _, err := s.repo.Insert(ctx, u); err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, "UserService.Create", "用户 "+username+" 已存在")
 	}
 
 	return s.Get(ctx, username)

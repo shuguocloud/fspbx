@@ -71,7 +71,7 @@ func (s *AgentService) Create(ctx context.Context, a *model.PbxAgent) (*model.Pb
 
 	id, err := s.agentRepo.Insert(ctx, a)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, "AgentService.Create", "agentNo="+a.AgentNo)
 	}
 	a.Id = uint64(id)
 

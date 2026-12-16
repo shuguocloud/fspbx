@@ -78,7 +78,7 @@ func (s *QueueService) Create(ctx context.Context, q *model.PbxQueue) (*model.Pb
 
 	id, err := s.queueRepo.Insert(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, "QueueService.Create", "queueNo="+q.QueueNo)
 	}
 	q.Id = uint64(id)
 

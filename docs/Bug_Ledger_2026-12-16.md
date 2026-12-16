@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 32（P0 3 + P1 15 + P2 14）/ 部分修复 3（BUG-BE-020/028/034）/ 暂缓 1（BUG-BE-064）/ 待修复 61（P2 剩余 + P3）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 36（后端 35 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 58（后端 40 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -85,7 +85,7 @@
 | 编号 | 修改时间 | 项目/模块（证据） | 变更内容 | 问题描述 | 修复方案 | 类型 | 状态 |
 |---|---|---|---|---|---|---|---|
 | BUG-BE-018 | 2026-12-16 | 后端 `internal/pbx/service/skill_service.go:1062-1101,1112-1145,1148-1182` | 新增登记 | 批量绑定接口注释声明「事务内全部成功才提交」，实现却是逐条 Insert + 同步 Engine，第 N 条失败时前 N-1 条已落库且已同步 → 前端报错但数据半写 | 用 `Conn().TransactCtx` 包裹 DB 写入；Engine 同步移到提交后统一执行；失败仅重试同步 | 架构隐患 | 已修复（2026-12-16） |
-| BUG-BE-019 | 2026-12-16 | 后端 `extension_service.go:66-74`、`agent_service.go:66-76`、`queue_service.go:73-83`、`skill_service.go:234-246,588-596`、`user_service.go:65-67` | 新增登记 | 均为「先 Find 再 Insert」且不判 1062，与 `docs/sql/01_tb_sip_account.sql:33` 要求的「Go 侧 1062 统一由 `xerr.IsDuplicateKey` 映射」不符（实际只有 `ivr_service.go:159` 做了）→ 并发新增返回原始 SQL 错误 → 500 | Insert 错误统一走 `xerr.IsDuplicateKey → ErrConflict`；补并发重复新增单测 | Bug | 待修复 |
+| BUG-BE-019 | 2026-12-16 | 后端 `extension_service.go:66-74`、`agent_service.go:66-76`、`queue_service.go:73-83`、`skill_service.go:234-246,588-596`、`user_service.go:65-67` | 新增登记 | 均为「先 Find 再 Insert」且不判 1062，与 `docs/sql/01_tb_sip_account.sql:33` 要求的「Go 侧 1062 统一由 `xerr.IsDuplicateKey` 映射」不符（实际只有 `ivr_service.go:159` 做了）→ 并发新增返回原始 SQL 错误 → 500 | Insert 错误统一走 `xerr.IsDuplicateKey → ErrConflict`；补并发重复新增单测 | Bug | 已修复（2026-12-16） |
 | BUG-BE-020 | 2026-12-16 | 后端 `queue_repo.go:126-131`、`transfer_repo.go:31`、`extension_service.go:114-130`、`ivr_service.go:207-223` | 新增登记 | 删队列只级联 4 表，未清 `pbx_transfer_rule`；删分机不校验 `pbx_agent`/`pbx_device` 引用；删 IVR 不校验子菜单/溢出规则引用 → 悬空引用，运行期跳过或报错 | 删除前做引用计数拦截（返回明确提示）或同事务级联清理；补引用完整性单测 | Bug | 部分修复（2026-12-16）：队列删除已级联 transfer_rule；分机/IVR 引用校验待做 |
 | BUG-BE-021 | 2026-12-16 | 后端 `internal/pbx/service/queue_overflow_service.go:79-92,241-243`、`docs/sql/13_pbx_queue_overflow_rule.sql` | 新增登记 | 溢出规则 Create 无查重、表无 UNIQUE 键（仅普通索引），只拦 `TargetNo==QueueNo` 自环 → 同队列同类型可有多条互斥规则（命中不确定）；两队列互溢形成无限转移环 | 加 `uk_queue_type_priority`；Create 前查重；溢出目标做图环检测（参考 IVR `validateNoCycle`） | Bug | 已修复（2026-12-16） |
 | BUG-BE-022 | 2026-12-16 | 后端 `internal/pbx/service/recording_service.go:79-86,192-195,231-245` | 新增登记 | 录音列表每次请求 `filepath.WalkDir` 全目录；先按 `maxList`(2000) 截断再用 `len(files)` 当 total → 大目录每翻一页全盘 stat，且总数永远显示 ≤2000 | 先统计未截断总数再分页；文件名时间过滤下推；中长期引入轻量索引（DB 表或内存缓存，按目录 mtime 失效） | 性能隐患 | 待修复 |
@@ -260,4 +260,5 @@
 | 2026-12-16 | BUG-BE-042/055/060 | RBAC 为 `force-status` 单列 admin；`AgentService.Delete` 去掉重复的队列绑定删除；`auth.ParseToken` 校验 `alg=HS256`、`iss`、`exp` 必填 | 非 admin 可强制他人上下线；删除已提交却返回错误；不校验 alg/缺失 exp 的 token 可长期使用 |
 | 2026-12-16 | BUG-BE-021 | 新增迁移 `docs/sql/15_pbx_queue_overflow_uk.sql`（`uk_queue_type_priority` + 存量盘点/清理 SQL）；`QueueOverflowRepo` 新增 `FindDuplicate`/`ListTransferQueueEdges`；服务层 `Create`/`Update` 增加 `checkDuplicate`（同队列+同类型+同优先级唯一）与 `checkNoQueueCycle`（BFS 环检测，含两跳互溢）；新增单测 `queue_overflow_service_test.go` | 原实现只拦 `targetNo==queueNo` 一击自环，同队列同类型可有多条互斥规则导致命中不确定，A→B→A 互溢会让呼叫在两队间无限来回、溢出计数虚高且永不放弃 |
 | 2026-12-16 | BUG-BE-018 | `SkillRepo` 新增 `BindAgentGroupBatch`/`BindQueueSkillsBatch`/`BindGroupItemsBatch`（`TransactCtx` + 单条批量 INSERT + `ON DUPLICATE KEY UPDATE id=id`）与 `execBatchTx`；三个 Service 批量方法改为「事务外全量校验/去重 → 事务内一次写入 → 提交后统一同步运行态」 | 原实现逐条 Insert、边写边同步，第 N 条失败时前 N-1 条已落库（部分还已同步 Redis），前端报错但数据半写；`BindQueueSkillsBatch` 的 sync 在循环外，失败时 DB 与运行态不一致 |
+| 2026-12-16 | BUG-BE-019 | `service/common.go` 新增 `ErrConflictIfDuplicate`；`ExtensionService/AgentService/QueueService/UserService` 的 Create、`SkillService` 的 Create/CreateGroup/BindAgentSkill/BindQueueSkill/BindGroupItem/BindAgentGroup/BindQueueRoute 在 Insert 失败时统一走该映射；新增单测 `common_test.go` | 「先 Find 再 Insert」在并发下仍会撞唯一键，原实现把 1062 原样上抛成 500「服务器繁忙」，前端只能看到无意义的 SQL 错误；统一后返回「记录已存在」 |
 

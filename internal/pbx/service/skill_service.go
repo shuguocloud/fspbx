@@ -239,7 +239,7 @@ func (s *SkillService) Create(ctx context.Context, skill *model.PbxSkill) (*mode
 
 	id, err := s.skillRepo.Insert(ctx, skill)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, "SkillService.Create", "skillKey="+skill.SkillKey)
 	}
 	skill.Id = uint64(id)
 
@@ -352,7 +352,7 @@ func (s *SkillService) BindAgentSkill(ctx context.Context, skill *model.PbxAgent
 
 	id, err := s.skillRepo.BindAgentSkill(ctx, skill)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, where, "坐席 "+skill.AgentNo+" 已具备技能 "+skill.SkillKey)
 	}
 	skill.Id = uint64(id)
 	s.syncAgentAll(ctx, skill.AgentNo)
@@ -435,7 +435,7 @@ func (s *SkillService) BindQueueSkill(ctx context.Context, skill *model.PbxQueue
 
 	id, err := s.skillRepo.BindQueueSkill(ctx, skill)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, where, "队列 "+skill.QueueNo+" 已要求技能 "+skill.SkillKey)
 	}
 	skill.Id = uint64(id)
 	s.syncQueueSkills(ctx, skill.QueueNo)
@@ -593,7 +593,7 @@ func (s *SkillService) CreateGroup(ctx context.Context, group *model.PbxSkillGro
 
 	id, err := s.skillRepo.InsertGroup(ctx, group)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, "SkillService.CreateGroup", "groupKey="+group.GroupKey)
 	}
 	group.Id = uint64(id)
 
@@ -684,7 +684,7 @@ func (s *SkillService) BindGroupItem(ctx context.Context, item *model.PbxSkillGr
 
 	id, err := s.skillRepo.InsertGroupItem(ctx, item)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, where, "技能组已包含技能 "+item.SkillKey)
 	}
 	item.Id = uint64(id)
 	s.applyGroupSkillsToMembers(ctx, item.GroupKey)
@@ -761,7 +761,7 @@ func (s *SkillService) BindAgentGroup(ctx context.Context, agentNo, groupKey, wh
 	membership := &model.PbxAgentSkillGroup{AgentNo: agentNo, GroupKey: groupKey}
 	id, err := s.skillRepo.InsertAgentGroup(ctx, membership)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, where, "坐席 "+agentNo+" 已在技能组 "+groupKey)
 	}
 	membership.Id = uint64(id)
 	s.applySkillsToAgent(ctx, agentNo, s.groupSkillMap(ctx, groupKey))
@@ -847,7 +847,7 @@ func (s *SkillService) BindQueueRoute(ctx context.Context, route *model.PbxQueue
 
 	id, err := s.skillRepo.InsertQueueRoute(ctx, route)
 	if err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, where, "队列已配置该技能组路由")
 	}
 	route.Id = uint64(id)
 	s.syncQueueRoutes(ctx, route.QueueNo)

@@ -70,7 +70,7 @@ func (s *ExtensionService) Create(ctx context.Context, account, password string,
 	}
 
 	if _, err := s.repo.Insert(ctx, account, password, status); err != nil {
-		return nil, err
+		return nil, ErrConflictIfDuplicate(err, "ExtensionService.Create", "account="+account)
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "extension.Create", account)

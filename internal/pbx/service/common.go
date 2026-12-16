@@ -99,6 +99,17 @@ func ErrConflict(where, detail string) error {
 	return xerr.New(where, xerr.REUQES_PARAM_ERROR, "记录已存在", detail)
 }
 
+// ErrConflictIfDuplicate 把并发新增时命中唯一键（1062）的错误映射为「记录已存在」。
+// 「先 Find 再 Insert」在并发下仍可能撞唯一键，若不识别会透传原始 SQL 错误变成 500（审计 019）。
+// 非唯一键错误原样返回，由上层按普通错误处理。
+func ErrConflictIfDuplicate(err error, where, detail string) error {
+	if err != nil && xerr.IsDuplicateKey(err) {
+		return ErrConflict(where, detail)
+	}
+
+	return err
+}
+
 // Trimmed 去除首尾空白。
 func Trimmed(s string) string {
 	return strings.TrimSpace(s)
