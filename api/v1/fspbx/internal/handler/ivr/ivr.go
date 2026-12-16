@@ -108,3 +108,17 @@ func PreviewIvrMenuHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		xhttp.HttpResult(r, w, resp, err)
 	}
 }
+
+func ApplyIvrMenuHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.ApplyIvrMenuReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("ApplyIvrMenuHandler", r, w, err)
+			return
+		}
+
+		l := ivr.NewIvrLogic(r.Context(), ctx)
+		resp, err := l.ApplyToDialplan(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}

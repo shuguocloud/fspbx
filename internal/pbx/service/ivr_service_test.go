@@ -192,7 +192,7 @@ func TestIvrQueueEntryPrefix(t *testing.T) {
 		{"acd_", "acd_"},
 	}
 	for _, tc := range cases {
-		s := NewIvrService(nil, nil, nil, nil, tc.in)
+		s := NewIvrService(nil, nil, nil, nil, nil, tc.in)
 		if got := s.queueEntryPrefix; got != tc.want {
 			t.Errorf("prefix(%q)=%q, want %q", tc.in, got, tc.want)
 		}
@@ -202,6 +202,66 @@ func TestIvrQueueEntryPrefix(t *testing.T) {
 	items := []model.PbxIvrMenuItem{{Digit: "1", ActionType: IvrActionQueue, Target: "600"}}
 	if got := buildIvrXML(m, items, "acd_"); !strings.Contains(got, `data="acd_600 XML default"`) {
 		t.Errorf("custom prefix not applied:\n%s", got)
+	}
+}
+
+// TestValidateIvrPrompt 提示音三种合法形态与非法字符（审计 045）。
+func TestValidateIvrPrompt(t *testing.T) {
+	valid := []string{
+		"ivr/welcome.wav",
+		"sound:ivr/welcome",
+		"/usr/share/freeswitch/sounds/ivr/welcome.wav",
+		"${domain_name}/welcome.wav",
+		"phrase:welcome",
+	}
+	for _, v := range valid {
+		if err := validateIvrPrompt("欢迎提示音", v, true); err != nil {
+			t.Errorf("prompt %q should pass, err=%v", v, err)
+		}
+	}
+
+	invalid := []string{
+		"ivr/welcome file.wav", // 空格会破坏 play_and_get_digits 参数
+		"ivr/welcome\"x.wav",   // 引号会破坏 XML
+		"../../etc/passwd",     // 路径穿越
+		"ivr/welcome<&>.wav",   // XML 特殊字符
+	}
+	for _, v := range invalid {
+		if err := validateIvrPrompt("欢迎提示音", v, true); err == nil {
+			t.Errorf("prompt %q should be rejected", v)
+		}
+	}
+
+	if err := validateIvrPrompt("无效按键提示音", "", false); err != nil {
+		t.Errorf("optional empty prompt should pass, err=%v", err)
+	}
+	if err := validateIvrPrompt("欢迎提示音", "", true); err == nil {
+		t.Errorf("required empty prompt should be rejected")
+	}
+}
+
+// TestBuildIvrDialplanConfig 写入 fs_xml_config 的 XML 结构（审计 045）。
+func TestBuildIvrDialplanConfig(t *testing.T) {
+	m := validIvrMenu()
+	items := []model.PbxIvrMenuItem{
+		{Digit: "1", ActionType: IvrActionTransfer, Target: "1001"},
+	}
+
+	got := buildIvrDialplanConfig("default", m, items, ivrDefaultQueueEntryPrefix)
+	wants := []string{
+		`<configuration name="default">`,
+		`<context name="default">`,
+		`<extension name="ivr_main">`,
+		`</context>`,
+		`</configuration>`,
+	}
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Errorf("dialplan config missing %q\n---\n%s", want, got)
+		}
+	}
+	if err := validateXmlRoot(got, "configuration"); err != nil {
+		t.Errorf("generated config should be valid xml, err=%v", err)
 	}
 }
 

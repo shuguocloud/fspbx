@@ -269,7 +269,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			Dir:     c.Recording.Dir,
 			MaxList: c.Recording.MaxList,
 		}),
-		IvrService:       service.NewIvrService(ivrRepo, queueRepo, extensionRepo, eslClient, c.Ivr.QueueEntryPrefix),
+		IvrService:       service.NewIvrService(ivrRepo, queueRepo, extensionRepo, xmlConfigRepo, eslClient, c.Ivr.QueueEntryPrefix),
 		TrafficService:   service.NewTrafficService(trafficRepo),
 		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
 

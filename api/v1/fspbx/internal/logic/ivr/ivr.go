@@ -122,6 +122,17 @@ func (l *IvrLogic) Preview(req types.PreviewIvrMenuReq) (*types.PreviewIvrMenuRe
 	return &types.PreviewIvrMenuResp{Preview: preview}, nil
 }
 
+// ApplyToDialplan 把菜单写入 fs_xml_config（section=dialplan）并触发 reloadxml。
+func (l *IvrLogic) ApplyToDialplan(req types.ApplyIvrMenuReq) (*types.ApplyIvrMenuResp, error) {
+	cfg, err := l.svcCtx.IvrService.ApplyToDialplan(l.ctx, req.MenuNo, req.Context, req.CfgKey)
+	if err != nil {
+		l.Errorf("apply ivr dialplan menuNo=%s err=%s", req.MenuNo, err.Error())
+		return nil, err
+	}
+
+	return &types.ApplyIvrMenuResp{Config: cfg}, nil
+}
+
 // toIvrItems 入参转模型。
 func toIvrItems(items []types.IvrMenuItemInput) []model.PbxIvrMenuItem {
 	out := make([]model.PbxIvrMenuItem, 0, len(items))

@@ -35,7 +35,7 @@
 | 前端问题（BUG-FE） | 19（P0=0 / P1=1 / P2=9 / P3=9） |
 | 未验证/决策缺口（GAP） | 8 |
 | 合计 | 105 |
-| 状态分布 | 已修复 43（后端 42 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 51（后端 33 + 前端 18）/ 待验证 8（GAP-001~008） |
+| 状态分布 | 已修复 44（后端 43 + 前端 1）/ 部分修复 2（BUG-BE-020/028）/ 暂缓 1（BUG-BE-064）/ 待修复 50（后端 32 + 前端 18）/ 待验证 8（GAP-001~008） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -111,7 +111,7 @@
 | BUG-BE-042 | 2026-12-16 | 后端 `middleware/rbac.go:60-89`、`CHANGELOG v1.18.0 备注` | 新增登记 | 强制置状态（force-status）跳过状态机，RBAC 却把 `agents/:no/force-status` 归入「其余写操作」仅要求 operator，非 admin 也能强制他人上下线 | `rbac.go` 为 `force-status` 单列 admin 规则；前端按钮同步按 admin 隐藏 | 安全风险 | 已修复（2026-12-16：RBAC 单列 admin；前端按钮未改） |
 | BUG-BE-043 | 2026-12-16 | 后端 `internal/pbx/repo/audit_repo.go`、`docs/P1_User_Role_Audit_2026-12-13.md §10` | 新增登记 | `pbx_audit_log` 无分区/归档策略，长期线性增长，审计查询随之变慢 | 按月 RANGE 分区 + 定时归档任务（参考 cdr 分区滚动）；补保留期配置项 | 性能隐患 | 待修复 |
 | BUG-BE-044 | 2026-12-16 | 后端 `internal/pbx/service/ivr_service.go:170-223`、`docs/P2_IVR_Menu_2026-12-13.md §8-3/§8-6` | 新增登记 | 菜单号与 extension/context 重名冲突未检测；`queue` 动作按「transfer 到同名队列入口」生成，现网队列入口命名未确认 → 生成 dialplan 可能指向不存在入口 | 创建菜单时校验 menu_no 与分机号/context 冲突；队列入口名改为可配字段（默认 `queue_<queueNo>`）并加映射 | Bug | 已修复（2026-12-16） |
-| BUG-BE-045 | 2026-12-16 | 后端 `internal/pbx/service/ivr_service.go:262-299`、`docs/P2_IVR_Menu_2026-12-13.md §8-2/§8-4` | 新增登记 | 提示音路径（`sound:` 前缀 / 短语变量 / 绝对路径）未解析校验；生成的 XML 不自动写入 `fs_xml_config`，也不触发 reloadxml → 预览与现网不一致 | 校验提示音存在的三种合法形态；提供「写入 `fs_xml_config`（section=dialplan）」动作并 `ReloadXmlIfDirty` | Bug | 待修复 |
+| BUG-BE-045 | 2026-12-16 | 后端 `internal/pbx/service/ivr_service.go:262-299`、`docs/P2_IVR_Menu_2026-12-13.md §8-2/§8-4` | 新增登记 | 提示音路径（`sound:` 前缀 / 短语变量 / 绝对路径）未解析校验；生成的 XML 不自动写入 `fs_xml_config`，也不触发 reloadxml → 预览与现网不一致 | 校验提示音存在的三种合法形态；提供「写入 `fs_xml_config`（section=dialplan）」动作并 `ReloadXmlIfDirty` | Bug | 已修复（2026-12-16） |
 | BUG-BE-046 | 2026-12-16 | 后端 `internal/pbx/service/device_template_service.go:130-179`、`docs/P2_Device_Provisioning_2026-12-13.md §7` | 新增登记 | 未在真实话机验证厂商模板格式与拉取时序；下发 URL 签名为 HMAC 但**无过期时间**；模板无厂商语法校验；下发明文 HTTP | 签名加 `exp` 参数（如 10 分钟）并在验签时校验；至少 1 台 Yealink 真机联调；生产强制 HTTPS | 安全风险/未验证 | 待修复 |
 | BUG-BE-047 | 2026-12-16 | 后端 `internal/pbx/service/traffic_service.go:122-275`、`CHANGELOG v1.27.0 备注` | 新增登记 | 实时 SQL 聚合（COUNT DISTINCT + 分组 + 时长桶）在百万级 cdr 上未压测；无离线汇总表 → 大跨度查询延迟随表增长 | 建 `pbx_acd_daily_stat` / `pbx_cdr_daily_stat` 预聚合表 + 定时任务；报表优先读汇总表，明细兜底 | 性能隐患 | 待修复 |
 | BUG-BE-048 | 2026-12-16 | 后端 `traffic_service.go`、`docs/P2_Traffic_Statistics_2026-12-13.md §7-3` | 新增登记 | 话务统计无坐席/队列/网关维度（cdr 无对应字段）→ 无法回答「哪个队列今天漏接多」 | cdr 落 `queue_no`/`agent_no` 通道变量（`${pbx_queue_no}`）；或由 ACD 侧落队列维度统计表后与话务报表 join | 架构隐患 | 待修复 |
@@ -268,4 +268,5 @@
 | 2026-12-16 | BUG-BE-041 | ACD 撮合 originate（`dispatcher.originateAgent`）、`callctl.MakeCall`、`callctl.Monitor` 的 originate 变量统一注入 `presence_id=<分机>`；`callctl` 归属匹配抽 `matchSource`（cid_num→dest→presence_id→name）并新增 `nameUser` 解析 `sip:1001@ip:port;params` 形态，命中来源打 Debug 日志；`callctl_test.go` 补 name 兜底与 `nameUser` 用例 | dialplan 未设置 `presence_id` 时 `show channels` 匹配不到坐席通道，坐席工具条「我的通话」为空且所有通话动作报「坐席当前没有通话」 |
 | 2026-12-16 | BUG-BE-035 | `internal/ws/hub.go`：`Client` 增加 `actCh`（容量 32）与 `actionTask`，`Serve` 内起单个消费者协程串行执行 handler（handler 先查表再入队，队列满直接回「操作排队过多」），读循环只做解析/限流/白名单/分发；退出时 `actCancel` → 关连接 → 等消费者退出 → `close(send)`；`internal/ws/websocket.go` 新增 `writeTimeout=10s` 并在 `WriteMessage` 持锁后 `SetWriteDeadline` | 原实现 handler 在读循环内同步执行（含 Redis/ESL 往返数十秒），期间不读 socket，心跳与挂断被拖住；写侧无超时，客户端不读即让写泵永久阻塞 |
 | 2026-12-16 | BUG-BE-044 | `ivr_service.go`：`IvrService` 注入 `ExtensionRepo` 与队列入口前缀（`Ivr.QueueEntryPrefix`，默认 `queue_`，非法值回退默认），Create/Update 新增 `validateMenuNoConflict`（菜单号与分机号/队列号重名即 `ErrConflict`）；`buildIvrXML`/`buildIvrActions` 增加前缀参数，`queue` 动作生成 `transfer <前缀><队列号> XML default`；`IvrPreview` 增加 `queueEntryPrefix` 并对队列按键逐条给出「需存在同名队列入口」告警；`config.go`/`etc/fspbx-api.yaml` 增加 `Ivr` 配置；补 `TestIvrQueueEntryPrefix` | 菜单号与分机号/队列号重名时 dialplan 出现多个同名 extension，呼叫命中哪个入口不确定；`queue` 动作直接 transfer 队列号，而自研 ACD 的队列入口命名（先 `set pbx_queue_no` 再 park）无约定，生成的 XML 可能指向不存在的入口 |
+| 2026-12-16 | BUG-BE-045 | `ivr_service.go`：新增 `validateIvrPrompt`（`sound:` 前缀 / 绝对路径 / 相对路径与 `${变量}` 三种合法形态，禁止空白字符、`..` 与 XML 特殊字符），`normalizeIvrMenu` 的欢迎/无效提示音改走该校验；`Preview` 逐条提示「提示音形态需现场确认存在」；新增 `ApplyToDialplan`（写入 `fs_xml_config` section=dialplan，`<configuration><context>` 包裹 extension 片段，菜单停用时 enabled=0，写完调 `ReloadXmlIfDirty`）与 `buildIvrDialplanConfig`；`IvrService` 注入 `XmlConfigRepo`；新增 `POST /api/v1/ivr/menus/:menuNo/apply`（types/logic/handler/routes）；补 `TestValidateIvrPrompt`/`TestBuildIvrDialplanConfig` | 提示音路径此前只做长度/控制字符校验，空格会破坏 `play_and_get_digits` 参数、`..` 可穿越目录；生成的 XML 只能预览，管理员须手工合并进 dialplan 且极易漏 `reloadxml`，造成「预览通过但现网不生效」 |
 

@@ -35,6 +35,10 @@ const (
 	// ivrDefaultQueueEntryPrefix 队列入口默认前缀：queue 动作生成 transfer <前缀><队列号>，
 	// 需与 FS 侧队列入口 extension 命名一致，可通过配置 Ivr.QueueEntryPrefix 覆盖（审计 044）
 	ivrDefaultQueueEntryPrefix = "queue_"
+	// ivrDialplanSection 菜单写入 fs_xml_config 时使用的 section
+	ivrDialplanSection = "dialplan"
+	// ivrDefaultDialplanContext 默认写入的 dialplan context
+	ivrDefaultDialplanContext = "default"
 )
 
 var (
@@ -42,6 +46,9 @@ var (
 	ivrMenuNoPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	// ivrQueueEntryPrefixPattern 队列入口前缀只允许字母、数字、下划线，避免生成非法 dialplan 目标。
 	ivrQueueEntryPrefixPattern = regexp.MustCompile(`^[A-Za-z0-9_]{0,32}$`)
+	// ivrPromptPattern 提示音合法字符集：字母、数字、下划线、点、斜杠、反斜杠、冒号、中划线、$ 与 {}
+	// （支持 sound: 前缀、绝对路径、相对路径与 ${变量}），不允许空格（play_and_get_digits 以空格分隔参数）。
+	ivrPromptPattern = regexp.MustCompile(`^[A-Za-z0-9_./:\\${}-]+$`)
 	// ivrDigitPattern 按键仅支持 0-9、*、#。
 	ivrDigitPattern = regexp.MustCompile(`^[0-9*#]$`)
 	// ivrActionTypes 支持的动作类型。
@@ -87,19 +94,24 @@ type IvrService struct {
 	exts *repo.ExtensionRepo
 	// queueEntryPrefix 队列入口前缀，默认 queue_
 	queueEntryPrefix string
-	esl              *esl.Client
+	// xmlRepo fs_xml_config 仓库，用于把菜单写入 dialplan 配置（可为 nil）
+	xmlRepo *repo.XmlConfigRepo
+	esl     *esl.Client
 }
 
-// NewIvrService 创建 IvrService。exts/eslClient 可传 nil；queueEntryPrefix 为空时取默认 queue_。
+// NewIvrService 创建 IvrService。exts/xmlRepo/eslClient 可传 nil；queueEntryPrefix 为空时取默认 queue_。
 func NewIvrService(r *repo.IvrRepo, queues *repo.QueueRepo, exts *repo.ExtensionRepo,
-	eslClient *esl.Client, queueEntryPrefix string) *IvrService {
+	xmlRepo *repo.XmlConfigRepo, eslClient *esl.Client, queueEntryPrefix string) *IvrService {
 
 	prefix := Trimmed(queueEntryPrefix)
 	if prefix == "" || !ivrQueueEntryPrefixPattern.MatchString(prefix) {
 		prefix = ivrDefaultQueueEntryPrefix
 	}
 
-	return &IvrService{repo: r, queues: queues, exts: exts, queueEntryPrefix: prefix, esl: eslClient}
+	return &IvrService{
+		repo: r, queues: queues, exts: exts,
+		queueEntryPrefix: prefix, xmlRepo: xmlRepo, esl: eslClient,
+	}
 }
 
 // List 分页查询菜单并附带按键数量。
@@ -317,6 +329,9 @@ func (s *IvrService) Preview(ctx context.Context, menuNo string) (*IvrPreview, e
 				" 生成目标 "+s.queueEntryTarget(item.Target)+"，需 dialplan 存在同名队列入口")
 		}
 	}
+	// 提示音形态无法离线校验，明确提示（审计 045）
+	warnings = append(warnings, ivrPromptWarnings("欢迎提示音", menu.WelcomePrompt)...)
+	warnings = append(warnings, ivrPromptWarnings("无效按键提示音", menu.InvalidPrompt)...)
 
 	return &IvrPreview{
 		MenuNo:   menu.MenuNo,
@@ -332,6 +347,90 @@ func (s *IvrService) Preview(ctx context.Context, menuNo string) (*IvrPreview, e
 // queueEntryTarget 队列号 → dialplan 队列入口名。
 func (s *IvrService) queueEntryTarget(queueNo string) string {
 	return s.queueEntryPrefix + queueNo
+}
+
+// ApplyToDialplan 把菜单生成的 extension 片段写入 fs_xml_config（section=dialplan）并触发 reloadxml，
+// 解决「预览与现网不一致」：管理员无需再手工合并 XML（审计 045）。
+// 存储形态为 <configuration name="<context>"><context name="<context>">…，xml_curl 侧会再包一层
+// <section name="dialplan">；context 默认 default，cfgKey 为 xml_curl 请求键（默认菜单号）。
+func (s *IvrService) ApplyToDialplan(ctx context.Context, menuNo, contextName, cfgKey string) (*model.FsXmlConfig, error) {
+	if s.xmlRepo == nil {
+		return nil, ErrParam("IvrService.ApplyToDialplan", "未接入 fs_xml_config 仓库")
+	}
+
+	detail, err := s.Get(ctx, menuNo)
+	if err != nil {
+		return nil, err
+	}
+
+	contextName = Trimmed(contextName)
+	if contextName == "" {
+		contextName = ivrDefaultDialplanContext
+	}
+	if !xmlSectionPattern.MatchString(contextName) {
+		return nil, ErrParam("IvrService.ApplyToDialplan", "context 仅允许字母、数字、下划线和中划线，长度 1~64")
+	}
+	cfgKey = Trimmed(cfgKey)
+	if cfgKey == "" {
+		cfgKey = detail.Menu.MenuNo
+	}
+	if !xmlKeyPattern.MatchString(cfgKey) {
+		return nil, ErrParam("IvrService.ApplyToDialplan",
+			"cfgKey 仅允许字母、数字、下划线、点、@、冒号和中划线，长度 1~255")
+	}
+
+	xmlData := buildIvrDialplanConfig(contextName, detail.Menu, detail.Items, s.queueEntryPrefix)
+	if err := validateXmlRoot(xmlData, "configuration"); err != nil {
+		return nil, err
+	}
+
+	cfg := &model.FsXmlConfig{
+		CfgSection: ivrDialplanSection,
+		CfgTag:     contextName,
+		CfgKey:     cfgKey,
+		XmlData:    xmlData,
+		// 菜单停用时写 enabled=0：xml_curl 只查 enabled=1，FS 侧随即使该菜单失效
+		Enabled: detail.Menu.Enabled,
+	}
+
+	existing, err := s.xmlRepo.FindByKey(ctx, cfg.CfgSection, cfg.CfgTag, cfg.CfgKey)
+	switch {
+	case err == nil:
+		cfg.Id = existing.Id
+		if _, err := s.xmlRepo.Update(ctx, cfg); err != nil {
+			return nil, err
+		}
+	case repo.IsNotFound(err):
+		if _, err := s.xmlRepo.Insert(ctx, cfg); err != nil {
+			if xerr.IsDuplicateKey(err) {
+				return nil, ErrConflict("IvrService.ApplyToDialplan", "dialplan 配置已存在")
+			}
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+
+	ReloadXmlIfDirty(ctx, s.esl, "ivr.ApplyToDialplan", cfg.CfgTag+"/"+cfg.CfgKey)
+	return s.xmlRepo.FindByKey(ctx, cfg.CfgSection, cfg.CfgTag, cfg.CfgKey)
+}
+
+// buildIvrDialplanConfig 把 extension 片段包装成 xml_curl 需要的 configuration/context 结构。
+func buildIvrDialplanConfig(contextName string, m *model.PbxIvrMenu, items []model.PbxIvrMenuItem,
+	queueEntryPrefix string) string {
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "<configuration name=\"%s\">\n", xmlEscape(contextName))
+	fmt.Fprintf(&b, "  <!-- IVR 语音菜单 %s：%s（由 fspbx 生成，请勿手工修改） -->\n",
+		xmlComment(m.MenuNo), xmlComment(m.Name))
+	fmt.Fprintf(&b, "  <context name=\"%s\">\n", xmlEscape(contextName))
+	for _, line := range strings.Split(buildIvrXML(m, items, queueEntryPrefix), "\n") {
+		b.WriteString("    " + line + "\n")
+	}
+	b.WriteString("  </context>\n")
+	b.WriteString("</configuration>")
+
+	return b.String()
 }
 
 // validateMenuNoConflict 校验菜单号与分机号/队列号不重名。
@@ -473,10 +572,10 @@ func normalizeIvrMenu(m *model.PbxIvrMenu) error {
 	if m.Name == "" || utf8.RuneCountInString(m.Name) > 128 {
 		return ErrParam("IvrService.Validate", "菜单名称不能为空且长度不超过 128")
 	}
-	if err := validateIvrText("欢迎提示音", m.WelcomePrompt, true); err != nil {
+	if err := validateIvrPrompt("欢迎提示音", m.WelcomePrompt, true); err != nil {
 		return err
 	}
-	if err := validateIvrText("无效按键提示音", m.InvalidPrompt, false); err != nil {
+	if err := validateIvrPrompt("无效按键提示音", m.InvalidPrompt, false); err != nil {
 		return err
 	}
 	if m.TimeoutMs == 0 {
@@ -537,6 +636,48 @@ func normalizeIvrItems(menuNo string, items []model.PbxIvrMenuItem) ([]model.Pbx
 	}
 
 	return out, nil
+}
+
+// validateIvrPrompt 校验提示音：合法形态为 `sound:<相对路径>`、绝对路径、相对路径/短语名，
+// 以及含 `${变量}` 的运行时形态；不允许空格与控制字符（会破坏 play_and_get_digits 参数，审计 045）。
+func validateIvrPrompt(label, value string, required bool) error {
+	if value == "" {
+		if required {
+			return ErrParam("IvrService.Validate", label+"不能为空")
+		}
+		return nil
+	}
+	if err := validateIvrText(label, value, required); err != nil {
+		return err
+	}
+	if strings.ContainsAny(value, " \t\r\n") {
+		return ErrParam("IvrService.Validate", label+"不能包含空白字符（play_and_get_digits 以空格分隔参数）")
+	}
+	if !ivrPromptPattern.MatchString(value) {
+		return ErrParam("IvrService.Validate",
+			label+"仅允许字母、数字、下划线、点、斜杠、冒号、中划线或 ${变量}："+value)
+	}
+	if strings.Contains(value, "..") {
+		return ErrParam("IvrService.Validate", label+"不能包含 ..（避免路径穿越）")
+	}
+
+	return nil
+}
+
+// ivrPromptWarnings 提示音形态告警：离线无法确认文件是否存在，只在预览提示。
+func ivrPromptWarnings(label, value string) []string {
+	switch {
+	case value == "":
+		return nil
+	case strings.Contains(value, "${"):
+		return []string{label + "含运行时变量，无法离线校验路径"}
+	case strings.HasPrefix(value, "sound:"):
+		return []string{label + "为 sound: 形态，路径相对 FreeSWITCH 声音库，需确认文件存在"}
+	case strings.HasPrefix(value, "/"):
+		return []string{label + "为绝对路径，需确认 FreeSWITCH 侧文件存在且可读"}
+	default:
+		return []string{label + "为相对路径/短语名，需确认 FreeSWITCH 声音库存在同名文件"}
+	}
 }
 
 // validateIvrText 校验提示音/目标文本：长度上限且不允许控制字符（避免生成非法 XML）。

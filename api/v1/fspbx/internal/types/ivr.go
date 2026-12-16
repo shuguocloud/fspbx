@@ -83,3 +83,16 @@ type PreviewIvrMenuReq struct {
 type PreviewIvrMenuResp struct {
 	Preview *service.IvrPreview `json:"preview"`
 }
+
+// ApplyIvrMenuReq 把菜单生成的 dialplan 片段写入 fs_xml_config 并 reloadxml。
+type ApplyIvrMenuReq struct {
+	MenuNo string `path:"menuNo"`
+	// Context 目标 dialplan context，默认 default
+	Context string `json:"context,optional"`
+	// CfgKey xml_curl 请求键，默认取菜单号
+	CfgKey string `json:"cfgKey,optional"`
+}
+
+type ApplyIvrMenuResp struct {
+	Config *model.FsXmlConfig `json:"config"`
+}

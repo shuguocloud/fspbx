@@ -410,6 +410,7 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodGet, Path: "/api/v1/ivr/menus", Handler: ivr.ListIvrMenusHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/ivr/menus", Handler: ivr.CreateIvrMenuHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/ivr/menus/:menuNo/preview", Handler: ivr.PreviewIvrMenuHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/ivr/menus/:menuNo/apply", Handler: ivr.ApplyIvrMenuHandler(serverCtx)},
 			{Method: http.MethodPost, Path: "/api/v1/ivr/menus/:menuNo/enabled", Handler: ivr.SetIvrMenuEnabledHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/ivr/menus/:menuNo", Handler: ivr.GetIvrMenuHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/ivr/menus/:menuNo", Handler: ivr.UpdateIvrMenuHandler(serverCtx)},
