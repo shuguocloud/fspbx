@@ -64,8 +64,9 @@ type DeviceProvisionResp struct {
 	Provision *service.ProvisionResult `json:"provision"`
 }
 
-// ProvisionFileReq 话机免 JWT 拉取配置，token 为每设备 HMAC 签名。
+// ProvisionFileReq 话机免 JWT 拉取配置，token 为每设备 HMAC 签名，exp 为签名过期时间戳（秒）。
 type ProvisionFileReq struct {
 	DeviceKey string `path:"deviceKey"`
 	Token     string `form:"token,optional"`
+	Exp       int64  `form:"exp,optional"`
 }

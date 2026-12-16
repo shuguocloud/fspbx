@@ -106,6 +106,10 @@ Provisioning:
   # 话机可访问的控制面地址；留空时用请求 Host 推导，Nginx 反代场景请显式配置
   BaseURL: ""
   Token: "change-me-provision-token"
+  # 下发地址签名有效期（秒）：链接 = /provision/{deviceKey}?token=<HMAC>&exp=<时间戳>，过期即 403
+  TokenTTLSeconds: 600
+  # 生产建议置 true：下发地址必须是 https，避免分机注册口令在明文链路传输
+  RequireHTTPS: false
   SipServer: 127.0.0.1
   SipPort: 5060
 

@@ -5,9 +5,13 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
+	"errors"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"fspbx/internal/pbx/model"
@@ -25,9 +29,25 @@ type ProvisionConfig struct {
 	BaseURL string
 	// Token 下发地址签名密钥；为空时视为未启用，避免无鉴权暴露分机密码
 	Token string
+	// TokenTTLSeconds 下发地址签名有效期（秒），<=0 时取默认 600（审计 046）
+	TokenTTLSeconds int64
+	// RequireHTTPS 为 true 时下发地址必须是 https（生产开启，避免分机口令在明文链路上传输）
+	RequireHTTPS bool
 	// SipServer / SipPort 渲染 {{sipServer}} / {{sipPort}} 的默认值
 	SipServer string
 	SipPort   int64
+}
+
+// provisionDefaultTokenTTL 下发地址签名默认有效期（秒）。
+const provisionDefaultTokenTTL = 600
+
+// tokenTTL 生效的签名有效期。
+func (c ProvisionConfig) tokenTTL() int64 {
+	if c.TokenTTLSeconds <= 0 {
+		return provisionDefaultTokenTTL
+	}
+
+	return c.TokenTTLSeconds
 }
 
 // ProvisionResult 模板渲染结果，预览接口与话机下发接口共用。
@@ -163,7 +183,11 @@ func (s *DeviceTemplateService) Provision(ctx context.Context, deviceKey, baseUR
 		return nil, err
 	}
 
-	provisionURL := buildProvisionURL(baseURL, device.DeviceKey, s.SignToken(device.DeviceKey))
+	exp := time.Now().Unix() + s.cfg.tokenTTL()
+	provisionURL, err := s.buildProvisionURL(baseURL, device.DeviceKey, exp)
+	if err != nil {
+		return nil, err
+	}
 	content := renderTemplate(tpl.Content, templateVars(device, sipPassword, s.cfg, provisionURL))
 
 	return &ProvisionResult{
@@ -175,21 +199,30 @@ func (s *DeviceTemplateService) Provision(ctx context.Context, deviceKey, baseUR
 	}, nil
 }
 
-// SignToken 计算设备下发地址签名：HMAC-SHA256(key=Provisioning.Token, msg=deviceKey) 的十六进制。
-func (s *DeviceTemplateService) SignToken(deviceKey string) string {
+// SignToken 计算设备下发地址签名：
+// HMAC-SHA256(key=Provisioning.Token, msg=deviceKey+"|"+exp) 的十六进制，带有效期防止链接被长期重放（审计 046）。
+func (s *DeviceTemplateService) SignToken(deviceKey string, exp int64) string {
 	mac := hmac.New(sha256.New, []byte(s.cfg.Token))
-	mac.Write([]byte(deviceKey))
+	mac.Write([]byte(provisionSignPayload(deviceKey, exp)))
 
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// VerifyToken 校验下发地址签名，空密钥或空 token 一律拒绝。
-func (s *DeviceTemplateService) VerifyToken(deviceKey, token string) bool {
+// provisionSignPayload 签名原文。
+func provisionSignPayload(deviceKey string, exp int64) string {
+	return deviceKey + "|" + strconv.FormatInt(exp, 10)
+}
+
+// VerifyToken 校验下发地址签名与有效期；空密钥、空 token、过期一律拒绝。
+func (s *DeviceTemplateService) VerifyToken(deviceKey, token string, exp int64) bool {
 	if s.cfg.Token == "" || token == "" {
 		return false
 	}
+	if exp <= 0 || time.Now().Unix() > exp {
+		return false
+	}
 
-	return hmac.Equal([]byte(s.SignToken(deviceKey)), []byte(strings.ToLower(strings.TrimSpace(token))))
+	return hmac.Equal([]byte(s.SignToken(deviceKey, exp)), []byte(strings.ToLower(strings.TrimSpace(token))))
 }
 
 // extensionPassword 取分机注册密码；未绑定分机返回空，绑定但不存在/停用则报错。
@@ -231,6 +264,9 @@ func validateDeviceTemplate(t *model.PbxDeviceTemplate) error {
 	if len(t.Content) > provisionMaxContent {
 		return ErrParam("DeviceTemplateService.Validate", "content 不能超过 64KB")
 	}
+	if err := validateTemplateSyntax(t.Content); err != nil {
+		return err
+	}
 	if t.IsDefault != 0 && t.IsDefault != 1 {
 		return ErrParam("DeviceTemplateService.Validate", "isDefault 只能为 0 或 1")
 	}
@@ -242,6 +278,34 @@ func validateDeviceTemplate(t *model.PbxDeviceTemplate) error {
 	}
 
 	return nil
+}
+
+// validateTemplateSyntax 模板语法最小校验：XML 形态（以 `<` 开头，Cisco/Grandstream 等）必须是合法 XML；
+// 其余厂商的 key=value 文本模板差异大，强校验易误杀，只拦控制字符（审计 046）。
+func validateTemplateSyntax(content string) error {
+	for _, r := range content {
+		if r == '\t' || r == '\n' || r == '\r' {
+			continue
+		}
+		if r < 0x20 {
+			return ErrParam("DeviceTemplateService.Validate", "content 含控制字符")
+		}
+	}
+
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "<") {
+		return nil
+	}
+
+	decoder := xml.NewDecoder(strings.NewReader(trimmed))
+	for {
+		if _, err := decoder.Token(); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return ErrParam("DeviceTemplateService.Validate", "XML 模板格式非法: "+err.Error())
+		}
+	}
 }
 
 // templateVars 渲染变量集合；模板中未识别的占位符原样保留，便于管理员排错。
@@ -284,9 +348,18 @@ func renderTemplate(content string, vars map[string]string) string {
 	return strings.NewReplacer(pairs...).Replace(content)
 }
 
-// buildProvisionURL 生成话机拉取地址：{base}/provision/{deviceKey}?token={sig}。
-func buildProvisionURL(baseURL, deviceKey, sig string) string {
+// buildProvisionURL 生成话机拉取地址：{base}/provision/{deviceKey}?token={sig}&exp={exp}。
+// RequireHTTPS 为 true 时拒绝非 https 地址（审计 046）。
+func (s *DeviceTemplateService) buildProvisionURL(baseURL, deviceKey string, exp int64) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "", ErrParam("DeviceTemplateService.Provision", "缺少下发地址前缀（Provisioning.BaseURL 或请求 Host）")
+	}
+	if s.cfg.RequireHTTPS && !strings.HasPrefix(strings.ToLower(base), "https://") {
+		return "", ErrParam("DeviceTemplateService.Provision",
+			"下发地址必须为 https（当前 "+base+"），请配置 Provisioning.BaseURL 或关闭 RequireHTTPS")
+	}
 
-	return base + "/provision/" + url.PathEscape(deviceKey) + "?token=" + sig
+	return base + "/provision/" + url.PathEscape(deviceKey) +
+		"?token=" + s.SignToken(deviceKey, exp) + "&exp=" + strconv.FormatInt(exp, 10), nil
 }

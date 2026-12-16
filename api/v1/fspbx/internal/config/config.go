@@ -108,6 +108,10 @@ type Config struct {
 		BaseURL string `json:",optional"`
 		// Token 下发地址签名密钥（HMAC-SHA256 的 key），留空表示未启用
 		Token string `json:",optional"`
+		// TokenTTLSeconds 下发地址签名有效期（秒），默认 600，防止链接被长期重放（审计 046）
+		TokenTTLSeconds int64 `json:",default=600"`
+		// RequireHTTPS 为 true 时下发地址必须是 https（生产建议开启，避免分机口令明文传输）
+		RequireHTTPS bool `json:",default=false"`
 		// SipServer / SipPort 模板变量 {{sipServer}} / {{sipPort}} 的默认值
 		SipServer string `json:",default=127.0.0.1"`
 		SipPort   int64  `json:",default=5060"`

@@ -113,8 +113,8 @@ func ProvisionFileHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 			http.Error(w, "provisioning disabled", http.StatusForbidden)
 			return
 		}
-		if !svcTpl.VerifyToken(req.DeviceKey, req.Token) {
-			http.Error(w, "invalid token", http.StatusForbidden)
+		if !svcTpl.VerifyToken(req.DeviceKey, req.Token, req.Exp) {
+			http.Error(w, "invalid or expired token", http.StatusForbidden)
 			return
 		}
 
