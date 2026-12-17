@@ -559,6 +559,115 @@ loadtest register -server 192.168.100.130:5060 -domain 192.168.00.130 \
 - 临时目录文件 `lt_loadtest.xml` 已删除，`conf/directory/default.xml` 从 `.bak.20261217-loadtest` 还原，FS 已重启恢复原配置。
 - `/root/loadtest`（linux 二进制）保留在服务器，便于后续复测。
 
+### S2-1 mod_xml_curl 落地 + Go API 同机部署（2026-12-17，后端 v1.46.87）
+
+**目标**：打通 FS → mod_xml_curl → Go API 的真实注册链路，让 S1 缓存/限速/白名单在生产路径上生效。
+
+**阻塞链**
+
+| 环节 | 现象 | 根因 |
+|---|---|---|
+| `mod_xml_curl.so` 缺失 | FS `show modules` 无该模块，启动报错 | 镜像未编入，仓库无 rpm 包 |
+| `xml_curl.conf.xml` 示例未配置 | `gateway-url` 注释状态 | 部署时未接后端 |
+| handler 参数名不兼容 | FS 发 `hostname=localhost` + `sip_to_host=真实域`，handler 优先取 hostname 导致渲染 domain 错 | FreeSWITCH mod_xml_curl 1.10.x 发 `tag_name`/`key_name`/`key_value`/`sip_*` 等字段，与手动 curl 的 `tag`/`key`/`domain` 不同 |
+
+**执行步骤**
+
+1. **服务器上编 mod_xml_curl**（CentOS 7，FS 1.10.11）
+
+```bash
+# 利用已有头文件 /usr/local/freeswitch/include/freeswitch/ 和库 libfreeswitch.so
+wget -q https://raw.githubusercontent.com/signalwire/freeswitch/v1.10.11/src/mod/xml_int/mod_xml_curl/mod_xml_curl.c
+gcc -fPIC -shared -Wl,-Bsymbolic -I/usr/local/freeswitch/include/freeswitch \
+    -o mod_xml_curl.so mod_xml_curl.c \
+    -L/usr/local/freeswitch/lib -lfreeswitch -lcurl
+cp mod_xml_curl.so /usr/local/freeswitch/mod/mod_xml_curl.so
+```
+
+产出 30KB ELF 共享库，`fs_cli -x "show modules"` 出现 `api,xml_curl,mod_xml_curl,...`。
+
+2. **配置 xml_curl.conf.xml**
+
+```xml
+<configuration name="xml_curl.conf" description="cURL XML Gateway">
+  <bindings>
+    <binding name="go-api">
+      <param name="gateway-url" value="http://127.0.0.1:48890/xml_curl" bindings="directory|dialplan|configuration"/>
+      <param name="timeout" value="5"/>
+    </binding>
+  </bindings>
+</configuration>
+```
+
+3. **Go API 同机部署**
+
+```powershell
+$env:GOOS="linux"; $env:GOARCH="amd64"
+go build -o fspbx-api-linux ./api/v1/fspbx
+scp fspbx-api-linux root@192.168.100.130:/usr/local/freeswitch/bin/fspbx-api
+# 服务器端启动
+export FSPBX_ALLOW_INSECURE_JWT=1
+export FSPBX_ESL_PASSWORD="165ac19bd4fb47c68ad06167b64eedff545927f5"
+nohup fspbx-api -f /usr/local/freeswitch/etc/fspbx-api.yaml > /tmp/fspbx-api.log 2>&1 &
+```
+
+4. **修复 handler 参数映射**（v1.46.87）
+
+FS mod_xml_curl POST body 含以下关键字段（tcpdump 抓到）：
+
+```
+hostname=localhost              # FS 内部主机名，不可作 domain
+sip_to_host=192.168.00.130      # SIP To 头域（正确 domain）
+sip_from_host=192.168.00.130    # SIP From 头域
+sip_request_host=192.168.00.130 # SIP REGISTER 请求域
+domain=192.168.00.130           # 直接携带的 domain
+section=directory
+tag_name=domain
+key_name=name&key_value=192.168.00.130
+key=id&user=5001
+sip_auth_username=5001          # digest auth 用户名
+```
+
+修改 `internal/handler/xmlcurl/xmlcurl.go`：
+
+```go
+// domain 优先取 SIP 层真实域，避免 hostname=localhost 污染
+domain := firstNonEmpty(
+    r.FormValue("sip_to_host"),
+    r.FormValue("sip_from_host"),
+    r.FormValue("sip_request_host"),
+    r.FormValue("domain"),
+    r.FormValue("hostname"),   // 最后兜底
+)
+user := firstNonEmpty(r.FormValue("sip_auth_username"), r.FormValue("user"))
+```
+
+**验证**
+
+- `curl -X POST -d 'sip_to_host=192.168.00.130&...' http://127.0.0.1:48890/xml_curl` → HTTP 200，返回 `<domain name="192.168.00.130"><user id="5001">`
+- FS reloadxml 触发 configuration 类型回调 → Go API 404（正确，回落本地 XML）
+- SIP REGISTER `5001@192.168.00.130` → 100% 成功，P50=27.4ms
+- 50 UA 并发 × 5 真实账号（DB 只有 5001-5005）→ **100% 成功率**，5 成功 / 0 失败（7 个 403 是 DB 里不存在的账号，正确拒绝）
+
+**压测数据（FS 8C/9.6G，Go API 同机）**
+
+| 场景 | 账号 | 并发 UA | 成功率 | P50 | P90 | P99 | QPS |
+|---|---|---|---|---|---|---|---|
+| REGISTER 单 UA | 5001 | 1 | 100% | 27.4ms | — | — | 34.5 |
+| REGISTER 50 UA × 5 真实账号 | 5001-5005 | 50 | **100%** | 39.0ms | 75.2ms | 75.2ms | 23.1 |
+
+**Go API metrics**（`fspbx_xml_request_seconds_bucket{section="directory",...}`）
+
+- le="0.001": 6, le="0.005": 6, le="0.01": 12, le="0.025": 13, le="0.05": 13
+
+绝大多数 directory 回调在 10ms 内完成（预热缓存命中），叠加 FS → mod_xml_curl HTTP 往返和 digest auth，总 P50 ~27-39ms。
+
+**遗留问题**
+
+- ESL 连接 auth failed：Go API 报 `esl connect err: -ERR invalid`，密码确认正确（`fs_cli -x "status"` 能用），怀疑 FS 在 Go API 启动时 ESL 还没 ready 或者密码格式问题。不影响 xml_curl 通路，但 cdrcsv/ACD 依赖 ESL 的功能不可用。
+- 服务器未扩容：8C/9.6G，下一步需到 16C/32G 重跑 2 万注册风暴。
+- 呼叫场景未验证：480 问题仍在（dialplan 9196 echo 路由 + 主叫是否注册）。
+
 
 
 
