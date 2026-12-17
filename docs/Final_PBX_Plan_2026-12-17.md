@@ -1,0 +1,214 @@
+# 自研 PBX 最终方案（2026-12-17 定稿）
+
+> 依据：`13_最终自研PBX方案.md`（主流实践定稿）+ `HighConcurrency_Optimization_Plan_2026-12-17.md`（2 万注册 / 3000 通道测算）+ 当前工程实测状态（`fspbx` v1.46.76 / `fspbx-app` v1.41.1）
+> 本文是**执行口径**：凡与 13 号文档不同处，均在第 13 节逐条说明理由；选定项不再反复讨论。
+
+---
+
+## 0. 一句话结论
+
+**FS 出能力（信令/媒体），Go 出控制（同机、回环），MySQL 出配置，Redis 出状态，curl 出动态、文件保启动**；容量按「先单机纵向、后双机 + Kamailio」两步走，达标线是 2 万注册 / 3,000 并发通道。
+
+---
+
+## 1. 决策定稿（12 项，含本轮三项裁决）
+
+| # | 决策点 | 定稿 | 来源 |
+|---|---|---|---|
+| 1 | 配置投递 | 目录/路由走 **mod_xml_curl**；gateway/sip_profiles/callcenter 等启停类走**文件** | 13 号 §4.1 |
+| 2 | 缓存 | **FS `cacheable` + Redis 二级 + 进程内 LRU + singleflight** | 13 号 §4.3 + 高并发方案 P0-1 |
+| 3 | 单 key 淘汰 | 用原生 **`xml_flush_cache`**，不改 C 代码、不打补丁 | 13 号 §4.3 |
+| 4 | 后端形态 | **go-zero 单体**（沿用现有），不拆微服务 | 13 号 §3-3（框架差异不影响容量） |
+| 5 | 数据库 | **MySQL 5.7.38**（锁定，CI 用 5.7 容器跑全量迁移） | 本轮决策（修正 13 号「MySQL 8」） |
+| 6 | 数据模型 | **保留现有 28 表**，只补 `domain_uuid` 空列 + 话单自增 PK/唯一键 | 本轮 Q3 |
+| 7 | 队列/ACD | **保留自研 ACD**（Redis+Lua 撮合、技能路由、溢出、WS 坐席） | 本轮 Q2（修正 13 号「mod_callcenter」） |
+| 8 | 扩容路线 | **先单机纵向（16C32G，目标 1,200~1,500 通道）→ 再双 FS + Kamailio（3,000+）** | 本轮 Q1 |
+| 9 | 分机凭据 | 存 **a1-hash**（`md5(ext:domain:pass)`），目录只下发 hash | 已落地 v1.46.75 |
+| 10 | 网关凭据 | 存**可逆加密明文**（AES-256-GCM），渲染时解密给 sofia | 13 号 §5.3（待实施） |
+| 11 | 租户口径 | **单域**（domain 收敛为配置项），预留 `domain_uuid` 列 | 本轮 Q3 + 高并发方案 P0-2 |
+| 12 | 观测 | **Prometheus + OTel + Grafana**，回调命中率与 P99 必须上墙 | 13 号 §9.1 |
+
+---
+
+## 2. 目标与容量口径
+
+| 指标 | 目标 | 现状 |
+|---|---|---|
+| 注册用户 | 20,000 | 未压测 |
+| 并发通道 | 3,000（=1,500 路） | RTP 端口仅 1,000 → **硬顶 1,000** |
+| 回调 P99 | < 50ms（回环） | 无缓存、无指标 |
+| 媒体质量 | 丢包 < 1%、MOS ≥ 4 | 未压测 |
+| 可用性 | 99.9%（单节点故障 ≤3 分钟恢复） | 单节点 |
+
+**实测硬约束（必须先解决，否则后续优化无意义）**：
+1. 8 核 / **9 GB 内存** → 扩到 16C32G
+2. RTP 端口 `40000-41000`（1,000 个）→ 扩到 `40000-46000`
+3. **ESL 监听 `0.0.0.0` + 口令 `sg1000T`** → 立即改 `127.0.0.1` + 强口令
+4. FS 实际 **1.10.11**（比文档假设更旧）→ M0 冒烟 1.11.5
+5. 单块虚拟网卡 → 二期上万兆
+6. 无 `mod_callcenter`（本方案不依赖，改保留自研 ACD）
+
+---
+
+## 3. 目标架构
+
+### 3.1 一期（单机纵向）
+
+```text
+终端/中继 ── SIP/RTP ──> FS（16C32G，RTP 40000-46000）
+                           │ 回环 127.0.0.1:48890
+                           ▼
+                     Go 控制面（管理 API + xml_curl + ESL 事件）
+                       │                │
+                       ▼                ▼
+                  Redis（ACD/限流）   MySQL 5.7（配置 + CDR 分区）
+                       ▲
+                  Vue3 管理台（nginx TLS 反代）
+```
+
+- 目标：2 万注册、1,200~1,500 通道；产出单机拐点数据
+- Go 与 FS **同机**（逻辑无状态、物理同机）
+
+### 3.2 二期（分布式达标）
+
+```text
+        Kamailio（usrloc 注册库 + dispatcher + 限速）
+         ├── FS-1 + Go-1（回环）
+         └── FS-2 + Go-2（回环）
+                  │
+        Redis（注册态/通话态/ACD，主从+哨兵）
+        MySQL 5.7（1 主 1 从）
+        管理 API（独立部署，JWT，跨节点经 Redis/ESL）
+        Prometheus + Grafana
+```
+
+**四条硬边界**：①Go 必须与 FS 同机；②回调 handler 不进 JWT，只做 IP + 参数白名单；③回调不写库、不调 ESL、不做业务计算；④无 SIP 代理不得直连多台 FS（呼入无法定位注册节点）。
+
+---
+
+## 4. 配置投递矩阵
+
+| 对象 | 投递 | 变更生效 |
+|---|---|---|
+| directory（域/分机） | curl | DEL Redis → `xml_flush_cache id <user>` |
+| dialplan（路由） | curl | DEL Redis → `xml_flush_cache` |
+| gateway | 文件（DB 渲染 + 原子替换 + md5 巡检） | `killgw` + `rescan` |
+| sip_profiles / modules / acl | 文件 | 对应 reload |
+| 队列（自研 ACD） | curl（dialplan 入口）+ Redis 配置 | DEL Redis + flush |
+
+**超时关系（必须成立）**：`Go 300ms < connect-timeout 500ms < timeout 2000ms`；`max-concurrent ≤ sofia 工作线程数`（默认 64，实测确认）。
+**找不到时**：HTTP 200 + 空 body，绝不返回 5xx/HTML。
+
+---
+
+## 5. 缓存与失效（P0）
+
+```
+FS cacheable → 进程 LRU（1~5s 抖动）→ Redis（TTL 300s）→ singleflight → MySQL
+```
+
+- 空结果短缓存 30s（防无效号码打库）
+- 失效链：写库 → DEL Redis → ESL 广播 `xml_flush_cache id <user>`
+- 预热：FS 启动 / profile rescan 后按 domain 预热 top-N 活跃分机
+- 目标：冷启动 500 并发回源 ≤ 1 次/域；命中率 ≥ 95%
+
+---
+
+## 6. 数据模型（28 表 + 补列）
+
+- 保留现有 28 表；关键表加 `domain_uuid CHAR(36) NOT NULL DEFAULT ''`（预留多租户，单域时为空串）
+- 话单：`cdr` 补 `id BIGINT AUTO_INCREMENT`（分区表要求分区列在唯一键内 → 唯一键用 `(uuid, end_stamp)`），保留 `cdr` 日分区 + `cdr_archive` 归档 + `cdr_import` CSV 增量
+- 新增（P1）：`pbx_system_config`（热参数）、`pbx_cdr_recording`（录音元数据）、`pbx_export_task` 泛化为任务中心
+- 凭据：分机 `a1-hash`（已实现）；网关 AES-256-GCM（待实施）
+- 迁移治理：补 `schema_migrations(version, checksum, applied_at, applied_by)`，与现有 23 个编号迁移共存
+
+---
+
+## 7. 回调服务规范
+
+| 项 | 要求 |
+|---|---|
+| 外壳 | `<document type="freeswitch/xml"><section name="directory"><domain name="...">…` |
+| 转义 | 统一 `Esc()`：XML 五字符 + 剔除控制字符 + 非法 UTF-8 修正 |
+| singleflight | 同域并发注册合并为一次回源 |
+| 降级 | DB 挂 → 空返回（FS 用内存缓存继续服务已有注册） |
+| action data | FS 表达式白名单：`^$[1-9]$`、`^${[\w:.()\-]+}$`；拒绝 `<action application="system">` 类注入 |
+| 黄金样本 | `internal/xmlcurl/testdata/golden/*.xml`，`go test -run TestGolden` 逐字节 diff |
+| 鉴权 | IP 白名单 + token；仅监听回环 |
+
+---
+
+## 8. 业务应用落法
+
+| 应用 | 承载 | 曲线 |
+|---|---|---|
+| 域内互拨/出局/呼入 | dialplan + curl | `bridge user/$1@domain` / `sofia/gateway/${gw}/$1` |
+| IVR | `mod_lua` + `play_and_get_digits`（已有 IVR 渲染 + dialplan 写入） | 参数走 curl/Redis，Lua 不直连 DB |
+| 队列 ACD | **自研**（Redis Lua 撮合 + ESL originate + 技能路由 + 溢出） | 变更即时生效，无需 reload |
+| 振铃组 | dialplan 多 `bridge`（P1 补表） | curl |
+| 语音信箱 | `mod_voicemail` + mailbox 随 directory（P1） | 变量走 curl |
+| 录音 | `record_session`，路径由 directory 变量给 | 与 `pbx_cdr_recording` 关联 |
+
+---
+
+## 9. 前端
+
+Vue3 + TS + Vite + Pinia + Element Plus + ECharts。必做组件：`ProTable`（服务端分页）、`StateBadge`、`DestPicker`、`XmlPreview`、`VirtualTable`（>500 行）、`AudioPlayer`、`TaskProgress`。
+两条铁律：不在前端做路由正则匹配；表格必须虚拟滚动或强制分页。
+
+---
+
+## 10. 运维
+
+**观测**：回调（QPS/P99/命中率/空返回率/单飞合并率）、FS（注册数/在线通道/CPS/ASR/ESL 状态/max-concurrent 饱和度）、存储（慢查询/连接池/Redis 命中率）。告警线：P99 > 50ms、命中率 < 95%、注册数 5 分钟跌 30%、ESL 断连。
+
+**降级四级**：Redis 挂 → LRU + 200/s 限流；MySQL 挂 → 空返回；Go 挂 → 连接拒绝 + LKG 静态目录保核心坐席；单 FS 挂 → 二期由 Kamailio 切备节点。
+
+**回滚开关**：注释 `xml_curl.conf.xml` bindings → `reloadxml` → 文件模式，要求 ≤10 分钟。
+
+**安全**：ESL 回环 + 强口令；xml_curl 回环 + IP 白名单；dialplan action data 白名单；SIP 5060 ACL + fail2ban + 禁匿名；管理 API JWT + 域归属 + 限速；分机口令批量改默认 `1234`。
+
+---
+
+## 11. 实施路线
+
+| 阶段 | 范围 | 完成标志 |
+|---|---|---|
+| **S0 止血（立即）** | ESL 改回环 + 强口令；RTP 段扩到 6000；`ulimit`/内核/SWAP 调优；分机口令批改 | 外网 8021 不可达；端口可容 3,000 通道 |
+| **S1 缓存与观测（P0）** | 三层缓存 + singleflight + 精确 flush；注册风暴限速 + 预热；Prometheus/Grafana；action data 白名单；黄金样本 | 命中率 ≥95%、P99 <50ms、2 万注册 60s 内完成 |
+| **S2 单机压测（一期验收）** | 扩容 16C32G；S1~S5 五场景压测；单机拐点报告 | 2 万注册 + ≥1,200 通道；给出扩容建议 |
+| **S3 分布式（二期）** | 第二台 FS + Kamailio（usrloc/dispatcher/限速）；注册态/通话态进 Redis；CDR 双通道；网关密码 AES | 3,000 通道压测通过；单节点故障 ≤3 分钟恢复 |
+| **S4 功能补齐** | 拨号计划可视化、振铃组、时间条件、语音信箱、录音元数据、系统参数、任务中心、provisioning | 13 号文档 13 组模块除多租户外全部可用 |
+| **S5 加固** | FS 1.11.5 迁移、MySQL 5.7 运维加固、回滚演练归档 | 版本与安全基线锁定 |
+
+---
+
+## 12. 边界（明确不做）
+
+Erlang/消息总线、自研媒体服务器、微服务拆分、AI 实时对话（一期）、计费、传真/会议、手写 gateway 文件、GORM/Flyway 替换、26 表 uuid 重构、`mod_callcenter`（本期不引入）。
+
+---
+
+## 13. 与 13 号文档的差异（有意偏离，逐条理由）
+
+| 项 | 13 号文档 | 本方案 | 理由 |
+|---|---|---|---|
+| 数据库 | MySQL 8 | **5.7.38** | 现场已定并完成 23 个 5.7 兼容迁移（分区/存储过程）；升级 8.0 属独立窗口，不阻塞容量目标 |
+| 队列 | `mod_callcenter` + 文件 | **自研 ACD** | 现有 ACD 已具备技能路由/溢出/WS 坐席并通过全部缺陷修复；`mod_callcenter` 当前未安装且会丢掉技能路由 |
+| 数据模型 | 26 表 uuid 主键 + 软删除三态 | **28 表 + 补 `domain_uuid`** | 单域业务下重构收益低、迁移与回归成本高；补列已为多租户留口 |
+| 后端框架 | chi + GORM | **go-zero + sqlx** | 现有代码与测试已成型，替换不影响容量指标 |
+| 电话账单 | `pbx_cdr_yyyyMM` 月分表 | **`cdr` 日分区 + 归档** | 运维更简单（滚动/归档事件已上线），查询按分区裁剪等效 |
+| 主键 | 业务表 uuid | 沿用现有字符串主键 | 与 28 表决策一致 |
+
+---
+
+## 14. 风险
+
+| 风险 | 应对 |
+|---|---|
+| 单机 3000 通道不达标 | 以 S2 实测拐点为唯一依据，不承诺；达标靠 S3 双机 |
+| 注册风暴击穿 DB | 三层缓存 + 单飞 + 限速 + 预热（S1） |
+| FS 1.10.11 CVE | S5 迁 1.11.5；期间 SIP 层 ACL + fail2ban 收敛暴露面 |
+| MySQL 5.7 EOL | 仅内网、最小权限、定期备份、升级窗口预留 |
+| ESL 弱口令暴露 | S0 立即整改（最高优先） |
+| 双机改造引入注册不一致 | Kamailio usrloc 为唯一注册源；Go 侧只读 Redis 注册态 |
