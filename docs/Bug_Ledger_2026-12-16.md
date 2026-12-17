@@ -31,11 +31,11 @@
 
 | 维度 | 数量 |
 |---|---|
-| 后端问题（BUG-BE） | 79（P0=3 / P1=15 / P2=34 / P3=27） |
+| 后端问题（BUG-BE） | 80（P0=4 / P1=15 / P2=34 / P3=27） |
 | 前端问题（BUG-FE） | 20（P0=0 / P1=1 / P2=9 / P3=10） |
 | 未验证/决策缺口（GAP） | 8 |
-| 合计 | 107 |
-| 状态分布 | 已修复 98（后端 78 + 前端 20）/ 部分修复 0 / 暂缓 1（BUG-BE-064）/ 待修复 0 / 待验证 8（GAP-001~008；其中 GAP-003 密钥注入、GAP-007 真机联调已推进为「部分闭环」，待现场条件收尾） |
+| 合计 | 108 |
+| 状态分布 | 已修复 99（后端 79 + 前端 20）/ 部分修复 0 / 暂缓 1（BUG-BE-064）/ 待修复 0 / 待验证 8（GAP-001~008；其中 GAP-003 密钥注入、GAP-007 真机联调已推进为「部分闭环」，待现场条件收尾） |
 
 按类型（代表性条目，供筛选时定位）：
 
@@ -56,6 +56,7 @@
 | BUG-BE-001 | 2026-12-16 | 后端 `cmd/reset-pwd/main.go:26,60-62`、`cmd/reset-pwd2/main.go:14,19,27`、`cmd/show-users/main.go:12` | 新增登记 | 三个运维脚本硬编码生产 DSN `root:sg1000T@192.168.100.130:53306`，并把 admin/p13op/p13view 口令批量重置为 `admin123` 且明文打印。凭据入仓 + 一键弱口令，等同后门 | 删除 `cmd/reset-pwd`、`cmd/reset-pwd2`（保留 `show-users` 但改 env/flag 取 DSN）；如确需重置，改交互式单账号 + 随机口令 + 强制首登改密；git 历史清理该串并轮换数据库口令 | 安全风险 | 已修复（2026-12-16） |
 | BUG-BE-002 | 2026-12-16 | 后端 `internal/xmlcurl/directory.go:87-131`、`api/v1/fspbx/internal/handler/xmlcurl/xmlcurl.go:57-96`、`etc/fspbx-api.yaml:93-95` | 新增登记 | `XmlCurl.Token` 与 `AllowedIPs` 同时为空时 `checkAccess` 直接放行，而目录响应含分机明文 SIP 密码 → 任意可达 API 端口者 `GET /api/v1/xml_curl?section=directory&user=x&domain=y` 即可枚举全部分机密码 | `checkAccess` 改为「两项均未配置 → 403」并在启动日志告警；`AllowedIPs` 在反代场景取受信 `X-Forwarded-For`；`etc` 内真实口令清空改环境变量注入 | 安全风险 | 已修复（2026-12-16，etc 口令待运维轮换） |
 | BUG-BE-003 | 2026-12-16 | 后端 `api/v1/fspbx/internal/handler/routes.go:490`、`logic/acd/acd.go:279-291`、`internal/acd/engine.go:1712-1733` | 新增登记 | `POST /api/v1/acd/queues/:q/match` 直调 `Engine.Match`：只把坐席置 busy 并 BindCall，**不发 originate、不回滚**，坐席被占到 `StaleBusySeconds=7200s` 才释放。误调用或循环调用可占满全队列 ≥2h | 删除该 REST 路由；确需手工联调改为「预演撮合」（只读候选坐席）或走 `Dispatcher.matchOne`（含 originate + 90s 超时回滚） | Bug/可用性 | 已修复（2026-12-16） |
+| BUG-BE-080 | 2026-12-17 | 后端 `internal/xmlcurl/directory.go:18-20,258-262`（改动前） | 新增登记（自研资料对齐） | 目录 XML 直接下发 `<param name="password">` 与 `vm-password` 明文，且密码为空时回落硬编码 `DefaultExtensionPassword="1234"`。与自研资料《回调服务实现》「用 a1-hash、不下发明文」冲突；明文经 HTTP 回调链路可被抓包盗打，默认口令会让缺失密码的分机以弱口令批量注册 | 改为只输出 `a1-hash`（`MD5(user:realm:password)`，realm 取 FS 请求的 domain），删除 `vm-password`（语音信箱未启用，启用时单独配 vm 口令），密码为空时拒绝注册并告警；补单测（digest 向量 + 无明文断言） | 安全风险 | 已修复（2026-12-17，v1.46.75；实测：`/xml_curl` 输出 hash 与 `MD5(5001:192.168.00.130:1234)` 一致，临时网关注册返回 `REGED/UP` 后已清理） |
 
 ---
 

@@ -4,6 +4,7 @@ package xmlcurl
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -15,9 +16,12 @@ import (
 	"github.com/shuguocloud/go-zero/core/logx"
 )
 
-// DefaultExtensionPassword 自动建档/密码缺失时使用的默认密码，与 gen_dir_user_xml.lua 保持一致。
-// 该值属于业务约定而非密钥，部署后应通过分机管理接口重置。
-const DefaultExtensionPassword = "1234"
+// a1Hash 计算 digest HA1 = MD5(user:realm:password)，供 directory XML 的 a1-hash 参数使用。
+// 用 a1-hash 替代明文 password 可避免口令经 HTTP 回调链路泄露（自研资料《回调服务实现》要求）。
+func a1Hash(account, realm, password string) string {
+	sum := md5.Sum([]byte(account + ":" + realm + ":" + password))
+	return fmt.Sprintf("%x", sum)
+}
 
 // directory 节点结构，字段顺序对齐 lua 输出。
 type directoryDocument struct {
@@ -129,12 +133,14 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 		return "", false, nil
 	}
 
-	password := row.Password
-	if password == "" {
-		password = DefaultExtensionPassword
+	// 明文口令不再下发：改用 a1-hash（自研资料《回调服务实现》要求）。
+	// 密码缺失时拒绝注册，不再回落到内置默认口令（避免弱口令批量注册）。
+	if row.Password == "" {
+		logx.WithContext(ctx).Errorf("[xmlcurl] account %q has empty SIP password, reject registration", account)
+		return emptyDirectoryXML(), true, nil
 	}
 
-	xmlData, err := buildDirectoryXML(account, password, domainName)
+	xmlData, err := buildDirectoryXML(account, row.Password, domainName)
 	if err != nil {
 		return "", false, err
 	}
@@ -257,8 +263,9 @@ func buildDirectoryXML(account, password, domain string) (string, error) {
 								Id: account,
 								Params: directoryParams{
 									Param: []directoryParam{
-										{Name: "password", Value: password},
-										{Name: "vm-password", Value: password},
+										// 只下发 digest HA1，明文口令不出后端；
+										// vm-password 属语音信箱凭据，语音信箱未启用（方案 P1-4）前不输出。
+										{Name: "a1-hash", Value: a1Hash(account, domain, password)},
 									},
 								},
 								Variables: directoryVariables{

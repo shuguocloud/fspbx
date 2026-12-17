@@ -104,7 +104,7 @@
 | P0-3 | API 未部署、TLS 未接、录音不可读 | 前端只能连本机 dev；录音页无数据 | 后端交叉编译部署到 192.168.100.130 + systemd；nginx 49030 TLS 反代；`Recording.Dir=/usr/local/freeswitch/var/lib/freeswitch/recordings` | 外网 https 登录成功；录音页能列出文件 |
 | P0-4 | MySQL 5.7 vs 文档 8.0 | 后续开发者按 8 写 SQL 会线上失败 | 二选一：①锁定 5.7（改文档 + CI 用 5.7 跑迁移）；②升级 8.0（迁库 + 重跑 23 个迁移） | 文档与实例版本一致；`docs/sql` 全部可在目标版本执行 |
 | P0-5 | 迁移无版本表/校验和 | 多环境执行状态不可追溯（本轮已踩：14 号未执行导致 500） | 增加 `schema_migrations(version, checksum, applied_at, applied_by)`，迁移器读表跳过 | 新环境一键迁移；重复执行无副作用 |
-| P0-6 | 目录渲染回明文口令 + 硬编码兜底 `1234` | `internal/xmlcurl/directory.go:260-261` 输出 `password`/`vm-password` 明文，`:20` 默认密码 `1234`；与文档「用 a1-hash」直接冲突；明文经 HTTP 传输可被抓包盗打 | 改为输出 `a1-hash`（`MD5(user:domain:password)`）+ `vm-password` 独立字段；删除 `DefaultExtensionPassword` 兜底，密码缺失时该分机渲染为禁用并告警 | `GET /xml_curl?section=directory&user=x` 响应中无明文口令；注册功能回归通过（eyeBeam/Linphone 实机） |
+| P0-6 | 目录渲染回明文口令 + 硬编码兜底 `1234` | `internal/xmlcurl/directory.go:260-261` 输出 `password`/`vm-password` 明文，`:20` 默认密码 `1234`；与文档「用 a1-hash」直接冲突；明文经 HTTP 传输可被抓包盗打 | 改为输出 `a1-hash`（`MD5(user:domain:password)`）+ `vm-password` 独立字段；删除 `DefaultExtensionPassword` 兜底，密码缺失时该分机渲染为禁用并告警 | **已完成（v1.46.75）**：`/xml_curl` 输出 `a1-hash=da15710e...`，与 `MD5(5001:192.168.00.130:1234)` 一致；临时网关以 5003/1234 注册返回 `REGED/UP`（验证后已 killgw + 删文件） |
 
 ### P1（功能补齐，决定能否替代 FusionPBX）
 
@@ -119,6 +119,7 @@
 | P1-7 | 异步任务未泛化 | `pbx_export_task` → `pbx_task`（type/params/progress/result），复用现有导出实现 | 报表导出与批量操作同一套任务中心 |
 | P1-8 | gateway 文件派生未落成 | 按文档「库为唯一源」实现 `gateway` XML 原子生成（临时文件 + rename）与单网关重建 | 改网关后 `sofia rescan` 自动生效 |
 | P1-9 | 无压测与容量基线 | 提供 `scripts/loadtest`（k6/vegeta）压 directory/dialplan/dialplan 命中三类，产出 P50/P95/P99 | 有可复现的压测报告 |
+| P1-10 | 分机口令全为默认 `1234` | 现场 `tb_sip_account` 的 5001/5003/网关账号密码均为 `1234`；缺少「首登强制改密 / 密码复杂度」策略 | 上线前批量重置为随机口令，并在分机管理加「生成随机口令 + 一次性展示」入口 | 全部分机口令非默认值；新口令可正常注册 |
 
 ### P2（增强）
 
@@ -151,7 +152,7 @@
 3. 部署闭环：API 上服务器（systemd）+ nginx TLS + 录音目录挂载
 4. 数据库版本决策（建议：**锁定 5.7 兼容基线**，CI 加 5.7 容器跑全量迁移）
 5. 迁移版本表与校验和
-6. 目录渲染改 `a1-hash`、移除默认口令 `1234`（安全项，最高优先）
+6. 目录渲染改 `a1-hash`、移除默认口令 `1234`（安全项，最高优先）— **已完成 v1.46.75**（见 P0-6 验收证据）
 
 **出口标准**：外网 https 可用；录音页出数据；500 并发 directory 压测 P99 达标；新环境一键迁移成功。
 
