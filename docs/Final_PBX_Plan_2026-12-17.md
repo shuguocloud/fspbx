@@ -212,3 +212,33 @@ Erlang/消息总线、自研媒体服务器、微服务拆分、AI 实时对话�
 | MySQL 5.7 EOL | 仅内网、最小权限、定期备份、升级窗口预留 |
 | ESL 弱口令暴露 | S0 立即整改（最高优先） |
 | 双机改造引入注册不一致 | Kamailio usrloc 为唯一注册源；Go 侧只读 Redis 注册态 |
+
+---
+
+## 15. 执行记录
+
+### S0-1 ESL 收敛到回环 + 强口令（2026-12-17，后端 v1.46.78）
+
+**改动**
+
+| 位置 | 改动前 | 改动后 |
+|---|---|---|
+| `/usr/local/freeswitch/conf/autoload_configs/event_socket.conf.xml` | `listen-ip=0.0.0.0`、`password=sg1000T`（8 位弱口令，已随文档流传） | `listen-ip=127.0.0.1`、40 位随机口令（只进运维密码库与环境变量，不入仓）、`apply-inbound-acl=any_v4.auto` |
+| 备份 | — | `event_socket.conf.xml.bak.20261217` |
+| `fspbx/api/v1/fspbx/etc/fspbx-api.yaml` | `Addr: 192.168.100.130:8021`、`Password: sg1000T`（明文入仓） | `Addr: 127.0.0.1:8021`、`Password: ${FSPBX_ESL_PASSWORD}`（缺变量启动即失败） |
+
+**验收证据（2026-12-17）**
+
+| 检查项 | 结果 |
+|---|---|
+| FS 重启后监听地址 | 日志 `Socket up listening on 127.0.0.1:8021`；`ss -lntp` 仅见 `127.0.0.1:8021 LISTEN` |
+| LAN 侧直连 8021 | `Connection refused`（旧路径已关闭） |
+| 后端连通 ESL | 日志 `esl connected: 127.0.0.1:8021`（Windows 开发机经 SSH 隧道回环） |
+| `POST /api/v1/fs/api {"command":"sofia status"}` | 200，返回 2 profiles（internal / external 均 RUNNING） |
+| `/xml_curl?section=directory&user=5001&domain=192.168.00.130` | 200，仅输出 `a1-hash`，无明文口令 |
+| 日汇总回填 | 启动日志 `stat backfill done days=30 failed=0`；`pbx_cdr_daily_stat` 2026-12-14/15/16 行齐全（此前崩溃实例删除的 12-16 行已重建） |
+
+**注意**
+
+- 本机开发需先建隧道：`ssh -N -L 127.0.0.1:8021:127.0.0.1:8021 root@192.168.100.130`；隧道断开表现为 5s 一次的 `esl connect` 重试日志，不影响管理 API。
+- 现场分机注册口令仍为 `1234`（见 §9 待办 P1-10），属 S0 剩余项，批量改密需与话机/对讲机侧同步。
