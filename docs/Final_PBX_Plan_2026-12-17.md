@@ -503,5 +503,62 @@ fspbx_fs_cps_current 0
 
 S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「2 万注册 60s 内完成」需 S2 扩容（16C32G）后压测验证。
 
+### S2-0 压测工具与首轮基线（2026-12-17，后端 v1.46.86）
+
+**改动**
+
+| 位置 | 内容 |
+|---|---|
+| `scripts/loadtest/`（新增，纯标准库） | 三个子命令：`xmlcurl`（回调，可 `-qps` 限速、`-miss` 压回源）、`register`（SIP REGISTER 风暴，digest 认证）、`call`（INVITE/ACK/BYE，无媒体）；统一输出 Markdown 报告（成功率、P50/P90/P99、失败原因归类、Prometheus 指标增量） |
+| `internal/xmlcurl/prewarm.go` | 预热改为批量加载 `directory/user` 模板（`XmlConfigRepo.ListBySectionTag`），避免 2 万分机 × 2 次模板查询 |
+| `internal/pbx/repo/xmlconfig_repo.go` | 新增 `ListBySectionTag` |
+
+**用法**
+
+```bash
+go build ./scripts/loadtest
+# 回调命中（生产注册峰值约 333/s，用 -qps 复现）
+loadtest xmlcurl -url http://127.0.0.1:48890 -domain 192.168.00.130 \
+  -accounts 5001-5005,6001-6005 -concurrency 64 -qps 1000 -duration 30s \
+  -metrics http://127.0.0.1:9101/metrics -report hit.md
+# 回源（随机不存在账号）
+loadtest xmlcurl -url ... -concurrency 32 -qps 500 -duration 20s -miss
+# 注册风暴
+loadtest register -server 192.168.100.130:5060 -domain 192.168.00.130 \
+  -accounts 70001-90000 -password 1234 -workers 400 -duration 90s -expires 120
+```
+
+**首轮基线（2026-12-17，Go 在 Windows 开发机 8C，FS 在 8C/9.6G）**
+
+| 场景 | 目标速率 | 实际 | 成功率 | P50 | P90 | P99 | Max | 说明 |
+|---|---|---|---|---|---|---|---|---|
+| xml_curl 命中（预热后） | 1000 qps | 938 qps | 100% | 0.54ms | 1.46ms | **3.76ms** | 21.4ms | 28,208 次全部 `hit_local`，0 回源 |
+| xml_curl 回源（不存在账号） | 500 qps | 461 qps | 100% | 21.1ms | 64.5ms | **126ms** | 439ms | 9,243 次全部 `miss`，指标均值 29.7ms/次（DB 查询） |
+| REGISTER 100 UA 并发 | — | 92.4 次/s | 100% | 1.00s | — | 1.89s | — | 2,000 账号 21.6s 完成 |
+| REGISTER 200 UA 并发 | — | 47.3 次/s | 82.8% | 3.50s | — | — | — | 失败为客户端 3s 超时（UDP 丢包，客户端无重传） |
+| REGISTER 400 UA 并发 | — | 31.1 次/s | 14.5% | 3.56s | — | — | — | 20,000 账号 93s 只注册成功 2,900，明显拐点 |
+
+**结论**
+
+1. **回调命中路径达标**：P99 3.76ms，远低于 50ms 目标；回源路径 P99 126ms，验证「不能靠实时回源扛注册」的判断，预热与缓存是必需项。
+2. **注册能力是瓶颈**：8C/9.6G 上稳定段约 92 次/s，2 万注册需 ~217s，距「60s 内」差 3.6 倍；400 并发直接跌到 31 次/s。需 S2 扩容 16C32G 并让目录改走 xml_curl 缓存后复测。
+3. **预热 2 万条**：`prewarm done entries=20000 cost=13.08s`（4 并发，含 Redis 写），单轮成本可接受。
+
+**发现的阻塞项（必须先解决）**
+
+| 项 | 现象 | 影响 |
+|---|---|---|
+| `mod_xml_curl.so` / `mod_curl.so` 缺失 | FS 启动日志 `Error Loading module ... mod_xml_curl.so`，`modules.conf.xml` 里配置了但文件不存在 | **xml_curl 通道无法落地**，S1 缓存/限速/白名单在真实注册链路上不生效；需重编模块或 S5 升 1.11.5 |
+| 本地目录用户未启用 | `conf/directory/default.xml` 的 `<group><users><X-PRE-PROCESS include .../>` 被注释 | 本地 XML 用户不可注册；DB 账号仍可认证（来源待与部署方确认） |
+| 呼叫场景失败 | INVITE 到 `9196` 全部返回 `480 Temporarily Unavailable` | 呼叫基线未取到；需先确认被叫路由/主叫注册约束 |
+| Go API 在无速率限制洪峰下进程退出 | 压满（~32k QPS 尝试）期间进程消失，管理端口不再监听 | 生产需限制入口速率并排查（初步怀疑日志逐请求输出 + 本机端口耗尽），`-qps` 限速后 100% 稳定 |
+
+**测试数据清理**
+
+- 临时账号 `70001-90000`（2 万条）已从 `tb_sip_account` 删除，账号数回到 12。
+- 临时目录文件 `lt_loadtest.xml` 已删除，`conf/directory/default.xml` 从 `.bak.20261217-loadtest` 还原，FS 已重启恢复原配置。
+- `/root/loadtest`（linux 二进制）保留在服务器，便于后续复测。
+
+
 
 

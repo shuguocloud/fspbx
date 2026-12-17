@@ -57,6 +57,18 @@ func (s *DirectoryService) Prewarm(ctx context.Context, domains []string) int {
 		loaded int
 	)
 
+	// 模板一次性加载：逐账号查 fs_xml_config 会让 2 万分机预热打出 4 万次查询，
+	// 批量取回后在内存里按 user@domain / 纯账号两级查找。
+	lookup := templateLookup(nil)
+	if s.xmlRepo != nil {
+		if templates, terr := s.loadDirectoryTemplates(ctx); terr != nil {
+			logx.WithContext(ctx).Infof("[xmlcurl] prewarm load templates err=%v, fallback to per-account query", terr)
+			lookup = s.lookupTemplate
+		} else {
+			lookup = templates
+		}
+	}
+
 	for _, domain := range domains {
 		// 预热即视为「已知域」，后续精确失效 xml_flush_cache 时能拼出 key
 		s.rememberDomain(domain)
@@ -71,7 +83,7 @@ func (s *DirectoryService) Prewarm(ctx context.Context, domains []string) int {
 
 				_, _, err := s.cache.LoadShared(ctx, dirCacheKey(row.Account, domain),
 					func(ctx context.Context) (string, bool, error) {
-						return s.renderDirectory(ctx, row.Account, domain, &row)
+						return s.renderDirectoryWith(ctx, row.Account, domain, &row, lookup)
 					})
 				if err != nil {
 					logx.WithContext(ctx).Infof("[xmlcurl] prewarm %s@%s err=%v", row.Account, domain, err)
@@ -87,6 +99,33 @@ func (s *DirectoryService) Prewarm(ctx context.Context, domains []string) int {
 	wg.Wait()
 
 	return loaded
+}
+
+// loadDirectoryTemplates 批量取 directory/user 模板，返回内存查找函数。
+func (s *DirectoryService) loadDirectoryTemplates(ctx context.Context) (templateLookup, error) {
+	rows, err := s.xmlRepo.ListBySectionTag(ctx, "directory", "user")
+	if err != nil {
+		return nil, err
+	}
+
+	byKey := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if strings.TrimSpace(row.XmlData) == "" {
+			continue
+		}
+		byKey[row.CfgKey] = row.XmlData
+	}
+
+	return func(_ context.Context, account, domain string) (string, bool, error) {
+		if xmlData, ok := byKey[account+"@"+domain]; ok {
+			return xmlData, true, nil
+		}
+		if xmlData, ok := byKey[account]; ok {
+			return xmlData, true, nil
+		}
+
+		return "", false, nil
+	}, nil
 }
 
 // StartPrewarm 启动预热循环：立即预热一次，之后每 interval 刷新一次（interval<=0 用默认值）。

@@ -172,6 +172,21 @@ func (s *DirectoryService) loadDirectory(ctx context.Context, account, domainNam
 func (s *DirectoryService) renderDirectory(ctx context.Context, account, domainName string,
 	row *model.SipAccount) (string, bool, error) {
 
+	var lookup templateLookup
+	if s.xmlRepo != nil {
+		lookup = s.lookupTemplate
+	}
+
+	return s.renderDirectoryWith(ctx, account, domainName, row, lookup)
+}
+
+// templateLookup 账号模板查找函数（先 user@domain 再纯账号）；预热可传入内存映射版本。
+type templateLookup func(ctx context.Context, account, domain string) (string, bool, error)
+
+// renderDirectoryWith 是 renderDirectory 的实现，模板来源由 lookup 决定。
+func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, domainName string,
+	row *model.SipAccount, lookup templateLookup) (string, bool, error) {
+
 	// 账号状态优先校验：模板命中也不能绕过 tb_sip_account.status（审计 029）
 	if row != nil && row.Status != 0 {
 		logx.WithContext(ctx).Infof("[xmlcurl] account %q disabled(status=%d), return empty directory", account, row.Status)
@@ -179,8 +194,8 @@ func (s *DirectoryService) renderDirectory(ctx context.Context, account, domainN
 	}
 
 	// 1) fs_xml_config 模板优先：先精确 user@domain，再退化到纯号码。
-	if s.xmlRepo != nil {
-		if xmlData, ok, err := s.lookupTemplate(ctx, account, domainName); err != nil {
+	if lookup != nil {
+		if xmlData, ok, err := lookup(ctx, account, domainName); err != nil {
 			return "", false, err
 		} else if ok {
 			wrapped, wrapErr := wrapUserTemplate(xmlData, domainName)

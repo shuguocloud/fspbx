@@ -43,6 +43,20 @@ func (r *XmlConfigRepo) Find(ctx context.Context, section, tag, key string) (*mo
 	return &row, nil
 }
 
+// ListBySectionTag 取某个 section/tag 下全部启用模板（预热批量加载用）。
+// 预热 2 万分机时逐账号查询会把 DB 打满，这里一次拉全量在内存里查。
+func (r *XmlConfigRepo) ListBySectionTag(ctx context.Context, section, tag string) ([]model.FsXmlConfig, error) {
+	var rows []model.FsXmlConfig
+	err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT "+xmlConfigColumns+" FROM fs_xml_config"+
+			" WHERE cfg_section = ? AND cfg_tag = ? AND enabled = 1", section, tag)
+	if err != nil {
+		return nil, err
+	}
+
+	return rows, nil
+}
+
 const xmlConfigColumns = "id, cfg_section, cfg_tag, cfg_key, xml_data, enabled, updated_at"
 
 // Insert 新增配置，返回自增主键。
