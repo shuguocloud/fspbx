@@ -242,3 +242,39 @@ Erlang/消息总线、自研媒体服务器、微服务拆分、AI 实时对话�
 
 - 本机开发需先建隧道：`ssh -N -L 127.0.0.1:8021:127.0.0.1:8021 root@192.168.100.130`；隧道断开表现为 5s 一次的 `esl connect` 重试日志，不影响管理 API。
 - 现场分机注册口令仍为 `1234`（见 §9 待办 P1-10），属 S0 剩余项，批量改密需与话机/对讲机侧同步。
+
+### S0-2 RTP 端口段扩容与容量参数（2026-12-17，后端 v1.46.79）
+
+**改动**（`/usr/local/freeswitch/conf/autoload_configs/switch.conf.xml`，备份 `switch.conf.xml.bak.20261217`）
+
+| 参数 | 改动前 | 改动后 | 说明 |
+|---|---|---|---|
+| `rtp-start-port` | 40000 | 40000 | 保持 |
+| `rtp-end-port` | 41000 | **46000** | 6,000 个端口 ÷ 2（RTP+RTCP）= **3,000 路通道**，解除 1,000 通道硬顶 |
+| `max-sessions` | 2000 | **5000** | 覆盖 3,000 通道 + 录音/会议等旁路 session |
+| `sessions-per-second` | 200 | **500** | 注册风暴/批量呼叫的 CPS 上限（2 万注册 3,600s 摊薄后仅 5.6/s，留足余量） |
+
+**防火墙**（firewalld，permanent + reload）
+
+```
+firewall-cmd --permanent --add-port=40000-46000/udp      # 覆盖新 RTP 段
+firewall-cmd --permanent --remove-port=40000-41000/udp   # 清理被覆盖的旧规则
+firewall-cmd --reload
+```
+
+**验收证据（2026-12-17）**
+
+| 检查项 | 结果 |
+|---|---|
+| 配置文件参数 | `max-sessions=5000`、`sessions-per-second=500`、`rtp-start-port=40000`、`rtp-end-port=46000` |
+| 运行时生效（`fsctl`） | `+OK sessions per second: 500`、`+OK max sessions: 5000` |
+| FS 重启 | `systemctl restart freeswitch` 后 `active`，`sofia status` 两 profile 均 RUNNING |
+| 防火墙已放行 | `firewall-cmd --permanent --list-ports` 含 `40000-46000/udp`，旧 `40000-41000/udp` 已移除 |
+| 文件句柄上限 | `systemctl show freeswitch -p LimitNOFILE` → `100000`，足以支撑 5,000 session |
+| ESL 未被回退 | `ss -lntp` 仍为 `127.0.0.1:8021`（S0-1 成果保持） |
+
+**注意**
+
+- RTP 端口段只在 FS 启动时读取，本次已随 `systemctl restart` 生效；端口是否真的从 46000 以下分配，需 S2 压测首通时用 `ss -lunp | grep freeswitch` 抽查确认（当前无在线话机，未做接入冒烟）。
+- firewalld 中仍保留 `16384-32768/udp`（FS 默认段，实际未使用）与 `8021/tcp`（ESL 已不监听 LAN）；属历史遗留放行，建议后续窗口清理，本次不改动以缩小变更面。
+- `max-sessions` 提到 5,000 只是解除软件上限，**单机能否承载取决于 CPU/内存实测**，仍以 S2 压测拐点为准（8C/9G 现状预期远低于 3,000 通道）。
