@@ -80,18 +80,39 @@ func (c *Cache) LoadShared(ctx context.Context, key string, load func(context.Co
 	return c.load(ctx, key, true, load)
 }
 
-func (c *Cache) load(ctx context.Context, key string, shared bool, load func(context.Context) (string, bool, error)) (string, bool, error) {
+func (c *Cache) load(ctx context.Context, key string, shared bool, load func(context.Context) (string, bool, error)) (value string, hit bool, err error) {
 	if c == nil || load == nil {
 		return load(ctx)
 	}
 
-	if value, hit, ok := c.getLocal(key); ok {
-		return value, hit, nil
+	section := cacheSection(key)
+	start := time.Now()
+	result := ""
+	// 命名返回值 + defer 打点：保证命中、回源、报错三种路径都被统计
+	defer func() {
+		switch {
+		case err != nil:
+			result = "error"
+		case result == "":
+			if hit {
+				result = "loaded"
+			} else {
+				result = "miss"
+			}
+		}
+		metricsRequest(section, result)
+		metricsRequestDuration(section, time.Since(start))
+	}()
+
+	if v, h, ok := c.getLocal(key); ok {
+		result = "hit_local"
+		return v, h, nil
 	}
 	if shared {
-		if value, hit, ok := c.getRedis(ctx, key); ok {
-			c.setLocal(key, value, hit)
-			return value, hit, nil
+		if v, h, ok := c.getRedis(ctx, key); ok {
+			c.setLocal(key, v, h)
+			result = "hit_redis"
+			return v, h, nil
 		}
 	}
 
@@ -100,6 +121,8 @@ func (c *Cache) load(ctx context.Context, key string, shared bool, load func(con
 		c.mu.Unlock()
 		select {
 		case <-f.done:
+			result = "hit_flight"
+			metricsFlightMerged(section)
 			return f.value, f.hit, f.err
 		case <-ctx.Done():
 			return "", false, ctx.Err()
@@ -109,7 +132,7 @@ func (c *Cache) load(ctx context.Context, key string, shared bool, load func(con
 	c.flights[key] = f
 	c.mu.Unlock()
 
-	value, hit, err := load(ctx)
+	value, hit, err = load(ctx)
 	f.value, f.hit, f.err = value, hit, err
 	if err == nil {
 		c.setLocal(key, value, hit)

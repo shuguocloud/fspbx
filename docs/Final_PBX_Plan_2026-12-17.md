@@ -321,3 +321,31 @@ firewall-cmd --reload
 - 配置类（dialplan/configuration）只进进程内缓存，换节点后最多 300s 脏读；S3 双机前需要改成 Redis 命名空间版本号或 pub/sub 失效。
 - 无域名历史时失效退化为 `xml_flush_cache` 整表清理（可接受：整表清理不影响正确性，只多一次回源）。
 - 逐次 `reloadxml` 仍保留（文件式配置兜底）；S2 压测确认全部走 xml_curl 后再移除。
+
+### S1-2 xml_curl 回调指标（2026-12-17，后端 v1.46.81）
+
+**指标**（`internal/xmlcurl/metrics.go`，命名 `fspbx_xml_*`，未配置 Prometheus 时自动 no-op）
+
+| 指标 | 类型 | 标签 | 用途 |
+|---|---|---|---|
+| `fspbx_xml_request_total` | counter | `section`、`result`=hit_local/hit_redis/hit_flight/loaded/miss/error | 命中率 = 三个 hit ÷ 总数；空返回率 = miss ÷ 总数 |
+| `fspbx_xml_request_seconds` | histogram | `section` | 回调 P99（桶 1ms~2s），告警线 > 50ms |
+| `fspbx_xml_singleflight_merged_total` | counter | `section` | 被合并掉的重复回源数，直接反映单飞效果 |
+
+- `section` 标签走白名单（directory/dialplan/configuration/languages/chatplan/phrases），其余归一化为 `other`，避免请求参数被外部构造放大标签基数（与审计 037 同源）。
+- 打点位置在 `Cache.load`：命中、回源、报错、单飞等待四条路径都覆盖；耗时含缓存命中与回源全过程。
+
+**实测（本机 9101/metrics）**
+
+```
+fspbx_xml_request_total{result="hit_redis",section="directory"} 1
+fspbx_xml_request_total{result="hit_local",section="directory"} 2
+fspbx_xml_request_total{result="miss",section="directory"} 1
+fspbx_xml_request_seconds_bucket{section="directory",le="0.001"} 2
+fspbx_xml_request_seconds_bucket{section="directory",le="0.005"} 3
+```
+
+- 5 次目录查询中 4 次走缓存（其中 1 次 Redis 命中来自上次进程残留）、1 次不存在账号落到 `miss`；本地命中耗时在 1ms 桶内。
+- `singleflight_merged_total` 无样本属正常：当前无并发未命中，单飞合并计数由单测覆盖（32 并发只回源 1 次）。
+
+**待办（S1-2b）**：FS 运行态指标（注册数 / 活跃通道 / CPS / ESL 连接状态）需要周期性从 ESL 采集，单独提交。
