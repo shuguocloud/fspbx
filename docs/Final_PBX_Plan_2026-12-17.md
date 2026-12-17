@@ -349,3 +349,34 @@ fspbx_xml_request_seconds_bucket{section="directory",le="0.005"} 3
 - `singleflight_merged_total` 无样本属正常：当前无并发未命中，单飞合并计数由单测覆盖（32 并发只回源 1 次）。
 
 **待办（S1-2b）**：FS 运行态指标（注册数 / 活跃通道 / CPS / ESL 连接状态）需要周期性从 ESL 采集，单独提交。
+
+### S1-2b FreeSWITCH 运行态指标（2026-12-17，后端 v1.46.82）
+
+**实现**（`internal/fsmetrics`，30s 一次，只读 ESL，不碰 DB）
+
+| 指标 | 类型 | 标签 | 数据来源 |
+|---|---|---|---|
+| `fspbx_fs_esl_up` | gauge | — | ESL 客户端状态（1=已连接） |
+| `fspbx_fs_registrations` | gauge | `profile` | `sofia status profile <p> reg` 的 `Total items returned: N` |
+| `fspbx_fs_channels_active` | gauge | — | `show channels count` |
+| `fspbx_fs_cps_current` | gauge | — | `status` 的 `N session(s) per Sec out of max M` |
+| `fspbx_fs_max_sessions` | gauge | — | `status` 的 `N session(s) max`，用于对照 S0-2 的配置值 |
+| `fspbx_fs_collect_errors_total` | counter | `command` | sofia_reg/channels/status 采集失败 |
+
+- ESL 未启用或断连时只上报 `esl_up=0`，不打错误日志、不影响主流程。
+- 首次采集刻意延后一个周期：启动阶段 Prometheus agent 尚未起来（metric 层未启用时 no-op），ESL 也常未建链，立刻采集只会得到一次假的 `esl_up=0`。
+- 解析逻辑与命令输出解耦（`parseStatus`/`parseChannelsCount`/`parseRegistrations`），单独单测覆盖。
+
+**实测（本机 9101/metrics，启动约 30s 后）**
+
+```
+fspbx_fs_esl_up 1
+fspbx_fs_max_sessions 5000
+fspbx_fs_registrations{profile="internal"} 0
+fspbx_fs_channels_active 0
+fspbx_fs_cps_current 0
+```
+
+`max_sessions=5000` 与 S0-2 修改后的 `fsctl max_sessions` 一致，可作配置漂移的实时校验；注册数与通道数待 S2 压测时观察拐点。
+
+**告警建议**：`fspbx_fs_esl_up == 0` 持续 1 分钟；`registrations` 5 分钟跌 30%；`channels_active / max_sessions > 0.8`。

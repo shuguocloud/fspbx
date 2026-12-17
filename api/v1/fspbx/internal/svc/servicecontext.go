@@ -15,6 +15,7 @@ import (
 	"fspbx/internal/auth"
 	"fspbx/internal/callctl"
 	"fspbx/internal/esl"
+	"fspbx/internal/fsmetrics"
 	"fspbx/internal/pbx/repo"
 	"fspbx/internal/pbx/service"
 	"fspbx/internal/ws"
@@ -95,6 +96,8 @@ type ServiceContext struct {
 	Acd        *acd.Engine
 	AgentHub   *ws.Hub
 	Dispatcher *acdbridge.Dispatcher
+	// FsMetrics FreeSWITCH 运行态采集（注册数/通道数/CPS/ESL 状态），30s 一次
+	FsMetrics *fsmetrics.Collector
 	// WSTickets 坐席 WS 一次性票据存储（审计 FE-002）：避免长期 JWT 出现在 WS URL
 	WSTickets *ws.TicketStore
 	// TokenBlacklist JWT 吊销名单（审计 071）：登出后 jti 立即失效
@@ -272,6 +275,12 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	exportTaskService := service.NewExportTaskService(repo.NewExportTaskRepo(store), cdrService, trafficService,
 		c.Export.Dir, c.Export.KeepDays, c.Export.MaxConcurrent)
 
+	// FS 运行态指标（S1-2b）：ESL 未启用/断连时只上报 esl_up=0，不影响启动
+	fsMetrics := fsmetrics.New(eslClient, fsmetrics.Config{
+		Profiles: []string{"internal"},
+	})
+	fsMetrics.Start()
+
 	return &ServiceContext{
 		Config:    c,
 		CommonRpc: newCommonRpc(c.CommonRpc),
@@ -336,6 +345,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Acd:        acdEngine,
 		AgentHub:   agentHub,
 		Dispatcher: dispatcher,
+		FsMetrics:  fsMetrics,
 		WSTickets:  ws.NewTicketStore(auxRedis),
 		// 登出吊销与 WS 票据共用一个旁路 Redis 客户端（与 ACD 运行态解耦）
 		TokenBlacklist: auth.NewBlacklist(auxRedis),
