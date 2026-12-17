@@ -416,3 +416,45 @@ fspbx_fs_cps_current 0
 - 校验只拦「写库 + 下发」两条路径，FS 本地文件式 dialplan（`conf/dialplan`）不经过这里，仍需运维侧管控。
 - `${strftime(%Y)}` 这类含 `%`/空格/逗号的展开按方案白名单被拒绝；如后续业务需要，应显式扩白名单而不是放开字符集。
 
+### S1-4 注册风暴限速 + 预热（2026-12-17，后端 v1.46.84）
+
+**改动**
+
+| 位置 | 改动 |
+|---|---|
+| `internal/xmlcurl/admission.go`（新增） | `Admission` 回源准入：并发闸门（64）+ 令牌桶（1000/s），只作用于缓存未命中的回源 |
+| `internal/xmlcurl/prewarm.go`（新增） | `Prewarm` / `StartPrewarm` / `StopPrewarm`：按域把启用分机灌入缓存，启动立即一次、之后每 240s 刷新 |
+| `internal/xmlcurl/cache.go` | `result=throttled` 单独打点；限流错误不写负缓存（与 miss 区分） |
+| `internal/xmlcurl/directory.go` | 回源前过准入；`ErrBackendThrottled` 在 `Resolve` 收敛为「未命中」；抽出 `renderDirectory` 供预热复用 |
+| `internal/pbx/service`/`api` 配置 | `XmlCurl.PrewarmDomains` + svc 启动时 `StartPrewarm`；`fspbx-api.yaml` 填 `192.168.00.130` |
+
+**参数**
+
+| 参数 | 值 | 依据 |
+|---|---|---|
+| 回源并发上限 | 64 | 与 sofia 工作线程同量级；约 1ms 回源 → 数万次/秒容量，只拦极端洪峰 |
+| 回源速率上限 | 1000/s | 2 万注册 60s 需约 333/s，取 3 倍冗余，不约束正常注册 |
+| 排队上限 | 200ms | 必须小于 FS `connect-timeout`（500ms） |
+| 单域预热上限 | 20000 条 | 与容量目标对齐；只暖 `status=0` 的分机 |
+| 预热并发 | 4 | 刻意小于回源并发，避免抢占 DB 连接池 |
+| 刷新周期 | 240s | 小于 `CacheTTL=300s`，FS 重启后缓存仍在有效期内 |
+
+**验收证据（2026-12-17，本机 API 48890 / metrics 9101）**
+
+| 检查项 | 结果 |
+|---|---|
+| 启动预热日志 | `[xmlcurl] prewarm done domains=[192.168.00.130] entries=12 cost=67.9ms` |
+| 预热后首次注册（`/xml_curl?section=directory&user=5001&domain=192.168.00.130`） | 200，`result="hit_local"`，耗时 1.1ms（无回源） |
+| 不存在账号连续两次 | 404 + 404；指标 `miss=1`、第二次 `hit_local`（负缓存 30s 生效） |
+| 限流结果不写缓存 | 单测 `TestCacheDoesNotCacheThrottled`：两次请求都进入 loader（calls=2） |
+| 并发/速率闸门 | 单测 `TestAdmissionRateLimit`（令牌耗尽即拒、补充后恢复）、`TestAdmissionConcurrency`（槽满排队 200ms 后拒） |
+| `go test ./... -count=1` | 全通过 |
+
+**注意**
+
+- `PrewarmDomains` 留空则不预热（首次注册按正常回源填缓存）；单域部署填 `global_getvar domain` 的实际值（当前 `192.168.00.130`）。
+- 限速只作用于**回源**，命中进程内/Redis 的请求不受影响；预热到位后正常注册不会触碰闸门。
+- 被限流的请求按「未命中」返回 404，FS 回落本地 XML、话机按 SIP 重试，不产生 5xx、不产生负缓存。
+- 多实例部署时每个实例都会预热同一批 Redis key，写入幂等（同值 SET），代价是多一轮 SELECT；S3 双机时可只让 leader 预热。
+
+

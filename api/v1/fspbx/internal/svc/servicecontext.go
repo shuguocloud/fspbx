@@ -268,6 +268,11 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		logx.Error("xml_curl access control not configured (XmlCurl.Token / XmlCurl.AllowedIPs empty), all xml_curl requests will be rejected with 403")
 	}
 
+	// 注册风暴预热（S1-4）：按配置域把启用分机灌入缓存；未配置域则跳过（首次注册回源填缓存）
+	if len(c.XmlCurl.PrewarmDomains) > 0 {
+		directoryService.StartPrewarm(c.XmlCurl.PrewarmDomains, 0)
+	}
+
 	// 话务统计与导出中心共用日汇总仓储、Cdr/Traffic 服务（审计 047/075）
 	statRepo := repo.NewStatRepo(store)
 	cdrService := service.NewCdrService(cdrRepo)

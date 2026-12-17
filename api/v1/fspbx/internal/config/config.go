@@ -97,6 +97,10 @@ type Config struct {
 		Token string `json:",optional"`
 		// AllowedIPs 来源 IP 白名单，支持单 IP 与 CIDR（如 127.0.0.1、10.0.0.0/8）
 		AllowedIPs []string `json:",optional"`
+		// PrewarmDomains 预热域列表（S1-4）：启动与周期（240s）把启用分机灌入 xml_curl 缓存，
+		// 避免 2 万分机冷启动同时回源击穿 MySQL。单域部署填 FreeSWITCH 域（如 192.168.00.130）。
+		// 留空表示不预热，首次注册走正常回源并填缓存。
+		PrewarmDomains []string `json:",optional"`
 	}
 
 	// Provisioning 话机自动配置：按设备渲染模板并经 /provision/{deviceKey} 下发。

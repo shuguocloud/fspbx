@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"fspbx/internal/esl"
+	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 
 	"github.com/shuguocloud/go-zero/core/logx"
@@ -91,22 +92,31 @@ type DirectoryService struct {
 	xmlRepo *repo.XmlConfigRepo
 	cache   *Cache
 	esl     *esl.Client
+	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
+	admit *Admission
 
 	// domains 记录 FreeSWITCH 实际请求过的域：精确清用户缓存要靠「账号 + 域」拼 key，
 	// 而后端配置里没有域，只能从流量里学。
 	domainsMu sync.Mutex
 	domains   map[string]struct{}
+
+	// 预热循环生命周期（见 prewarm.go）
+	prewarmStop chan struct{}
+	prewarmOnce sync.Once
+	prewarmWG   sync.WaitGroup
 }
 
 // NewDirectoryService 创建目录服务。
 // cache 为 nil 表示不启用缓存；esl 为 nil 表示不做 FreeSWITCH 用户缓存的精确清除。
 func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRepo, cache *Cache, eslClient *esl.Client) *DirectoryService {
 	return &DirectoryService{
-		extRepo: extRepo,
-		xmlRepo: xmlRepo,
-		cache:   cache,
-		esl:     eslClient,
-		domains: make(map[string]struct{}),
+		extRepo:     extRepo,
+		xmlRepo:     xmlRepo,
+		cache:       cache,
+		esl:         eslClient,
+		admit:       NewAdmission(DefaultMaxConcurrentLoads, DefaultLoadsPerSecond),
+		domains:     make(map[string]struct{}),
+		prewarmStop: make(chan struct{}),
 	}
 }
 
@@ -129,18 +139,40 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	s.rememberDomain(domainName)
 
 	// 缓存键与 FreeSWITCH 用户缓存同构（账号 + 域），便于一次失效三层
-	return s.cache.LoadShared(ctx, dirCacheKey(account, domainName), func(ctx context.Context) (string, bool, error) {
+	out, hit, err := s.cache.LoadShared(ctx, dirCacheKey(account, domainName), func(ctx context.Context) (string, bool, error) {
+		// 只有缓存未命中的回源才过准入：命中路径不受限速影响
+		if !s.admit.Acquire() {
+			return "", false, ErrBackendThrottled
+		}
+		defer s.admit.Release()
+
 		return s.loadDirectory(ctx, account, domainName)
 	})
+	if errors.Is(err, ErrBackendThrottled) {
+		// 限流按未命中处理：不写负缓存、不返回 5xx，由话机重试或 FS 回落本地 XML
+		logx.WithContext(ctx).Infof("[xmlcurl] backend load throttled account=%s domain=%s", account, domainName)
+		return "", false, nil
+	}
+
+	return out, hit, err
 }
 
 // loadDirectory 真正回源：先校验 tb_sip_account.status，再查模板，最后按账号生成。
 func (s *DirectoryService) loadDirectory(ctx context.Context, account, domainName string) (string, bool, error) {
-	// 账号状态优先校验：模板命中也不能绕过 tb_sip_account.status（审计 029）
 	row, rowErr := s.extRepo.FindByAccount(ctx, account)
 	if rowErr != nil && !repo.IsNotFound(rowErr) {
 		return "", false, rowErr
 	}
+
+	return s.renderDirectory(ctx, account, domainName, row)
+}
+
+// renderDirectory 按已查到的分机行（可为 nil）渲染 directory XML。
+// 预热时批量列出分机后直接复用这里，避免逐账号再查一次库。
+func (s *DirectoryService) renderDirectory(ctx context.Context, account, domainName string,
+	row *model.SipAccount) (string, bool, error) {
+
+	// 账号状态优先校验：模板命中也不能绕过 tb_sip_account.status（审计 029）
 	if row != nil && row.Status != 0 {
 		logx.WithContext(ctx).Infof("[xmlcurl] account %q disabled(status=%d), return empty directory", account, row.Status)
 		return emptyDirectoryXML(), true, nil

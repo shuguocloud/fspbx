@@ -3,6 +3,7 @@ package xmlcurl
 import (
 	"container/list"
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -91,6 +92,9 @@ func (c *Cache) load(ctx context.Context, key string, shared bool, load func(con
 	// 命名返回值 + defer 打点：保证命中、回源、报错三种路径都被统计
 	defer func() {
 		switch {
+		case errors.Is(err, ErrBackendThrottled):
+			// 限流不是故障：单独打一个 result，避免污染错误率与负缓存
+			result = "throttled"
 		case err != nil:
 			result = "error"
 		case result == "":
