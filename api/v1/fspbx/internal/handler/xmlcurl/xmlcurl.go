@@ -28,10 +28,22 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		}
 
 		section := r.FormValue("section")
-		tag := r.FormValue("tag")
-		key := r.FormValue("key")
-		domain := r.FormValue("domain")
-		user := r.FormValue("user")
+		// FS mod_xml_curl 用 tag_name / key_name / key_value / hostname，
+		// 手动调试（curl）用 tag / key / domain，兼容两种口径。
+		tag := firstNonEmpty(r.FormValue("tag_name"), r.FormValue("tag"))
+		keyName := r.FormValue("key_name")
+		keyValue := r.FormValue("key_value")
+		key := firstNonEmpty(r.FormValue("key"), keyName+"="+keyValue, keyName, keyValue)
+		// domain 需要优先取 SIP 层的真实域（sip_to_host / sip_from_host / domain），
+		// 不能取 hostname（FS 内部主机名，通常是 localhost）。
+		domain := firstNonEmpty(
+			r.FormValue("sip_to_host"),
+			r.FormValue("sip_from_host"),
+			r.FormValue("sip_request_host"),
+			r.FormValue("domain"),
+			r.FormValue("hostname"),
+		)
+		user := firstNonEmpty(r.FormValue("sip_auth_username"), r.FormValue("user"))
 
 		xmlData, ok, err := ctx.DirectoryService.ResolveXml(r.Context(), section, tag, key, domain, user)
 		if err != nil {
@@ -100,4 +112,17 @@ func checkAccess(ctx *svc.ServiceContext, r *http.Request) error {
 	}
 
 	return nil
+}
+
+// firstNonEmpty 返回第一个非空字符串；全部为空时返回最后一个参数（也可能是空串）。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	if len(values) > 0 {
+		return values[len(values)-1]
+	}
+	return ""
 }
