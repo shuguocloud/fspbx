@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
+	"fspbx/internal/esl"
 	"fspbx/internal/pbx/repo"
 
 	"github.com/shuguocloud/go-zero/core/logx"
@@ -54,8 +56,12 @@ type directoryUsers struct {
 	User directoryUser `xml:"user"`
 }
 
+// directoryUser 分机节点。
+// cacheable="true" 让 FreeSWITCH 自己缓存该分机（第一层缓存），
+// 配置变更时由后端执行 xml_flush_cache id <账号> <域> 精确清除，不必 reloadxml。
 type directoryUser struct {
 	Id        string             `xml:"id,attr"`
+	Cacheable string             `xml:"cacheable,attr"`
 	Params    directoryParams    `xml:"params"`
 	Variables directoryVariables `xml:"variables"`
 }
@@ -79,13 +85,29 @@ type directoryVariable struct {
 }
 
 // DirectoryService 目录解析：优先 fs_xml_config 模板，其次 tb_sip_account。
+// 响应经 Cache 两级缓存（进程内 LRU + Redis），Cache 为 nil 时退化为直接回源。
 type DirectoryService struct {
 	extRepo *repo.ExtensionRepo
 	xmlRepo *repo.XmlConfigRepo
+	cache   *Cache
+	esl     *esl.Client
+
+	// domains 记录 FreeSWITCH 实际请求过的域：精确清用户缓存要靠「账号 + 域」拼 key，
+	// 而后端配置里没有域，只能从流量里学。
+	domainsMu sync.Mutex
+	domains   map[string]struct{}
 }
 
-func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRepo) *DirectoryService {
-	return &DirectoryService{extRepo: extRepo, xmlRepo: xmlRepo}
+// NewDirectoryService 创建目录服务。
+// cache 为 nil 表示不启用缓存；esl 为 nil 表示不做 FreeSWITCH 用户缓存的精确清除。
+func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRepo, cache *Cache, eslClient *esl.Client) *DirectoryService {
+	return &DirectoryService{
+		extRepo: extRepo,
+		xmlRepo: xmlRepo,
+		cache:   cache,
+		esl:     eslClient,
+		domains: make(map[string]struct{}),
+	}
 }
 
 // Resolve 处理 directory 请求。
@@ -103,6 +125,17 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 		return "", false, nil
 	}
 
+	// 记下真实的域，供变更时精确清 FS 用户缓存
+	s.rememberDomain(domainName)
+
+	// 缓存键与 FreeSWITCH 用户缓存同构（账号 + 域），便于一次失效三层
+	return s.cache.LoadShared(ctx, dirCacheKey(account, domainName), func(ctx context.Context) (string, bool, error) {
+		return s.loadDirectory(ctx, account, domainName)
+	})
+}
+
+// loadDirectory 真正回源：先校验 tb_sip_account.status，再查模板，最后按账号生成。
+func (s *DirectoryService) loadDirectory(ctx context.Context, account, domainName string) (string, bool, error) {
 	// 账号状态优先校验：模板命中也不能绕过 tb_sip_account.status（审计 029）
 	row, rowErr := s.extRepo.FindByAccount(ctx, account)
 	if rowErr != nil && !repo.IsNotFound(rowErr) {
@@ -148,6 +181,84 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	return xmlData, true, nil
 }
 
+// rememberDomain 记录 FreeSWITCH 请求过的域。
+func (s *DirectoryService) rememberDomain(domain string) {
+	if domain == "" {
+		return
+	}
+
+	s.domainsMu.Lock()
+	if s.domains == nil {
+		s.domains = make(map[string]struct{})
+	}
+	s.domains[domain] = struct{}{}
+	s.domainsMu.Unlock()
+}
+
+// knownDomains 返回已观察到的域快照。
+func (s *DirectoryService) knownDomains() []string {
+	s.domainsMu.Lock()
+	defer s.domainsMu.Unlock()
+
+	out := make([]string, 0, len(s.domains))
+	for domain := range s.domains {
+		out = append(out, domain)
+	}
+
+	return out
+}
+
+// Invalidate 精确失效 xml_curl 三层缓存（进程内 LRU + Redis + FreeSWITCH 用户缓存）。
+// target 语义与 service.ReloadXmlIfDirty 一致：分机为账号（如 5001），
+// 配置类为 section/tag/key（如 default/extension/1001）。
+func (s *DirectoryService) Invalidate(ctx context.Context, target string) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return
+	}
+
+	// 配置类条目：进程内按 section/tag/key 前缀清除；Redis 不缓存此类条目
+	if strings.Contains(target, "/") {
+		s.cache.DropPrefix(ctx, secCacheKeyPrefix(target))
+		return
+	}
+
+	domains := s.knownDomains()
+	// 进程内按账号前缀全清（覆盖域名未知的情况），Redis 按「账号+域」精确删除
+	s.cache.DropPrefix(ctx, dirCacheKeyPrefix(target))
+	for _, domain := range domains {
+		s.cache.Drop(ctx, dirCacheKey(target, domain))
+	}
+
+	s.flushUserCache(ctx, target, domains)
+}
+
+// flushUserCache 清 FreeSWITCH 端缓存的用户 XML：key 是「域 + 账号」，必须逐个域清。
+// 一个域都没观察到时（进程刚启动）无法拼 key，退化为整表清理，正确性优先。
+func (s *DirectoryService) flushUserCache(ctx context.Context, account string, domains []string) {
+	if s.esl == nil {
+		return
+	}
+
+	if len(domains) == 0 {
+		if _, err := s.esl.Api(ctx, "xml_flush_cache"); err != nil {
+			logx.WithContext(ctx).Errorf("[xmlcurl] flush all user cache failed account=%s err=%v", account, err)
+			return
+		}
+		logx.WithContext(ctx).Infof("[xmlcurl] flushed all user cache (domain unknown) account=%s", account)
+		return
+	}
+
+	for _, domain := range domains {
+		out, err := s.esl.Api(ctx, "xml_flush_cache id "+account+" "+domain)
+		if err != nil {
+			logx.WithContext(ctx).Errorf("[xmlcurl] flush user cache failed account=%s domain=%s err=%v", account, domain, err)
+			continue
+		}
+		logx.WithContext(ctx).Infof("[xmlcurl] flush user cache account=%s domain=%s reply=%s", account, domain, out)
+	}
+}
+
 // emptyDirectoryXML 显式拒绝注册：返回 200 + 空 directory，FreeSWITCH 不会回落本地 XML。
 func emptyDirectoryXML() string {
 	return `<section name="directory"></section>`
@@ -173,6 +284,14 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 		return "", false, nil
 	}
 
+	// 配置类内容只缓存进程内：key 无法按域精确删除，Redis 里留副本反而难以失效
+	return s.cache.Load(ctx, secCacheKey(section, tag, key, domain, user), func(ctx context.Context) (string, bool, error) {
+		return s.loadSection(ctx, section, tag, key)
+	})
+}
+
+// loadSection 回源 fs_xml_config 并包装成完整 document。
+func (s *DirectoryService) loadSection(ctx context.Context, section, tag, key string) (string, bool, error) {
 	cfg, err := s.xmlRepo.Find(ctx, section, tag, key)
 	if err != nil {
 		if repo.IsNotFound(err) {
@@ -260,7 +379,8 @@ func buildDirectoryXML(account, password, domain string) (string, error) {
 						Name: "default",
 						Users: directoryUsers{
 							User: directoryUser{
-								Id: account,
+								Id:        account,
+								Cacheable: "true",
 								Params: directoryParams{
 									Param: []directoryParam{
 										// 只下发 digest HA1，明文口令不出后端；

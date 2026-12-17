@@ -29,6 +29,24 @@ func SetReloadStorer(s ReloadStorer) {
 	reloadStorer = s
 }
 
+// XmlInvalidator 精确失效 xml_curl 三层缓存（进程内 LRU / Redis / FreeSWITCH 用户缓存）。
+// FreeSWITCH 的 directory 节点带 cacheable="true"，改完配置必须清对应 key，
+// 否则走 reloadxml 也不会刷新用户缓存（switch_xml_reload 只重读文件）。
+// 未注入时退化为只做 reloadxml 的旧行为。
+type XmlInvalidator interface {
+	// Invalidate target 与 ReloadXmlIfDirty 的 target 同义：
+	// 分机为账号（如 5001），配置类为 section/tag/key（如 default/extension/1001）。
+	Invalidate(ctx context.Context, target string)
+}
+
+// xmlInvalidator 包级注入点，svcCtx 初始化时 SetXmlInvalidator 注册。
+var xmlInvalidator XmlInvalidator
+
+// SetXmlInvalidator 注入 XmlInvalidator；传 nil 则清空（测试用）。
+func SetXmlInvalidator(v XmlInvalidator) {
+	xmlInvalidator = v
+}
+
 const (
 	// DefaultPageSize 默认每页条数。
 	DefaultPageSize = 20
@@ -44,6 +62,13 @@ const (
 // 只打日志会让 DB 与 FS 静默漂移，因此失败必须入账（审计 025）。
 // 故意不返回错误：CRUD 语义只关心 DB 事务，FS 同步由 reloadxml 补偿链路保证。
 func ReloadXmlIfDirty(ctx context.Context, eslClient *esl.Client, action, target string) {
+	// 1) 精确失效：进程内 LRU + Redis + FreeSWITCH 用户缓存。
+	//    这一步是 directory 节点 cacheable="true" 不产生脏读的前提，与 ESL 是否在线无关，
+	//    离线时由重连补偿里的 xml_flush_cache 兜底。
+	if xmlInvalidator != nil {
+		xmlInvalidator.Invalidate(ctx, target)
+	}
+
 	if eslClient == nil {
 		return
 	}

@@ -111,6 +111,8 @@ FS cacheable → 进程 LRU（1~5s 抖动）→ Redis（TTL 300s）→ singlefli
 - 失效链：写库 → DEL Redis → ESL 广播 `xml_flush_cache id <user>`
 - 预热：FS 启动 / profile rescan 后按 domain 预热 top-N 活跃分机
 - 目标：冷启动 500 并发回源 ≤ 1 次/域；命中率 ≥ 95%
+- 落地状态：L2（进程 LRU）+ L3（Redis）+ singleflight + 精确失效已实现（v1.46.80，见 §15 S1-1）；
+  **`cacheable` 在 1.10.11 上不生效**（实测 `xml_flush_cache` 恒为 `cleared 0 entries`），L1 要等 S5 迁 1.11.5 才自动生效
 
 ---
 
@@ -278,3 +280,44 @@ firewall-cmd --reload
 - RTP 端口段只在 FS 启动时读取，本次已随 `systemctl restart` 生效；端口是否真的从 46000 以下分配，需 S2 压测首通时用 `ss -lunp | grep freeswitch` 抽查确认（当前无在线话机，未做接入冒烟）。
 - firewalld 中仍保留 `16384-32768/udp`（FS 默认段，实际未使用）与 `8021/tcp`（ESL 已不监听 LAN）；属历史遗留放行，建议后续窗口清理，本次不改动以缩小变更面。
 - `max-sessions` 提到 5,000 只是解除软件上限，**单机能否承载取决于 CPU/内存实测**，仍以 S2 压测拐点为准（8C/9G 现状预期远低于 3,000 通道）。
+
+### S1-1 三层缓存 + singleflight + 精确失效（2026-12-17，后端 v1.46.80）
+
+**实现**（`internal/xmlcurl/cache.go` 新增，`directory.go`/`service/common.go`/`svc` 改造）
+
+| 层 | 载体 | 口径 | 失效方式 |
+|---|---|---|---|
+| L1 | FreeSWITCH 用户缓存 | directory `<user cacheable="true">` | `xml_flush_cache id <账号> <域>` |
+| L2 | 进程内 LRU | 5 万条上限；正常结果 TTL 300s、空结果 30s | 按 `dir\|<账号>\|` 或 `sec\|<section>\|<tag>\|<key>\|` 前缀清除 |
+| L3 | Redis | 仅 directory 条目，key `fspbx:xml:dir\|<账号>\|<域>`，TTL 300s | 按「账号 + 域」精确 DEL |
+
+- **singleflight**：同一 key 的并发未命中合并成一次回源（实测 32 并发只回源 1 次），防止注册风暴击穿 MySQL。
+- **负缓存**：分机不存在/已停用按 30s 短缓存，新建后 30s 内可注册，又不能被不存在的分机反复穿透。
+- **失效链**：`Service 写库 → ReloadXmlIfDirty → 进程内/Redis DEL → xml_flush_cache id <账号> <域>`；
+  `ReloadXmlIfDirty` 新增包级注入点 `SetXmlInvalidator`，即使 ESL 离线也先清本地两级缓存，FS 侧由重连补偿的 `xml_flush_cache`（整表）兜底。
+- **域从流量学**：后端配置里没有域，目录请求的 `domain` 参数被记为已知域，供拼 FS 缓存 key；一个域都没观察到时退化为整表清理。
+
+**实测结论（重要，与 §4.3 的预期有偏差）**
+
+| 验证项 | 结果 |
+|---|---|
+| 生成的 directory XML | `<user id="5001" cacheable="true">`，仍只含 `a1-hash` |
+| FreeSWITCH 是否真的缓存 | **否**。连续 `find_user_xml id 5001 <域>` 后执行 `xml_flush_cache` 仍返回 `+OK cleared 0 entries`；开启 DEBUG 后日志无 `caching lookup for user` |
+| 二进制佐证 | `strings /usr/local/freeswitch/bin/freeswitch \| grep -ci 'caching lookup'` → **0**，说明 1.10.11-release 未编译该特性 |
+| 精确失效命令本身 | `xml_flush_cache id 5001 192.168.00.130` 返回 `+OK cleared ...`，命令可用，只是当前无缓存可清 |
+| 端到端失效链 | 更新分机后日志：`[xmlcurl] flush user cache account=5001 domain=192.168.00.130 reply=+OK cleared 0 entries` + `reloadxml ok` |
+
+**因此当前生效的是 L2 + L3 两层**：注册/呼叫回调不再穿透 MySQL，但每次仍会走一次本机 HTTP（回环，微秒级）。
+`cacheable` 属性与 flush 链路先按最终形态落地，**S5 迁到 1.11.5 后 L1 自动生效**，届时回调 QPS 才会降到「变更后首次查询」量级。
+
+**测试**
+
+- `go test ./internal/xmlcurl/...`：7 项新增（缓存命中、单飞合并、负缓存过期、LRU 淘汰、前缀清理不误伤、配置类前缀匹配、XML 带 cacheable 且无明文口令）。
+- `go test ./internal/pbx/service/...`：新增「ESL 在线/离线/未注入三种情况都要先精确失效」。
+- `go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿。
+
+**已知限制**
+
+- 配置类（dialplan/configuration）只进进程内缓存，换节点后最多 300s 脏读；S3 双机前需要改成 Redis 命名空间版本号或 pub/sub 失效。
+- 无域名历史时失效退化为 `xml_flush_cache` 整表清理（可接受：整表清理不影响正确性，只多一次回源）。
+- 逐次 `reloadxml` 仍保留（文件式配置兜底）；S2 压测确认全部走 xml_curl 后再移除。

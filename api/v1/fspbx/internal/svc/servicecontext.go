@@ -253,6 +253,12 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		)
 	}
 
+	// xml_curl 三层缓存：FreeSWITCH cacheable + 进程内 LRU + Redis（旁路 Redis，缺失时降级为两级）
+	xmlCache := xmlcurl.NewCache(auxRedis)
+	directoryService := xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo, xmlCache, eslClient)
+	// 配置变更后由 Service 层回调：清进程内/Redis 缓存 + 精确清 FS 用户缓存
+	service.SetXmlInvalidator(directoryService)
+
 	// xml_curl 未配置任何访问控制时告警：directory 响应包含分机明文密码（审计 020）
 	// 该状态下 checkAccess 一律 403（fail-close），FreeSWITCH 取配置会回落本地 XML。
 	if c.XmlCurl.Token == "" && len(c.XmlCurl.AllowedIPs) == 0 {
@@ -325,7 +331,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		TrafficService:   trafficService,
 		StatAgg:          service.NewStatAggregator(statRepo),
 		ExportTasks:      exportTaskService,
-		DirectoryService: xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo),
+		DirectoryService: directoryService,
 
 		Acd:        acdEngine,
 		AgentHub:   agentHub,
@@ -493,6 +499,14 @@ func (s *reloadStorer) FlushAndReload(ctx context.Context, eslClient *esl.Client
 	if err != nil {
 		logx.WithContext(ctx).Errorf("[reloadStorer] reloadxml failed on reconnect. pendings=%d err=%v", len(items), err)
 		return // 不清空，下次重连再试
+	}
+
+	// reloadxml 不会清 FreeSWITCH 的用户缓存（switch_xml_reload 只重读文件），
+	// directory 节点带 cacheable="true" 后必须显式清一次，否则断线期间的改密要等 FS 重启才生效。
+	if out, err := eslClient.Api(ctx, "xml_flush_cache"); err != nil {
+		logx.WithContext(ctx).Errorf("[reloadStorer] xml_flush_cache failed after reload: %v", err)
+	} else {
+		logx.WithContext(ctx).Infof("[reloadStorer] xml_flush_cache after reload: %s", out)
 	}
 
 	// reloadxml 成功后清空脏标记

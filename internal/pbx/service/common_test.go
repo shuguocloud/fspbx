@@ -74,6 +74,38 @@ func TestReloadXmlIfDirtyMarksOnFailure(t *testing.T) {
 	}
 }
 
+// fakeInvalidator 记录精确失效的 target。
+type fakeInvalidator struct {
+	targets []string
+}
+
+func (f *fakeInvalidator) Invalidate(_ context.Context, target string) {
+	f.targets = append(f.targets, target)
+}
+
+// TestReloadXmlIfDirtyInvalidatesTarget 配置变更必须先精确失效 xml_curl 缓存，
+// 且 ESL 离线或未启用时也要做（此时清 FS 用户缓存由重连补偿兜底）。
+func TestReloadXmlIfDirtyInvalidatesTarget(t *testing.T) {
+	inv := &fakeInvalidator{}
+	SetXmlInvalidator(inv)
+	defer SetXmlInvalidator(nil)
+
+	offline := esl.NewClient(esl.Config{Enabled: true, Addr: "127.0.0.1:1"})
+	ReloadXmlIfDirty(context.Background(), offline, "extension.Update", "5001")
+	ReloadXmlIfDirty(context.Background(), nil, "extension.Delete", "5001")
+	ReloadXmlIfDirty(context.Background(), offline, "dialplan.Update", "default/extension/1001")
+
+	want := []string{"5001", "5001", "default/extension/1001"}
+	if len(inv.targets) != len(want) {
+		t.Fatalf("失效目标数量错误，want=%v got=%v", want, inv.targets)
+	}
+	for i := range want {
+		if inv.targets[i] != want[i] {
+			t.Fatalf("第 %d 个失效目标错误，want=%q got=%q", i, want[i], inv.targets[i])
+		}
+	}
+}
+
 // TestEchoPageCaps 页码与页大小都必须夹在允许范围内，避免超大 offset 深度扫描。
 func TestEchoPageCaps(t *testing.T) {
 	page, pageSize := EchoPage(1e9, 1e6)
