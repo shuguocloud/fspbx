@@ -380,3 +380,39 @@ fspbx_fs_cps_current 0
 `max_sessions=5000` 与 S0-2 修改后的 `fsctl max_sessions` 一致，可作配置漂移的实时校验；注册数与通道数待 S2 压测时观察拐点。
 
 **告警建议**：`fspbx_fs_esl_up == 0` 持续 1 分钟；`registrations` 5 分钟跌 30%；`channels_active / max_sessions > 0.8`。
+
+### S1-3 dialplan action data 白名单（2026-12-17，后端 v1.46.83）
+
+**改动**
+
+| 位置 | 改动 |
+|---|---|
+| `internal/xmlcurl/dialplan_guard.go`（新增） | `ValidateDialplanXml`：节点白名单（document/section/configuration/context/extension/condition/action/anti-action）、属性白名单、application 黑名单、action data 的 `$` 展开白名单 |
+| `internal/xmlcurl/directory.go` `loadSection` | section=dialplan 下发前再校验一次；不通过按「未命中」返回 404，让 FS 回落本地 XML（不返回 5xx） |
+| `internal/pbx/service/xmlconfig_service.go` `normalizeXmlConfig` | section=dialplan 写入前校验，非法内容直接 400，不进库 |
+
+**规则**
+
+| 维度 | 规则 |
+|---|---|
+| 节点 | 只允许路由骨架；`include`、`X-PRE-PROCESS` 等引入外部文件/预处理的节点一律拒绝 |
+| 属性 | 按节点白名单（`extension`: name/continue；`condition`: field/expression/break/时间类；`action`: application/data），其余属性拒绝 |
+| application | 仅 `[A-Za-z0-9_-]{1,64}`；黑名单 `system`/`bgsystem`/`exec`/`api`/`bgapi`/`socket`/`eventsocket`/`load`/`unload`/`reloadxml` |
+| data `$` 展开 | 只允许 `$1`~`$9`、`${name}`、`$${name}`；括号内仅 `[A-Za-z0-9_.:()-]`，且 `${system(...)}`、`${exec(...)}`、`${lua(...)}` 等危险函数拒绝；data 内控制字符与 `<` `>` `"` 拒绝 |
+
+**验收证据（2026-12-17，本机 API 48890）**
+
+| 检查项 | 结果 |
+|---|---|
+| `POST /api/v1/dialplans` 含 `<action application="system" data="id"/>` | `{"code":10002,"detail":"dialplan 内容未通过安全校验: ... application \"system\" is forbidden"}` |
+| `POST /api/v1/dialplans` 合法 bridge 路由 | 200，落库 `(dialplan, context, sec_check_ctx)` |
+| `/xml_curl?section=dialplan&tag=context&key=sec_check_ctx` | 200，返回包装后的 `<document><section name="dialplan">…` |
+| 绕过 API 直接插库 `application="system"` 的脏行，再请求 `/xml_curl` | 404 + 日志 `dialplan context/dirty_ctx rejected: ... application "system" is forbidden`（FS 回落本地 XML，不执行脏内容） |
+| `go test ./... -count=1` | 全通过（新增 `dialplan_guard_test.go`：5 组合法样本 + 16 组拒绝样本） |
+
+**注意**
+
+- 存量 `fs_xml_config` 仅 1 行 directory 模板，无历史 dialplan，本次收紧不触发兼容问题；IVR 生成内容（`<configuration>` 包 `<context>`）已纳入节点白名单，不受影响。
+- 校验只拦「写库 + 下发」两条路径，FS 本地文件式 dialplan（`conf/dialplan`）不经过这里，仍需运维侧管控。
+- `${strftime(%Y)}` 这类含 `%`/空格/逗号的展开按方案白名单被拒绝；如后续业务需要，应显式扩白名单而不是放开字符集。
+

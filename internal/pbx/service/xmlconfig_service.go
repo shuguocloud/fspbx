@@ -11,6 +11,7 @@ import (
 	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
+	"fspbx/internal/xmlcurl"
 )
 
 var (
@@ -172,6 +173,13 @@ func normalizeXmlConfig(cfg *model.FsXmlConfig) error {
 	cfg.XmlData = strings.TrimSpace(cfg.XmlData)
 	if err := validateXmlRoot(cfg.XmlData, cfg.CfgTag); err != nil {
 		return err
+	}
+	// dialplan 会被 FreeSWITCH 直接执行，写入前先过 action data 白名单（方案 §7），
+	// 避免 system/exec 类 application 或 ${system(...)} 注入进运行态。
+	if cfg.CfgSection == "dialplan" {
+		if err := xmlcurl.ValidateDialplanXml(cfg.XmlData); err != nil {
+			return ErrParam("XmlConfigService", "dialplan 内容未通过安全校验: "+err.Error())
+		}
 	}
 
 	if cfg.Enabled != 0 && cfg.Enabled != 1 {

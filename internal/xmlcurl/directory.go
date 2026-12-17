@@ -304,6 +304,15 @@ func (s *DirectoryService) loadSection(ctx context.Context, section, tag, key st
 		return "", false, nil
 	}
 
+	// dialplan 会直接被 FreeSWITCH 执行：下发前再校验一次白名单，
+	// 兜住绕过管理 API 直接写库的脏数据（拒绝按未命中处理，回落本地 XML）。
+	if section == "dialplan" {
+		if err := ValidateDialplanXml(cfg.XmlData); err != nil {
+			logx.WithContext(ctx).Errorf("[xmlcurl] dialplan %s/%s rejected: %v", tag, key, err)
+			return "", false, nil
+		}
+	}
+
 	wrapped, err := wrapSectionTemplate(section, cfg.XmlData)
 	if err != nil {
 		return "", false, err
