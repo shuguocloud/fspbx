@@ -457,4 +457,51 @@ fspbx_fs_cps_current 0
 - 被限流的请求按「未命中」返回 404，FS 回落本地 XML、话机按 SIP 重试，不产生 5xx、不产生负缓存。
 - 多实例部署时每个实例都会预热同一批 Redis key，写入幂等（同值 SET），代价是多一轮 SELECT；S3 双机时可只让 leader 预热。
 
+### S1-5 黄金样本回归基线（2026-12-17，后端 v1.46.85）
+
+**改动**
+
+| 位置 | 改动 |
+|---|---|
+| `internal/xmlcurl/testdata/golden/`（新增 4 份） | `directory_user.xml`（动态目录，含 a1-hash）、`directory_template_user.xml`（模板包装）、`directory_empty.xml`（停用账号显式拒绝）、`dialplan_context.xml`（拨号计划包装） |
+| `internal/xmlcurl/golden_test.go`（新增） | `TestGolden` 逐字节 diff；`-update` 重生成基线 |
+
+**用例口径**
+
+| 样本 | 覆盖点 |
+|---|---|
+| `directory_user.xml` | 节点顺序、变量清单、`a1-hash`（固定账号/口令/域保证哈希稳定）、`cacheable="true"` |
+| `directory_template_user.xml` | `fs_xml_config` 的 `<user>` 片段被正确包进 `document/section/domain/groups/group/users` |
+| `directory_empty.xml` | 停用/空口令账号返回空 `<section name="directory">`，不留 fail-open 缺口 |
+| `dialplan_context.xml` | `<context>` 片段包进 `<document><section name="dialplan">`，`$1`/`$${domain}` 原样透传 |
+
+**验收证据（2026-12-17）**
+
+| 检查项 | 结果 |
+|---|---|
+| `go test ./internal/xmlcurl -run TestGolden -count=1` | 4/4 PASS |
+| 基线文件大小 | directory_user 1700B、template_user 312B、empty 36B、dialplan 326B |
+| `-update` 后立即重跑 | 4/4 PASS（生成确定，无时间戳/随机量） |
+| `go test ./... -count=1` | 全通过 |
+
+**注意**
+
+- 样本含固定测试口令 `Sip@2026` 计算出的 `a1-hash`（非真实账号口令），只用于锁定渲染契约。
+- 改渲染逻辑或升级 FreeSWITCH 时：先跑 `TestGolden` 看差异 → 确认符合预期 → `-update` 更新基线并在提交说明里写清原因，禁止直接改样本文件。
+- 黄金样本只覆盖 Go 侧渲染；FS 端解析行为仍以 S2 压测/冒烟为准。
+
+### S1 阶段小结（2026-12-17）
+
+| 项 | 状态 | 版本 |
+|---|---|---|
+| 三层缓存 + singleflight + 精确失效（`cacheable` 待 S5 迁 1.11.5 生效） | 完成 | v1.46.80 |
+| 回调指标（命中率/P99/单飞合并） | 完成 | v1.46.81 |
+| FS 运行态指标（注册/通道/CPS/ESL） | 完成 | v1.46.82 |
+| dialplan action data 白名单 | 完成 | v1.46.83 |
+| 注册风暴限速 + 按域预热 | 完成 | v1.46.84 |
+| 黄金样本回归基线 | 完成 | v1.46.85 |
+
+S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「2 万注册 60s 内完成」需 S2 扩容（16C32G）后压测验证。
+
+
 

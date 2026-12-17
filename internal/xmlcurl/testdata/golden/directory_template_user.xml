@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml"><section name="directory"><domain name="192.168.00.130"><groups><group name="default"><users><user id="5001"><variables><variable name="user_context" value="default"/></variables></user></users></group></groups></domain></section></document>
