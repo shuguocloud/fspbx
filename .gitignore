@@ -24,3 +24,4 @@ vendor
 /bin/*/
 
 !/CHANGELOG.txt
+initial-admin-password.txt
