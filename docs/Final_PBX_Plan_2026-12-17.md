@@ -501,6 +501,43 @@ fspbx_fs_cps_current 0
 | 注册风暴限速 + 按域预热 | 完成 | v1.46.84 |
 | 黄金样本回归基线 | 完成 | v1.46.85 |
 
+### 安全加固：JWT / Provision 密钥环境变量注入（2026-12-23，后端 v1.46.88）
+
+**背景**：生产上线前必须替换的两个占位密钥——`JwtAuth.AccessSecret`（管理 API 签名）与 `Provisioning.Token`（话机下发 HMAC 签名，渲染内容含分机注册口令）。
+
+**改动**
+
+| 位置 | 改动前 | 改动后 |
+|---|---|---|
+| `etc/fspbx-api.yaml` `JwtAuth.AccessSecret` | `change-me-to-a-random-secret`（仓库样值） | `${FSPBX_JWT_SECRET}`（环境变量注入） |
+| `etc/fspbx-api.yaml` `Provisioning.Token` | `change-me-provision-token`（仓库样值） | `${FSPBX_PROVISION_SECRET}`（环境变量注入） |
+| `internal/auth/blacklist.go` | 仅 `DefaultInsecureSecret` 常量 | 新增 `DefaultInsecureProvisionToken` 常量 |
+| `api/v1/fspbx/internal/svc/servicecontext.go` | 仅 `checkJWTSecret` 校验 | 新增 `checkProvisionToken`：启用时空/样值/过短一律拒绝，未启用直接放行 |
+
+**部署方式**（systemd unit 或启动脚本）
+
+```bash
+export FSPBX_JWT_SECRET="<48 字节随机，hex>"
+export FSPBX_PROVISION_SECRET="<48 字节随机，hex>"
+export FSPBX_ESL_PASSWORD="<ESL 强口令>"
+# 本地调试保留样值时设：export FSPBX_ALLOW_INSECURE_JWT=1
+```
+
+**验收证据**
+
+| 检查项 | 结果 |
+|---|---|
+| `go build ./...` | 通过 |
+| `go vet ./...` | 无告警 |
+| `go test ./api/v1/fspbx/internal/svc/... -v` | `TestCheckJWTSecret` 4 分支、`TestCheckProvisionToken` 6 分支全 PASS |
+| `go test ./... -count=1` | 0 FAIL |
+
+**注意**
+
+- 两个密钥均 ≥16 字节，过短会被启动校验拒绝。
+- 旧密钥签发的 JWT 在重启后立即失效（需重新登录）。
+- 未配置环境变量时启动会直接失败（fail-close），不会降级到弱密钥。
+
 S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「2 万注册 60s 内完成」需 S2 扩容（16C32G）后压测验证。
 
 ### S2-0 压测工具与首轮基线（2026-12-17，后端 v1.46.86）
