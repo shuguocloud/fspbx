@@ -90,6 +90,9 @@ type directoryVariable struct {
 type DirectoryService struct {
 	extRepo *repo.ExtensionRepo
 	xmlRepo *repo.XmlConfigRepo
+	// S4：振铃组 + 语音信箱仓储（动态 dialplan/directory 渲染）
+	ringGroupRepo *repo.RingGroupRepo
+	voicemailRepo *repo.VoicemailMailboxRepo
 	cache   *Cache
 	esl     *esl.Client
 	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
@@ -108,15 +111,19 @@ type DirectoryService struct {
 
 // NewDirectoryService 创建目录服务。
 // cache 为 nil 表示不启用缓存；esl 为 nil 表示不做 FreeSWITCH 用户缓存的精确清除。
-func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRepo, cache *Cache, eslClient *esl.Client) *DirectoryService {
+// ringGroupRepo/voicemailRepo 为 nil 时振铃组 dialplan / 语音信箱变量注入自动降级。
+func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRepo, cache *Cache, eslClient *esl.Client,
+	ringGroupRepo *repo.RingGroupRepo, voicemailRepo *repo.VoicemailMailboxRepo) *DirectoryService {
 	return &DirectoryService{
-		extRepo:     extRepo,
-		xmlRepo:     xmlRepo,
-		cache:       cache,
-		esl:         eslClient,
-		admit:       NewAdmission(DefaultMaxConcurrentLoads, DefaultLoadsPerSecond),
-		domains:     make(map[string]struct{}),
-		prewarmStop: make(chan struct{}),
+		extRepo:       extRepo,
+		xmlRepo:       xmlRepo,
+		ringGroupRepo: ringGroupRepo,
+		voicemailRepo: voicemailRepo,
+		cache:         cache,
+		esl:           eslClient,
+		admit:         NewAdmission(DefaultMaxConcurrentLoads, DefaultLoadsPerSecond),
+		domains:       make(map[string]struct{}),
+		prewarmStop:   make(chan struct{}),
 	}
 }
 
@@ -220,12 +227,30 @@ func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, dom
 		return emptyDirectoryXML(), true, nil
 	}
 
-	xmlData, err := buildDirectoryXML(account, row.Password, domainName)
+	xmlData, err := s.buildDirectoryXMLWithVoicemail(ctx, account, row.Password, domainName)
 	if err != nil {
 		return "", false, err
 	}
 
 	return xmlData, true, nil
+}
+
+// buildDirectoryXMLWithVoicemail 生成 directory XML，并在 mailbox 命中时注入语音信箱变量。
+func (s *DirectoryService) buildDirectoryXMLWithVoicemail(ctx context.Context, account, password, domain string) (string, error) {
+	// S4-3：查语音信箱，命中则注入 vm-password / voicemail_enabled 变量
+	var extraVars []directoryVariable
+	if s.voicemailRepo != nil {
+		if mailbox, err := s.voicemailRepo.FindByAccount(ctx, account); err == nil && mailbox != nil && mailbox.Enabled == 1 {
+			extraVars = append(extraVars,
+				directoryVariable{Name: "voicemail_enabled", Value: "true"},
+				directoryVariable{Name: "vm-password", Value: mailbox.Password},
+			)
+			if mailbox.MaxMessages > 0 {
+				extraVars = append(extraVars, directoryVariable{Name: "vm-max-message-count", Value: intToStr(int(mailbox.MaxMessages))})
+			}
+		}
+	}
+	return buildDirectoryXML(account, password, domain, extraVars)
 }
 
 // rememberDomain 记录 FreeSWITCH 请求过的域。
@@ -312,7 +337,7 @@ func emptyDirectoryXML() string {
 }
 
 // ResolveXml 处理任意 section 的 xml_curl 请求：
-// directory 走账号解析与模板回落；dialplan/configuration/languages 等直接查 fs_xml_config。
+// directory 走账号解析与模板回落；dialplan 先尝试动态渲染振铃组，未命中再查 fs_xml_config。
 // 未命中返回 ok=false，由 FreeSWITCH 回落本地 XML。
 func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, domain, user string) (string, bool, error) {
 	section = strings.TrimSpace(section)
@@ -320,12 +345,18 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 		return s.Resolve(ctx, section, tag, key, domain, user)
 	}
 
+	tag = strings.TrimSpace(tag)
+	key = strings.TrimSpace(key)
+
+	// S4-1：振铃组动态 dialplan。约定 tag=ringgroup，key=组名。
+	if section == "dialplan" && tag == "ringgroup" && s.ringGroupRepo != nil {
+		return s.resolveRingGroupDialplan(ctx, key)
+	}
+
 	if s.xmlRepo == nil {
 		return "", false, nil
 	}
 
-	tag = strings.TrimSpace(tag)
-	key = strings.TrimSpace(key)
 	if tag == "" || key == "" {
 		logx.WithContext(ctx).Infof("[xmlcurl] missing tag/key, skip. section=%q tag=%q key=%q", section, tag, key)
 		return "", false, nil
@@ -335,6 +366,55 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 	return s.cache.Load(ctx, secCacheKey(section, tag, key, domain, user), func(ctx context.Context) (string, bool, error) {
 		return s.loadSection(ctx, section, tag, key)
 	})
+}
+
+// resolveRingGroupDialplan 按组名查 pbx_ring_group 并动态生成 dialplan XML。
+func (s *DirectoryService) resolveRingGroupDialplan(ctx context.Context, groupName string) (string, bool, error) {
+	if groupName == "" {
+		return "", false, nil
+	}
+
+	// 按组名查振铃组（简化：全表扫描找 enabled=1 且 name 匹配的）
+	// TODO: 后续给 RingGroupRepo 加 FindByName 方法
+	groups, err := s.listEnabledRingGroups(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	var target *model.PbxRingGroup
+	for i := range groups {
+		if groups[i].Name == groupName {
+			target = &groups[i]
+			break
+		}
+	}
+	if target == nil {
+		return "", false, nil
+	}
+
+	xmlData, err := renderRingGroupDialplan(ctx, target)
+	if err != nil {
+		return "", false, err
+	}
+
+	wrapped, err := wrapSectionTemplate("dialplan", xmlData)
+	if err != nil {
+		return "", false, err
+	}
+	return wrapped, true, nil
+}
+
+// listEnabledRingGroups 列出全部启用的振铃组。
+func (s *DirectoryService) listEnabledRingGroups(ctx context.Context) ([]model.PbxRingGroup, error) {
+	enabled := int64(1)
+	rows, _, err := s.ringGroupRepo.List(ctx, repo.RingGroupQuery{
+		Enabled: &enabled,
+		Offset:  0,
+		Limit:   1000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // loadSection 回源 fs_xml_config 并包装成完整 document。
@@ -415,7 +495,25 @@ func splitAccountDomain(user, key, domain string) (string, string) {
 }
 
 // buildDirectoryXML 按 lua 的节点与变量清单生成完整 directory XML。
-func buildDirectoryXML(account, password, domain string) (string, error) {
+func buildDirectoryXML(account, password, domain string, extraVars []directoryVariable) (string, error) {
+	// 基础变量
+	baseVars := []directoryVariable{
+		{Name: "toll_allow", Value: "domestic,international,local"},
+		{Name: "accountcode", Value: account},
+		{Name: "user_context", Value: "default"},
+		{Name: "directory-visible", Value: "true"},
+		{Name: "directory-exten-visible", Value: "true"},
+		{Name: "limit_max", Value: "15"},
+		{Name: "effective_caller_id_name", Value: "Extension " + account},
+		{Name: "effective_caller_id_number", Value: account},
+		{Name: "outbound_caller_id_name", Value: account},
+		{Name: "outbound_caller_id_number", Value: account},
+		{Name: "callgroup", Value: "techsupport"},
+		{Name: "sip-force-contact", Value: "NDLB-connectile-dysfunction"},
+	}
+	// 追加语音信箱等额外变量
+	allVars := append(baseVars, extraVars...)
+
 	doc := directoryDocument{
 		Type: "freeswitch/xml",
 		Section: directorySection{
@@ -440,25 +538,12 @@ func buildDirectoryXML(account, password, domain string) (string, error) {
 								Params: directoryParams{
 									Param: []directoryParam{
 										// 只下发 digest HA1，明文口令不出后端；
-										// vm-password 属语音信箱凭据，语音信箱未启用（方案 P1-4）前不输出。
+										// vm-password 属语音信箱凭据，由 buildDirectoryXMLWithVoicemail 按 mailbox 注入。
 										{Name: "a1-hash", Value: a1Hash(account, domain, password)},
 									},
 								},
 								Variables: directoryVariables{
-									Variable: []directoryVariable{
-										{Name: "toll_allow", Value: "domestic,international,local"},
-										{Name: "accountcode", Value: account},
-										{Name: "user_context", Value: "default"},
-										{Name: "directory-visible", Value: "true"},
-										{Name: "directory-exten-visible", Value: "true"},
-										{Name: "limit_max", Value: "15"},
-										{Name: "effective_caller_id_name", Value: "Extension " + account},
-										{Name: "effective_caller_id_number", Value: account},
-										{Name: "outbound_caller_id_name", Value: account},
-										{Name: "outbound_caller_id_number", Value: account},
-										{Name: "callgroup", Value: "techsupport"},
-										{Name: "sip-force-contact", Value: "NDLB-connectile-dysfunction"},
-									},
+									Variable: allVars,
 								},
 							},
 						},
