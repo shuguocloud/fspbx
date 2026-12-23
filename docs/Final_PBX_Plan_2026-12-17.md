@@ -604,10 +604,43 @@ S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「
 | `go vet ./...` | 无告警 |
 | `go test ./... -count=1` | 0 FAIL |
 
+### S4 时间条件 dialplan 接入 xmlcurl（2026-12-23，后端 v1.46.91）
+
+**改动**
+
+| 改动 | 文件 |
+|---|---|
+| 新增渲染器 | [time_condition_dialplan.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/time_condition_dialplan.go)：按规则生成 `<condition wday="1,2,3,4,5" time-of-day="09:00-18:00">` + 目标 action（bridge extension/external 或 voicemail） |
+| ResolveXml 接入 | [directory.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/directory.go)：`section=dialplan tag=timecondition key=<分机号>` 时查表动态渲染，多条规则按 priority 拼接 |
+| DirectoryService 扩展 | 新增 `timeConditionRepo` 字段，构造函数传入；nil 时自动降级 |
+
+**生成 XML 示例**
+
+```xml
+<extension name="timecondition-1">
+  <condition wday="1,2,3,4,5" time-of-day="09:00-18:00">
+    <action application="bridge" data="user/5001"/>
+  </condition>
+</extension>
+```
+
+**FreeSWITCH 调用约定**
+
+- 时间条件 dialplan：`xml_curl` 请求 `section=dialplan tag=timecondition key=<归属分机号>`
+- 多条规则按 priority 升序拼接，FS 执行时按顺序匹配 condition
+
+**验证证据**
+
+| 检查项 | 结果 |
+|---|---|
+| `go build ./...` | 通过 |
+| `go vet ./...` | 无告警 |
+| `go test ./... -count=1` | 0 FAIL |
+
 **未完成（下一轮）**
 
-- 时间条件 `time_of_day` dialplan 接入（复用 `condition` 的 `time-of-day` 属性）
 - 单测补齐（渲染器 + 白名单校验）
+- 服务器实测（拉起 FS 后验证时间条件呼叫路由）
 
 **改动**
 
