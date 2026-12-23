@@ -37,6 +37,18 @@ func (s *VoicemailMailboxService) Update(ctx context.Context, m *model.PbxVoicem
 	if m.Id == 0 {
 		return nil, ErrParam("VoicemailMailboxService.Update", "id 不能为空")
 	}
+
+	// 更新请求不携带 account：从现有记录补齐。
+	// account 是唯一索引且不允许变更，请求体只改口令/问候语/上限/启停。
+	current, err := s.repo.FindById(ctx, m.Id)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("VoicemailMailboxService.Update", "id 不存在")
+		}
+		return nil, err
+	}
+	m.Account = current.Account
+
 	if err := s.normalizeAndValidate(ctx, m); err != nil {
 		return nil, err
 	}
