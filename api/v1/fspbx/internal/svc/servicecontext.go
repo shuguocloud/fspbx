@@ -129,6 +129,16 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		logx.Error("FSPBX_ALLOW_INSECURE_JWT=1，跳过 JWT 密钥强度校验（仅限本地开发）")
 	}
 
+	// 话机下发签名密钥同样拒绝仓库样值（审计 046）：
+	// 渲染内容含分机注册口令，密钥泄漏等于把所有分机口令暴露给任意人。
+	if err := checkProvisionToken(c.Provisioning.Enabled, c.Provisioning.Token); err != nil {
+		logx.Error(err.Error())
+		if !strings.EqualFold(os.Getenv("FSPBX_ALLOW_INSECURE_JWT"), "1") {
+			logx.Must(err)
+		}
+		logx.Error("FSPBX_ALLOW_INSECURE_JWT=1，跳过话机下发密钥强度校验（仅限本地开发）")
+	}
+
 	// 旁路 Redis：WS 一次性票据 + JWT 吊销名单（与 ACD 运行态解耦）
 	auxRedis := newAuxRedis(c)
 	if auxRedis == nil {
@@ -389,6 +399,25 @@ func checkJWTSecret(secret string) error {
 		return errors.New("JwtAuth.AccessSecret 长度不足 16 字节，请更换为随机密钥")
 	}
 
+	return nil
+}
+
+// checkProvisionToken 校验话机下发签名密钥：仅在启用时强制，空值或样值一律拒绝。
+func checkProvisionToken(enabled bool, token string) error {
+	if !enabled {
+		return nil
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return errors.New("Provisioning.Token 为空：启用话机下发时必须配置随机密钥")
+	}
+	if token == auth.DefaultInsecureProvisionToken {
+		return errors.New("Provisioning.Token 仍为仓库样值 change-me-provision-token，" +
+			"请覆盖为随机密钥（本地调试可设置 FSPBX_ALLOW_INSECURE_JWT=1）")
+	}
+	if len(token) < 16 {
+		return errors.New("Provisioning.Token 长度不足 16 字节，请更换为随机密钥")
+	}
 	return nil
 }
 

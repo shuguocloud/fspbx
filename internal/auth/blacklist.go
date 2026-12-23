@@ -13,6 +13,10 @@ import (
 // DefaultInsecureSecret etc 里的样值密钥：部署必须覆盖，否则任何拿到仓库的人都能签发 JWT。
 const DefaultInsecureSecret = "change-me-to-a-random-secret"
 
+// DefaultInsecureProvisionToken etc 里话机下发签名的样值密钥：部署必须覆盖，
+// 否则任何拿到仓库的人都能签发含分机注册口令的下发链接（审计 046）。
+const DefaultInsecureProvisionToken = "change-me-provision-token"
+
 // ErrTokenRevoked token 已被登出吊销。
 var ErrTokenRevoked = errors.New("token revoked")
 
