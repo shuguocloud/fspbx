@@ -27,7 +27,7 @@ func goldenCases() []goldenCase {
 			name: "directory_user.xml",
 			build: func() (string, error) {
 				// 固定账号/口令/域，保证 a1-hash 稳定
-				return buildDirectoryXML("5001", "Sip@2026", "192.168.00.130")
+				return buildDirectoryXML("5001", "Sip@2026", "192.168.00.130", nil)
 			},
 		},
 		{

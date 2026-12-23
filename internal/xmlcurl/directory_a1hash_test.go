@@ -22,7 +22,7 @@ func TestA1HashMatchesDigestHA1(t *testing.T) {
 
 // TestBuildDirectoryXMLNoPlaintextPassword 目录 XML 只能出现 a1-hash，不得下发明文口令。
 func TestBuildDirectoryXMLNoPlaintextPassword(t *testing.T) {
-	out, err := buildDirectoryXML("1001", "s3cret", "example.com")
+	out, err := buildDirectoryXML("1001", "s3cret", "example.com", nil)
 	if err != nil {
 		t.Fatalf("生成 directory XML 失败: %v", err)
 	}

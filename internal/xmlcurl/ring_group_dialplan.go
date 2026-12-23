@@ -55,11 +55,12 @@ func renderRingGroupDialplan(ctx context.Context, group *model.PbxRingGroup) (st
 	switch group.Mode {
 	case ringGroupModeSimultaneous:
 		// 同振：bridge data 用 & 连接多个 user/分机
+		// 注意：& 在 XML 属性值里必须转义为 &amp;，否则 XML 解析失败
 		parts := make([]string, 0, len(members))
 		for _, m := range members {
 			parts = append(parts, "user/"+xmlEscape(m))
 		}
-		b.WriteString(fmt.Sprintf(`<action application="bridge" data="%s"/>`, strings.Join(parts, " & ")))
+		b.WriteString(fmt.Sprintf(`<action application="bridge" data="%s"/>`, strings.Join(parts, " &amp; ")))
 	case ringGroupModeSequential:
 		// 顺振：逐个 bridge，前一个失败后下一个自然触发
 		for _, m := range members {

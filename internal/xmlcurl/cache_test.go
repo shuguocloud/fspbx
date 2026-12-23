@@ -155,7 +155,7 @@ func TestSecCacheKeyPrefixMatchesKey(t *testing.T) {
 // TestBuildDirectoryXMLCacheable 生成的用户节点必须带 cacheable="true"，
 // 否则 FreeSWITCH 每次注册都会回调后端，三层缓存的第一层失效。
 func TestBuildDirectoryXMLCacheable(t *testing.T) {
-	out, err := buildDirectoryXML("5001", "1234", "example.com")
+	out, err := buildDirectoryXML("5001", "1234", "example.com", nil)
 	if err != nil {
 		t.Fatalf("生成 directory XML 失败: %v", err)
 	}
