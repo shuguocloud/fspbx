@@ -90,9 +90,10 @@ type directoryVariable struct {
 type DirectoryService struct {
 	extRepo *repo.ExtensionRepo
 	xmlRepo *repo.XmlConfigRepo
-	// S4：振铃组 + 语音信箱仓储（动态 dialplan/directory 渲染）
-	ringGroupRepo *repo.RingGroupRepo
-	voicemailRepo *repo.VoicemailMailboxRepo
+	// S4：振铃组 + 语音信箱 + 时间条件仓储（动态 dialplan/directory 渲染）
+	ringGroupRepo     *repo.RingGroupRepo
+	voicemailRepo     *repo.VoicemailMailboxRepo
+	timeConditionRepo *repo.TimeConditionRepo
 	cache   *Cache
 	esl     *esl.Client
 	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
@@ -111,19 +112,21 @@ type DirectoryService struct {
 
 // NewDirectoryService 创建目录服务。
 // cache 为 nil 表示不启用缓存；esl 为 nil 表示不做 FreeSWITCH 用户缓存的精确清除。
-// ringGroupRepo/voicemailRepo 为 nil 时振铃组 dialplan / 语音信箱变量注入自动降级。
+// ringGroupRepo/voicemailRepo/timeConditionRepo 为 nil 时对应动态渲染自动降级。
 func NewDirectoryService(extRepo *repo.ExtensionRepo, xmlRepo *repo.XmlConfigRepo, cache *Cache, eslClient *esl.Client,
-	ringGroupRepo *repo.RingGroupRepo, voicemailRepo *repo.VoicemailMailboxRepo) *DirectoryService {
+	ringGroupRepo *repo.RingGroupRepo, voicemailRepo *repo.VoicemailMailboxRepo,
+	timeConditionRepo *repo.TimeConditionRepo) *DirectoryService {
 	return &DirectoryService{
-		extRepo:       extRepo,
-		xmlRepo:       xmlRepo,
-		ringGroupRepo: ringGroupRepo,
-		voicemailRepo: voicemailRepo,
-		cache:         cache,
-		esl:           eslClient,
-		admit:         NewAdmission(DefaultMaxConcurrentLoads, DefaultLoadsPerSecond),
-		domains:       make(map[string]struct{}),
-		prewarmStop:   make(chan struct{}),
+		extRepo:           extRepo,
+		xmlRepo:           xmlRepo,
+		ringGroupRepo:     ringGroupRepo,
+		voicemailRepo:     voicemailRepo,
+		timeConditionRepo: timeConditionRepo,
+		cache:             cache,
+		esl:               eslClient,
+		admit:             NewAdmission(DefaultMaxConcurrentLoads, DefaultLoadsPerSecond),
+		domains:           make(map[string]struct{}),
+		prewarmStop:       make(chan struct{}),
 	}
 }
 
@@ -353,6 +356,11 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 		return s.resolveRingGroupDialplan(ctx, key)
 	}
 
+	// S4-2：时间条件动态 dialplan。约定 tag=timecondition，key=归属分机号。
+	if section == "dialplan" && tag == "timecondition" && s.timeConditionRepo != nil {
+		return s.resolveTimeConditionDialplan(ctx, key)
+	}
+
 	if s.xmlRepo == nil {
 		return "", false, nil
 	}
@@ -415,6 +423,49 @@ func (s *DirectoryService) listEnabledRingGroups(ctx context.Context) ([]model.P
 		return nil, err
 	}
 	return rows, nil
+}
+
+// resolveTimeConditionDialplan 按分机号查时间条件规则并动态生成 dialplan XML。
+// 一个分机可能有多条规则，按 priority 升序拼成多个 <extension>。
+func (s *DirectoryService) resolveTimeConditionDialplan(ctx context.Context, account string) (string, bool, error) {
+	if account == "" {
+		return "", false, nil
+	}
+
+	enabled := int64(1)
+	rows, _, err := s.timeConditionRepo.List(ctx, repo.TimeConditionQuery{
+		Account: account,
+		Enabled: &enabled,
+		Offset:  0,
+		Limit:   100,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if len(rows) == 0 {
+		return "", false, nil
+	}
+
+	// 逐条渲染并拼接
+	var b strings.Builder
+	for i := range rows {
+		xmlData, err := renderTimeConditionDialplan(ctx, &rows[i])
+		if err != nil {
+			logx.WithContext(ctx).Errorf("[xmlcurl] timecondition %d render failed: %v", rows[i].Id, err)
+			continue
+		}
+		b.WriteString(xmlData)
+	}
+
+	if b.Len() == 0 {
+		return "", false, nil
+	}
+
+	wrapped, err := wrapSectionTemplate("dialplan", b.String())
+	if err != nil {
+		return "", false, err
+	}
+	return wrapped, true, nil
 }
 
 // loadSection 回源 fs_xml_config 并包装成完整 document。

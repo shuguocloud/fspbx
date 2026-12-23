@@ -280,8 +280,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	// xml_curl 三层缓存：FreeSWITCH cacheable + 进程内 LRU + Redis（旁路 Redis，缺失时降级为两级）
 	xmlCache := xmlcurl.NewCache(auxRedis)
-	// S4：传入 ringGroupRepo / voicemailRepo 支持振铃组动态 dialplan + 语音信箱 directory 变量注入
-	directoryService := xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo, xmlCache, eslClient, ringGroupRepo, voicemailMailboxRepo)
+	// S4：传入 ringGroupRepo / voicemailRepo / timeConditionRepo 支持振铃组动态 dialplan + 语音信箱 directory 变量注入 + 时间条件动态 dialplan
+	directoryService := xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo, xmlCache, eslClient, ringGroupRepo, voicemailMailboxRepo, timeConditionRepo)
 	// 配置变更后由 Service 层回调：清进程内/Redis 缓存 + 精确清 FS 用户缓存
 	service.SetXmlInvalidator(directoryService)
 
