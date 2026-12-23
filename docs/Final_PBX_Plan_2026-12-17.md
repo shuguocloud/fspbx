@@ -540,6 +540,40 @@ export FSPBX_ESL_PASSWORD="<ESL 强口令>"
 
 S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「2 万注册 60s 内完成」需 S2 扩容（16C32G）后压测验证。
 
+### S4 管理面 CRUD 落地（2026-12-23，后端 v1.46.89）
+
+**范围**：4 个模块 × 6 层（model / repo / service / types / logic / handler）+ routes 注册 + 4 个迁移 SQL 文件。
+
+**模块清单**
+
+| 模块 | 表名 | 路由前缀 | 说明 |
+|---|---|---|---|
+| 振铃组 | `pbx_ring_group` | `/api/v1/ring-groups` | 同振/顺振，members 逗号分隔分机号 |
+| 时间条件 | `pbx_time_condition` | `/api/v1/time-conditions` | weekdays + HH:MM 时间段，命中后路由 |
+| 语音信箱 | `pbx_voicemail_mailbox` | `/api/v1/voicemail/mailboxes` | 每分机一个 mailbox，password 不出参 |
+| 系统参数 | `pbx_system_param` | `/api/v1/system-params` | key-value upsert |
+| 录音元数据 | `pbx_recording_meta` | `/api/v1/recordings` | 只读列表，按 account 分页 |
+
+**验证证据**
+
+| 检查项 | 结果 |
+|---|---|
+| `go build ./...` | 通过 |
+| `go vet ./...` | 无告警 |
+| `go test ./... -count=1` | 0 FAIL |
+
+**迁移 SQL（只写文件不执行，需用户授权）**
+
+- [14_pbx_ring_group.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/14_pbx_ring_group.sql)
+- [15_pbx_time_condition.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/15_pbx_time_condition.sql)
+- [16_pbx_voicemail_mailbox.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/16_pbx_voicemail_mailbox.sql)
+- [17_pbx_system_param_recording.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/17_pbx_system_param_recording.sql)
+
+**未完成（下一轮）**
+
+- dialplan 渲染接入 xmlcurl：振铃组 bridge 生成、时间条件 time_of_day 条件、语音信箱 directory 变量注入
+- 单测补齐（service 层校验逻辑）
+
 ### S2-0 压测工具与首轮基线（2026-12-17，后端 v1.46.86）
 
 **改动**
