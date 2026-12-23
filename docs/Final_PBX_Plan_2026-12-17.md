@@ -574,7 +574,40 @@ S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「
 - dialplan 渲染接入 xmlcurl：振铃组 bridge 生成、时间条件 time_of_day 条件、语音信箱 directory 变量注入
 - 单测补齐（service 层校验逻辑）
 
-### S2-0 压测工具与首轮基线（2026-12-17，后端 v1.46.86）
+### S4 dialplan 渲染接入 xmlcurl（2026-12-23，后端 v1.46.90）
+
+**振铃组动态 dialplan**
+
+| 改动 | 文件 |
+|---|---|
+| 新增渲染器 | [ring_group_dialplan.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/ring_group_dialplan.go)：按 mode 生成同振（`bridge user/5001 & user/5002`）或顺振（逐 bridge）XML，生成后经 `ValidateDialplanXml` 白名单校验 |
+| ResolveXml 接入 | [directory.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/directory.go)：当 `section=dialplan` 且 `tag=ringgroup` 时，查 `pbx_ring_group` 表并动态渲染，未命中回落 `fs_xml_config` |
+| DirectoryService 扩展 | 新增 `ringGroupRepo` / `voicemailRepo` 字段，构造函数传入；nil 时自动降级 |
+
+**语音信箱 directory 变量注入**
+
+| 改动 | 文件 |
+|---|---|
+| buildDirectoryXML 签名 | 接受 `extraVars []directoryVariable`，追加到基础变量后 |
+| buildDirectoryXMLWithVoicemail | 查 `pbx_voicemail_mailbox`，命中且 enabled=1 时注入 `voicemail_enabled=true` / `vm-password` / `vm-max-message-count` |
+
+**FreeSWITCH 调用约定**
+
+- 振铃组 dialplan：`xml_curl` 请求 `section=dialplan tag=ringgroup key=<组名>`
+- 语音信箱：directory 响应自动携带 `vm-password` 变量，mod_voicemail 直接读取
+
+**验证证据**
+
+| 检查项 | 结果 |
+|---|---|
+| `go build ./...` | 通过 |
+| `go vet ./...` | 无告警 |
+| `go test ./... -count=1` | 0 FAIL |
+
+**未完成（下一轮）**
+
+- 时间条件 `time_of_day` dialplan 接入（复用 `condition` 的 `time-of-day` 属性）
+- 单测补齐（渲染器 + 白名单校验）
 
 **改动**
 
