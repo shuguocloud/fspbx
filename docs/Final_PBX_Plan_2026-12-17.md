@@ -552,7 +552,7 @@ S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「
 | 时间条件 | `pbx_time_condition` | `/api/v1/time-conditions` | weekdays + HH:MM 时间段，命中后路由 |
 | 语音信箱 | `pbx_voicemail_mailbox` | `/api/v1/voicemail/mailboxes` | 每分机一个 mailbox，password 不出参 |
 | 系统参数 | `pbx_system_param` | `/api/v1/system-params` | key-value upsert |
-| 录音元数据 | `pbx_recording_meta` | `/api/v1/recordings` | 只读列表，按 account 分页 |
+| 录音元数据 | `pbx_recording_meta` | `/api/v1/recording-metas` | 只读列表，按 account 分页（路径避开 P2-2 的 `/api/v1/recordings`） |
 
 **验证证据**
 

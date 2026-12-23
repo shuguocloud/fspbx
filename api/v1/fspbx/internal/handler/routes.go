@@ -540,9 +540,10 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 	)
 
 	// S4-5：录音元数据（pbx_recording_meta，只读列表）
+	// 路径用 recording-metas，避免与 P2-2 的 /api/v1/recordings（扫描录音目录）冲突
 	engine.AddRoutes(
 		[]rest.Route{
-			{Method: http.MethodGet, Path: "/api/v1/recordings", Handler: system.ListRecordingsHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/recording-metas", Handler: system.ListRecordingsHandler(serverCtx)},
 		},
 	)
 
