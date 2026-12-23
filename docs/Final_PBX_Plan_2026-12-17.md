@@ -564,10 +564,11 @@ S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「
 
 **迁移 SQL（只写文件不执行，需用户授权）**
 
-- [14_pbx_ring_group.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/14_pbx_ring_group.sql)
-- [15_pbx_time_condition.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/15_pbx_time_condition.sql)
-- [16_pbx_voicemail_mailbox.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/16_pbx_voicemail_mailbox.sql)
-- [17_pbx_system_param_recording.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/17_pbx_system_param_recording.sql)
+- [24_pbx_ring_group.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/24_pbx_ring_group.sql)
+- [25_pbx_time_condition.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/25_pbx_time_condition.sql)
+- [26_pbx_voicemail_mailbox.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/26_pbx_voicemail_mailbox.sql)
+- [27_pbx_system_param_recording.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/27_pbx_system_param_recording.sql)
+- [28_s4_routing_permission.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/28_s4_routing_permission.sql)（S4 五个模块的 operator/viewer 权限点）
 
 **未完成（下一轮）**
 
@@ -641,6 +642,60 @@ S1 完成标志中「命中率 ≥95%、P99 < 50ms」已具备观测手段，「
 
 - 单测补齐（渲染器 + 白名单校验）
 - 服务器实测（拉起 FS 后验证时间条件呼叫路由）
+
+### S4 前端页面 / 路由 / 菜单同步（2026-12-23，前端 v1.41.3）
+
+**新增页面（5 个）**
+
+| 模块 | 页面 | 路由 | 菜单归属 | 权限点 |
+|---|---|---|---|---|
+| 振铃组 | `src/views/ringgroup/list.vue` | `/ringgroup/list` | 呼叫路由 | `ringgroup.*` |
+| 时间条件 | `src/views/timecondition/list.vue` | `/timecondition/list` | 呼叫路由 | `timecondition.*` |
+| 语音信箱 | `src/views/voicemail/list.vue` | `/voicemail/list` | 呼叫路由 | `voicemail.*` |
+| 系统参数 | `src/views/systemparam/list.vue` | `/systemparam/list` | 系统管理 | `systemparam.view/edit` |
+| 录音元数据 | `src/views/recordingmeta/list.vue` | `/recordingmeta/list` | 录音管理 | `recordingmeta.view` |
+
+**配套改动**
+
+| 位置 | 改动 |
+|---|---|
+| `src/config/menu.ts` | 新增「呼叫路由」分组；系统参数挂系统管理；录音元数据挂录音管理 |
+| `src/router/index.ts` | 5 条路由，均带 `perm` 元信息 |
+| `src/store/permission.ts` | operator/viewer 静态兜底表补 5 个模块权限点 |
+| `src/i18n/locales/*.ts` | 新增 ringgroup/timecondition/voicemail/systemparam/recordingmeta 五个语言包（中英双语）；common.ts 补 6 个 menu 键 |
+| `internal/pbx/service/permission.go` | 后端角色权限表同步（与前端兜底表必须一致） |
+| `docs/sql/28_s4_routing_permission.sql` | operator/viewer 权限点入库脚本（只写不执行） |
+
+**顺带修复（阻塞前端构建的既有问题）**
+
+| 问题 | 修复 |
+|---|---|
+| `views/skill/monitor.vue` 使用 `onUnmounted` 但未导入 | 补 import |
+| `i18n/index.ts` 的 `createI18n` 语言包类型不满足 `LocaleMessage`，`locale.value` 类型推断为 string | 语言包断言为 `Record<AppLocale, Record<string, string>>`；`locale.value` 集中窄化断言 |
+| `main.ts` 直接读 `i18n.global.locale.value` | 改用 `getInitialLocale()` |
+
+**SQL 编号规范化**
+
+S4 的 4 个迁移脚本原编号 14~17 与既有 `14_pbx_agent_user_binding` 等重号，已重命名为：
+
+- `24_pbx_ring_group.sql`
+- `25_pbx_time_condition.sql`
+- `26_pbx_voicemail_mailbox.sql`
+- `27_pbx_system_param_recording.sql`
+
+**验证证据**
+
+| 侧 | 检查 | 结果 |
+|---|---|---|
+| 后端 | `go build ./...` / `go vet ./...` / `go test ./... -count=1` | 通过 / 无告警 / 0 FAIL |
+| 前端 | `npm run type-check`（vue-tsc --noEmit） | 通过 |
+| 前端 | `npm run build`（vue-tsc -b + vite build） | 通过，7.15s |
+| 前端 | `npm run test`（vitest） | 19 passed |
+| 前端 | `eslint`（新增文件） | 0 error 0 warning |
+
+**未做**
+
+- 浏览器端到端实测（需拉起后端 + MySQL/Redis + 真实登录态）
 
 **改动**
 

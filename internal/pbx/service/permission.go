@@ -22,6 +22,12 @@ var rolePermissions = map[string][]string{
 		"cdr.view", "cdr.export", "fs.view", "fs.operate",
 		"recording.view", "recording.download",
 		"ivr.view", "ivr.add", "ivr.edit", "ivr.delete",
+		// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据
+		"ringgroup.view", "ringgroup.add", "ringgroup.edit", "ringgroup.delete",
+		"timecondition.view", "timecondition.add", "timecondition.edit", "timecondition.delete",
+		"voicemail.view", "voicemail.add", "voicemail.edit", "voicemail.delete",
+		"systemparam.view", "systemparam.edit",
+		"recordingmeta.view",
 		"stats.view",
 	},
 	RoleViewer: {
@@ -31,6 +37,9 @@ var rolePermissions = map[string][]string{
 		"gateway.view", "xmlconfig.view", "dialplan.view", "lcr.view",
 		"transfer.view", "cdr.view", "fs.view",
 		"recording.view", "ivr.view", "stats.view",
+		// S4：只读
+		"ringgroup.view", "timecondition.view", "voicemail.view",
+		"systemparam.view", "recordingmeta.view",
 	},
 }
 
