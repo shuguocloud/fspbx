@@ -25,12 +25,15 @@ import (
 	queueoverflow "fspbx/api/v1/fspbx/internal/handler/queueoverflow"
 	queuestatus "fspbx/api/v1/fspbx/internal/handler/queuestatus"
 	recording "fspbx/api/v1/fspbx/internal/handler/recording"
+	ringgroup "fspbx/api/v1/fspbx/internal/handler/ringgroup"
 	skill "fspbx/api/v1/fspbx/internal/handler/skill"
 	skillbatch "fspbx/api/v1/fspbx/internal/handler/skillbatch"
 	system "fspbx/api/v1/fspbx/internal/handler/system"
+	timecondition "fspbx/api/v1/fspbx/internal/handler/timecondition"
 	traffic "fspbx/api/v1/fspbx/internal/handler/traffic"
 	transfer "fspbx/api/v1/fspbx/internal/handler/transfer"
 	user "fspbx/api/v1/fspbx/internal/handler/user"
+	voicemail "fspbx/api/v1/fspbx/internal/handler/voicemail"
 	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
 	"fspbx/api/v1/fspbx/internal/svc"
@@ -494,6 +497,52 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 	engine.AddRoutes(
 		[]rest.Route{
 			{Method: http.MethodGet, Path: "/api/v1/queues/:queueNo/status", Handler: queuestatus.GetQueueStatusHandler(serverCtx)},
+		},
+	)
+
+	// S4-1：振铃组（pbx_ring_group）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/ring-groups", Handler: ringgroup.ListRingGroupsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/ring-groups", Handler: ringgroup.CreateRingGroupHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/ring-groups/:id", Handler: ringgroup.UpdateRingGroupHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/ring-groups/:id", Handler: ringgroup.DeleteRingGroupHandler(serverCtx)},
+		},
+	)
+
+	// S4-2：时间条件（pbx_time_condition）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/time-conditions", Handler: timecondition.ListTimeConditionsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/time-conditions", Handler: timecondition.CreateTimeConditionHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/time-conditions/:id", Handler: timecondition.UpdateTimeConditionHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/time-conditions/:id", Handler: timecondition.DeleteTimeConditionHandler(serverCtx)},
+		},
+	)
+
+	// S4-3：语音信箱（pbx_voicemail_mailbox）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/voicemail/mailboxes", Handler: voicemail.ListVoicemailMailboxesHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/voicemail/mailboxes", Handler: voicemail.CreateVoicemailMailboxHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/voicemail/mailboxes/:id", Handler: voicemail.UpdateVoicemailMailboxHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/voicemail/mailboxes/:id", Handler: voicemail.DeleteVoicemailMailboxHandler(serverCtx)},
+		},
+	)
+
+	// S4-4：系统参数（pbx_system_param，upsert）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/system-params", Handler: system.ListSystemParamsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/system-params", Handler: system.UpsertSystemParamHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/system-params/:id", Handler: system.DeleteSystemParamHandler(serverCtx)},
+		},
+	)
+
+	// S4-5：录音元数据（pbx_recording_meta，只读列表）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/recordings", Handler: system.ListRecordingsHandler(serverCtx)},
 		},
 	)
 

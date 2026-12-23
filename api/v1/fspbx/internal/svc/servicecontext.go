@@ -89,6 +89,12 @@ type ServiceContext struct {
 	QueueService     *service.QueueService
 	// P3-3：队列溢出规则
 	QueueOverflowService *service.QueueOverflowService
+	// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据
+	RingGroupService        *service.RingGroupService
+	TimeConditionService    *service.TimeConditionService
+	VoicemailMailboxService *service.VoicemailMailboxService
+	SystemParamService      *service.SystemParamService
+	RecordingMetaService    *service.RecordingMetaService
 	SkillService     *service.SkillService
 	DirectoryService *xmlcurl.DirectoryService
 
@@ -163,6 +169,12 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	trafficRepo := repo.NewTrafficRepo(store)
 	userRepo := repo.NewUserRepo(store)
 	auditRepo := repo.NewAuditRepo(store)
+	// S4：新增仓储
+	ringGroupRepo := repo.NewRingGroupRepo(store)
+	timeConditionRepo := repo.NewTimeConditionRepo(store)
+	voicemailMailboxRepo := repo.NewVoicemailMailboxRepo(store)
+	systemParamRepo := repo.NewSystemParamRepo(store)
+	recordingMetaRepo := repo.NewRecordingMetaRepo(store)
 
 	eslClient := esl.NewClient(esl.Config{
 		Enabled:           c.ESL.Enabled,
@@ -344,6 +356,12 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		QueueService: service.NewQueueService(queueRepo, agentRepo, eslClient),
 		// P3-3：队列溢出规则
 		QueueOverflowService: service.NewQueueOverflowService(queueOverflowRepo, queueRepo, extensionRepo, ivrRepo, eslClient),
+		// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据
+		RingGroupService:        service.NewRingGroupService(ringGroupRepo, extensionRepo, eslClient),
+		TimeConditionService:    service.NewTimeConditionService(timeConditionRepo, extensionRepo, eslClient),
+		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
+		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
+		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),
 		SkillService: skillService,
 		RecordingService: service.NewRecordingService(service.RecordingConfig{
 			Enabled:     c.Recording.Enabled,
