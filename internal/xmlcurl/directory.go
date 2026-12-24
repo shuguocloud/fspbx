@@ -535,6 +535,24 @@ func (s *DirectoryService) resolveConferenceDialplan(ctx context.Context, number
 	return wrapped, true, nil
 }
 
+// ResolveConferenceByDestination 按**被叫号码**渲染会议拨号计划（C4 生产路径）。
+//
+// 为什么需要它：FreeSWITCH 的 dialplan 回调固定发 tag_name=context、key_value=<context 名>，
+// 永远不会自发带上 tag=conference；后者只用于管理面调试。
+// 因此真实呼入必须由 handler 取出被叫号（Hunt-Destination-Number 等）调用本方法，
+// 命中会议就返回带 PIN 准入的 extension，未命中返回 ok=false 继续走原有解析链。
+func (s *DirectoryService) ResolveConferenceByDestination(ctx context.Context, destNumber string) (string, bool, error) {
+	if s.conferenceRepo == nil {
+		return "", false, nil
+	}
+	destNumber = strings.TrimSpace(destNumber)
+	// 非会议号段（含字母、功能码前缀、过长号码）直接跳过，避免每通呼叫都白查一次库
+	if !conferenceNumberPattern.MatchString(destNumber) {
+		return "", false, nil
+	}
+	return s.resolveConferenceDialplan(ctx, destNumber)
+}
+
 // loadSection 回源 fs_xml_config 并包装成完整 document。
 func (s *DirectoryService) loadSection(ctx context.Context, section, tag, key string) (string, bool, error) {
 	cfg, err := s.xmlRepo.Find(ctx, section, tag, key)

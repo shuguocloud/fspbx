@@ -102,6 +102,13 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference) (s
 	b.WriteString(`</extension>`)
 
 	xmlData := b.String()
+
+	// 必须包 <context>：FreeSWITCH 在 dialplan section 下按 context 查找 extension，
+	// 只有 section 没有 context 时整段路由都不会命中。
+	// 目前固定渲染到 default context（内部分机拨号）；
+	// public 来话要入会，需在 public 拨号计划里把会议号 transfer 到 default。
+	xmlData = `<context name="default">` + xmlData + `</context>`
+
 	if err := ValidateDialplanXml(xmlData); err != nil {
 		logx.WithContext(ctx).Errorf("[xmlcurl] conference %d dialplan rejected: %v", conf.Id, err)
 		return "", fmt.Errorf("conference dialplan validation failed: %w", err)

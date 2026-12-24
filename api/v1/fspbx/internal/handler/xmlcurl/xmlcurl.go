@@ -45,6 +45,31 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		)
 		user := firstNonEmpty(r.FormValue("sip_auth_username"), r.FormValue("user"))
 
+		// C4：拨号计划先按被叫号码尝试会议渲染。
+		// FS 的 dialplan 回调只带 tag_name=context，不会带 tag=conference，
+		// 所以必须在这里用被叫号触发，否则会议路由永远不会生效。
+		if section == "dialplan" {
+			destNumber := firstNonEmpty(
+				r.FormValue("Hunt-Destination-Number"),
+				r.FormValue("Caller-Destination-Number"),
+				r.FormValue("destination_number"),
+			)
+			xmlData, ok, err := ctx.DirectoryService.ResolveConferenceByDestination(r.Context(), destNumber)
+			if err != nil {
+				logx.WithContext(r.Context()).Errorf("xml_curl conference resolve err=%v dest=%q", err, destNumber)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			if ok {
+				w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				if _, err := w.Write([]byte(xmlData)); err != nil {
+					logx.WithContext(r.Context()).Errorf("xml_curl write err=%v", err)
+				}
+				return
+			}
+		}
+
 		xmlData, ok, err := ctx.DirectoryService.ResolveXml(r.Context(), section, tag, key, domain, user)
 		if err != nil {
 			logx.WithContext(r.Context()).Errorf("xml_curl resolve err=%v section=%q tag=%q key=%q domain=%q user=%q",
