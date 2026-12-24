@@ -90,8 +90,9 @@ type Config struct {
 	}
 
 	// XmlCurl FreeSWITCH xml_curl 接入访问控制。
-	// 两者都留空时保持旧行为（不校验），启动日志会提示风险；
-	// directory 响应含分机明文密码，生产环境至少配置一项（审计 020）。
+	// 两项均未配置时**拒绝所有请求**（fail-close，返回 403），不再放行；
+	// directory 响应含分机凭据派生值，生产环境至少配置一项（审计 020）。
+	// 若后端位于反向代理之后（RemoteAddr 变成代理 IP），应改用 Token 方式。
 	XmlCurl struct {
 		// Token 共享密钥，非空时请求必须携带同名 query 参数 token
 		Token string `json:",optional"`
