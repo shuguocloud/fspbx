@@ -101,6 +101,8 @@ type ServiceContext struct {
 	MohService *service.MohService
 	// C9：软电话接入参数下发
 	WebRTCService *service.WebRTCService
+	// C12：寻呼组
+	PagingService *service.PagingService
 	SystemParamService      *service.SystemParamService
 	RecordingMetaService    *service.RecordingMetaService
 	SkillService     *service.SkillService
@@ -305,6 +307,13 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	directoryService.SetConferenceRepo(conferenceRepo)
 	// C6：注入队列仓储，启用 ACD 来话入口渲染（不注入则队列号码回落本地 XML）
 	directoryService.SetQueueRepo(queueRepo)
+
+	// C12：寻呼组（组呼/对讲）。组号与被叫号共用空间，需要会议/队列/分机三方排重。
+	pagingRepo := repo.NewPagingRepo(store)
+	pagingService := service.NewPagingService(pagingRepo, extensionRepo, eslClient)
+	pagingService.SetConferenceRepo(conferenceRepo)
+	pagingService.SetQueueRepo(queueRepo)
+	directoryService.SetPagingRepo(pagingRepo)
 	// C8：注入号码名单仓储，启用呼叫拦截（不注入则该管控整体不生效）
 	directoryService.SetNumberFilterRepo(numberFilterRepo)
 	// 配置变更后由 Service 层回调：清进程内/Redis 缓存 + 精确清 FS 用户缓存
@@ -406,6 +415,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			TURNSecret:             c.WebRTC.TURN.Secret,
 			TURNTTLSeconds:         c.WebRTC.TURN.TTLSeconds,
 		}),
+		// C12：寻呼组
+		PagingService:           pagingService,
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),

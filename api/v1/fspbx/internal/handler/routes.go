@@ -14,9 +14,6 @@ import (
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
 	conference "fspbx/api/v1/fspbx/internal/handler/conference"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
-	numberfilter "fspbx/api/v1/fspbx/internal/handler/numberfilter"
-	moh "fspbx/api/v1/fspbx/internal/handler/moh"
-	webrtc "fspbx/api/v1/fspbx/internal/handler/webrtc"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	export "fspbx/api/v1/fspbx/internal/handler/export"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
@@ -24,6 +21,9 @@ import (
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
 	ivr "fspbx/api/v1/fspbx/internal/handler/ivr"
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
+	moh "fspbx/api/v1/fspbx/internal/handler/moh"
+	numberfilter "fspbx/api/v1/fspbx/internal/handler/numberfilter"
+	paging "fspbx/api/v1/fspbx/internal/handler/paging"
 	provision "fspbx/api/v1/fspbx/internal/handler/provision"
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
 	queueoverflow "fspbx/api/v1/fspbx/internal/handler/queueoverflow"
@@ -38,6 +38,7 @@ import (
 	transfer "fspbx/api/v1/fspbx/internal/handler/transfer"
 	user "fspbx/api/v1/fspbx/internal/handler/user"
 	voicemail "fspbx/api/v1/fspbx/internal/handler/voicemail"
+	webrtc "fspbx/api/v1/fspbx/internal/handler/webrtc"
 	xmlconfig "fspbx/api/v1/fspbx/internal/handler/xmlconfig"
 	xmlcurl "fspbx/api/v1/fspbx/internal/handler/xmlcurl"
 	"fspbx/api/v1/fspbx/internal/svc"
@@ -570,6 +571,17 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodDelete, Path: "/api/v1/conferences/:id", Handler: conference.DeleteConferenceHandler(serverCtx)},
 			// C11：会议录音（按文件名前缀归属，只读扫描录音目录）
 			{Method: http.MethodGet, Path: "/api/v1/conferences/:id/recordings", Handler: conference.ConferenceRecordingsHandler(serverCtx)},
+		},
+	)
+
+	// C12：寻呼组（组呼/对讲）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/paging-groups", Handler: paging.ListPagingGroupsHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/paging-groups/:groupNo", Handler: paging.GetPagingGroupHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/paging-groups", Handler: paging.CreatePagingGroupHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/paging-groups/:groupNo", Handler: paging.UpdatePagingGroupHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/paging-groups/:groupNo", Handler: paging.DeletePagingGroupHandler(serverCtx)},
 		},
 	)
 

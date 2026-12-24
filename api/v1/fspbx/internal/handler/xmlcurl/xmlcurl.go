@@ -123,6 +123,21 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 				}
 				return
 			}
+			// C12：寻呼组（组呼/对讲）。未命中继续走后续解析链。
+			xmlData, ok, err = ctx.DirectoryService.ResolvePagingByDestination(r.Context(), destNumber)
+			if err != nil {
+				logx.WithContext(r.Context()).Errorf("xml_curl paging resolve err=%v dest=%q", err, destNumber)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			if ok {
+				w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				if _, err := w.Write([]byte(xmlData)); err != nil {
+					logx.WithContext(r.Context()).Errorf("xml_curl write err=%v", err)
+				}
+				return
+			}
 		}
 
 		xmlData, ok, err := ctx.DirectoryService.ResolveXml(r.Context(), section, tag, key, domain, user)

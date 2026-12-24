@@ -100,8 +100,10 @@ type DirectoryService struct {
 	queueRepo *repo.QueueRepo
 	// C8：号码黑白名单仓储，nil 时拦截整体不生效
 	numberFilterRepo *repo.NumberFilterRepo
-	cache   *Cache
-	esl     *esl.Client
+	// C12：寻呼组仓储（组呼/对讲），nil 时该渲染自动降级
+	pagingRepo *repo.PagingRepo
+	cache      *Cache
+	esl        *esl.Client
 	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
 	admit *Admission
 
@@ -379,6 +381,68 @@ func (s *DirectoryService) SetConferenceRepo(r *repo.ConferenceRepo) {
 // 与会议渲染同样采用可选 setter：不注入时队列来话按「未命中」处理并回落本地 XML。
 func (s *DirectoryService) SetQueueRepo(r *repo.QueueRepo) {
 	s.queueRepo = r
+}
+
+// SetPagingRepo 注入寻呼组仓储（C12）。
+func (s *DirectoryService) SetPagingRepo(r *repo.PagingRepo) {
+	s.pagingRepo = r
+}
+
+// ResolvePagingByDestination 按被叫号解析寻呼组路由（C12）。
+// 组号与被叫号共用空间，保存侧已与会议/队列/分机排重；这里保持固定优先级（会议 → 队列 → 寻呼）。
+func (s *DirectoryService) ResolvePagingByDestination(ctx context.Context, destNumber string) (string, bool, error) {
+	if s.pagingRepo == nil {
+		return "", false, nil
+	}
+	groupNo, ok := parsePagingDestination(destNumber)
+	if !ok {
+		return "", false, nil
+	}
+
+	group, err := s.pagingRepo.FindByGroupNo(ctx, groupNo)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if group == nil || group.Enabled != 1 {
+		return "", false, nil
+	}
+
+	members, err := s.pagingRepo.ListMembers(ctx, groupNo)
+	if err != nil {
+		return "", false, err
+	}
+	xmlData, err := renderPagingDialplan(ctx, group, members)
+	if err != nil {
+		// 组存在但无可呼成员：按未命中处理，让 FS 继续走本地拨号计划（fail-open，与队列口径一致）
+		logx.WithContext(ctx).Errorf("[xmlcurl] paging %s render skipped: %v", groupNo, err)
+		return "", false, nil
+	}
+
+	wrapped, err := wrapSectionTemplate("dialplan", xmlData)
+	if err != nil {
+		return "", false, err
+	}
+
+	return wrapped, true, nil
+}
+
+// parsePagingDestination 把被叫号码归一化成寻呼组号。
+// 支持直拨（8001）与别名入口（page_8001）；组号 2-4 位，避免与 3-6 位分机号大面积重叠。
+func parsePagingDestination(dest string) (string, bool) {
+	dest = strings.TrimSpace(dest)
+	if pagingGroupNoPattern.MatchString(dest) {
+		return dest, true
+	}
+	if trimmed := strings.TrimPrefix(dest, pagingEntryPrefix); trimmed != dest {
+		if pagingGroupNoPattern.MatchString(trimmed) {
+			return trimmed, true
+		}
+	}
+
+	return "", false
 }
 
 // SetNumberFilterRepo 注入号码名单仓储（C8）。不注入则呼叫拦截整体不生效。
