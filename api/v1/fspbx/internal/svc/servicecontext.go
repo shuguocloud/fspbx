@@ -240,6 +240,9 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	})
 	// P3-4：Service 层注入 Engine 用于技能/坐席变更后同步运行态
 	agentService := service.NewAgentService(agentRepo, extensionRepo, queueRepo, acdEngine)
+	// C6：队列服务需感知会议号，避免可直拨的队列号与会议号撞车
+	queueServiceWithConference := service.NewQueueService(queueRepo, agentRepo, eslClient)
+	queueServiceWithConference.SetConferenceRepo(conferenceRepo)
 	skillService := service.NewSkillService(skillRepo, agentRepo, queueRepo, queueOverflowRepo, acdEngine)
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
@@ -288,6 +291,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	directoryService := xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo, xmlCache, eslClient, ringGroupRepo, voicemailMailboxRepo, timeConditionRepo)
 	// C4：注入会议仓储，启用带 PIN 准入的会议 dialplan 渲染（不注入则该渲染降级为未命中）
 	directoryService.SetConferenceRepo(conferenceRepo)
+	// C6：注入队列仓储，启用 ACD 来话入口渲染（不注入则队列号码回落本地 XML）
+	directoryService.SetQueueRepo(queueRepo)
 	// 配置变更后由 Service 层回调：清进程内/Redis 缓存 + 精确清 FS 用户缓存
 	service.SetXmlInvalidator(directoryService)
 
@@ -360,7 +365,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 				SipPort:         c.Provisioning.SipPort,
 			}),
 		AgentService: agentService,
-		QueueService: service.NewQueueService(queueRepo, agentRepo, eslClient),
+		QueueService: queueServiceWithConference,
 		// P3-3：队列溢出规则
 		QueueOverflowService: service.NewQueueOverflowService(queueOverflowRepo, queueRepo, extensionRepo, ivrRepo, eslClient),
 		// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据

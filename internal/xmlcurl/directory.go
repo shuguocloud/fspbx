@@ -96,6 +96,8 @@ type DirectoryService struct {
 	timeConditionRepo *repo.TimeConditionRepo
 	// C4：会议仓储（带 PIN 准入的动态 dialplan 渲染），nil 时该渲染自动降级
 	conferenceRepo *repo.ConferenceRepo
+	// C6：队列仓储（ACD 来话入口），nil 时该渲染自动降级
+	queueRepo *repo.QueueRepo
 	cache   *Cache
 	esl     *esl.Client
 	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
@@ -371,6 +373,12 @@ func (s *DirectoryService) SetConferenceRepo(r *repo.ConferenceRepo) {
 	s.conferenceRepo = r
 }
 
+// SetQueueRepo 注入队列仓储（C6）。
+// 与会议渲染同样采用可选 setter：不注入时队列来话按「未命中」处理并回落本地 XML。
+func (s *DirectoryService) SetQueueRepo(r *repo.QueueRepo) {
+	s.queueRepo = r
+}
+
 // ResolveXml 处理任意 section 的 xml_curl 请求：
 // directory 走账号解析与模板回落；dialplan 先尝试动态渲染振铃组，未命中再查 fs_xml_config。
 // 未命中返回 ok=false，由 FreeSWITCH 回落本地 XML。
@@ -396,6 +404,11 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 	// C4：会议动态 dialplan（带 PIN 准入）。约定 tag=conference，key=会议号。
 	if section == "dialplan" && tag == "conference" && s.conferenceRepo != nil {
 		return s.resolveConferenceDialplan(ctx, key)
+	}
+
+	// C6：队列来话入口。约定 tag=queue，key=队列号。
+	if section == "dialplan" && tag == "queue" && s.queueRepo != nil {
+		return s.resolveQueueDialplan(ctx, key)
 	}
 
 	if s.xmlRepo == nil {
@@ -551,6 +564,68 @@ func (s *DirectoryService) ResolveConferenceByDestination(ctx context.Context, d
 		return "", false, nil
 	}
 	return s.resolveConferenceDialplan(ctx, destNumber)
+}
+
+// ResolveQueueByDestination 按**被叫号码**渲染队列来话入口（C6 生产路径）。
+//
+// 与会议同理：FreeSWITCH 的 dialplan 回调固定发 tag_name=context，
+// 不会带 tag=queue，因此真实呼入必须由 handler 取出被叫号调用本方法。
+// 接受两种被叫形态：直拨队列号（600）与 IVR「转队列」生成的入口名（queue_600）。
+// 其余形态返回 ok=false，继续走后续解析链。
+func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNumber string) (string, bool, error) {
+	if s.queueRepo == nil {
+		return "", false, nil
+	}
+	queueNo, ok := parseQueueDestination(destNumber)
+	if !ok {
+		return "", false, nil
+	}
+	return s.resolveQueueDialplan(ctx, queueNo)
+}
+
+// parseQueueDestination 把被叫号码归一化成队列号。
+// 支持直拨（600）与 IVR 入口（queue_600）两种形态；其余返回 ok=false。
+func parseQueueDestination(dest string) (string, bool) {
+	dest = strings.TrimSpace(dest)
+	if queueDialablePattern.MatchString(dest) {
+		return dest, true
+	}
+	if trimmed := strings.TrimPrefix(dest, queueIvrEntryPrefix); trimmed != dest {
+		if queueDialablePattern.MatchString(trimmed) {
+			return trimmed, true
+		}
+	}
+	return "", false
+}
+
+// resolveQueueDialplan 按队列号查 pbx_queue 并生成「进队 + park」的 dialplan XML。
+// 停用的队列按未命中处理（ok=false）：FS 回落本地 XML 后无对应路由，呼叫不会进队。
+func (s *DirectoryService) resolveQueueDialplan(ctx context.Context, queueNo string) (string, bool, error) {
+	queueNo = strings.TrimSpace(queueNo)
+	if !queueDialablePattern.MatchString(queueNo) {
+		return "", false, nil
+	}
+
+	q, err := s.queueRepo.FindByQueueNo(ctx, queueNo)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if q == nil || q.Enabled != 1 {
+		return "", false, nil
+	}
+
+	xmlData, err := renderQueueDialplan(ctx, q)
+	if err != nil {
+		return "", false, err
+	}
+	wrapped, err := wrapSectionTemplate("dialplan", xmlData)
+	if err != nil {
+		return "", false, err
+	}
+	return wrapped, true, nil
 }
 
 // loadSection 回源 fs_xml_config 并包装成完整 document。

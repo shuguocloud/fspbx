@@ -41,11 +41,43 @@ type QueueService struct {
 	queueRepo *repo.QueueRepo
 	agentRepo *repo.AgentRepo
 	esl       *esl.Client
+	// conferences 会议号存在性校验（C6）：队列号与会议号共用被叫号码空间，
+	// 撞号会让同一被叫同时命中两种动态路由。nil 表示不校验。
+	conferences *repo.ConferenceRepo
 }
 
 // NewQueueService 创建 QueueService。eslClient 可传 nil。
 func NewQueueService(queueRepo *repo.QueueRepo, agentRepo *repo.AgentRepo, eslClient *esl.Client) *QueueService {
 	return &QueueService{queueRepo: queueRepo, agentRepo: agentRepo, esl: eslClient}
+}
+
+// SetConferenceRepo 注入会议仓储，用于队列号的跨表排重（C6）。
+// 采用可选 setter，避免改动既有构造签名与调用方。
+func (s *QueueService) SetConferenceRepo(r *repo.ConferenceRepo) {
+	s.conferences = r
+}
+
+// dialableQueueNoPattern 可直接拨入的队列号（2-6 位、首位非 0）。
+// 与 internal/xmlcurl 的 queueDialablePattern 保持一致：只有这种形态才会生成拨号计划入口。
+var dialableQueueNoPattern = regexp.MustCompile(`^[1-9][0-9]{1,5}$`)
+
+// checkDialableCollision 校验可直拨的队列号未与会议号冲突（C6）。
+// 不可直拨的队列号（含字母）不参与被叫号码匹配，因此无需排重。
+func (s *QueueService) checkDialableCollision(ctx context.Context, where, queueNo string) error {
+	if s.conferences == nil || !dialableQueueNoPattern.MatchString(queueNo) {
+		return nil
+	}
+	conf, err := s.conferences.FindByNumber(ctx, queueNo)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if conf != nil {
+		return ErrParam(where, "队列号 "+queueNo+" 与会议「"+conf.Name+"」重复，同一被叫不能既是队列又是会议")
+	}
+	return nil
 }
 
 // List 分页查询队列。
@@ -83,6 +115,11 @@ func (s *QueueService) Create(ctx context.Context, q *model.PbxQueue) (*model.Pb
 		return nil, err
 	}
 
+	// C6：可直拨的队列号不能与会议号撞车，否则同一被叫会同时命中两种动态路由
+	if err := s.checkDialableCollision(ctx, "QueueService.Create", q.QueueNo); err != nil {
+		return nil, err
+	}
+
 	id, err := s.queueRepo.Insert(ctx, q)
 	if err != nil {
 		return nil, ErrConflictIfDuplicate(err, "QueueService.Create", "queueNo="+q.QueueNo)
@@ -107,6 +144,8 @@ func (s *QueueService) Update(ctx context.Context, q *model.PbxQueue) (*model.Pb
 		return nil, err
 	}
 
+	// 不在此处做会议号排重：Update 以 queue_no 定位，队列号本身不可改，
+	// 存量撞号数据若在这里拦截会导致该队列再也无法编辑。
 	if _, err := s.queueRepo.Update(ctx, q); err != nil {
 		return nil, err
 	}

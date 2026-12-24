@@ -54,9 +54,28 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 				r.FormValue("Caller-Destination-Number"),
 				r.FormValue("destination_number"),
 			)
+
+			// C4：会议优先。会议号与队列号共用被叫号码空间，保存侧已做交叉排重，
+			// 这里保持固定优先级，避免同一号码随机命中两种路由。
 			xmlData, ok, err := ctx.DirectoryService.ResolveConferenceByDestination(r.Context(), destNumber)
 			if err != nil {
 				logx.WithContext(r.Context()).Errorf("xml_curl conference resolve err=%v dest=%q", err, destNumber)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			if ok {
+				w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				if _, err := w.Write([]byte(xmlData)); err != nil {
+					logx.WithContext(r.Context()).Errorf("xml_curl write err=%v", err)
+				}
+				return
+			}
+
+			// C6：队列来话入口（ACD）。未命中继续走后续解析链。
+			xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber)
+			if err != nil {
+				logx.WithContext(r.Context()).Errorf("xml_curl queue resolve err=%v dest=%q", err, destNumber)
 				http.Error(w, "internal error", http.StatusInternalServerError)
 				return
 			}
