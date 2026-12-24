@@ -11,9 +11,9 @@ import (
 	agentws "fspbx/api/v1/fspbx/internal/handler/agentws"
 	audit "fspbx/api/v1/fspbx/internal/handler/audit"
 	auth "fspbx/api/v1/fspbx/internal/handler/auth"
+	billing "fspbx/api/v1/fspbx/internal/handler/billing"
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
 	conference "fspbx/api/v1/fspbx/internal/handler/conference"
-	billing "fspbx/api/v1/fspbx/internal/handler/billing"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	export "fspbx/api/v1/fspbx/internal/handler/export"
@@ -26,6 +26,7 @@ import (
 	moh "fspbx/api/v1/fspbx/internal/handler/moh"
 	numberfilter "fspbx/api/v1/fspbx/internal/handler/numberfilter"
 	paging "fspbx/api/v1/fspbx/internal/handler/paging"
+	permission "fspbx/api/v1/fspbx/internal/handler/permission"
 	provision "fspbx/api/v1/fspbx/internal/handler/provision"
 	queue "fspbx/api/v1/fspbx/internal/handler/queue"
 	queueoverflow "fspbx/api/v1/fspbx/internal/handler/queueoverflow"
@@ -94,6 +95,18 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 		},
 	)
 
+	// 角色权限管理（pbx_role_permission，仅 admin；middleware/rbac.go 按 /api/v1/permissions 前缀拦截）。
+	// 只影响前端菜单/按钮显隐，接口级鉴权仍按角色等级判定。
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/permissions/points", Handler: permission.ListPermissionPointsHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/permissions/roles", Handler: permission.ListRolePermissionsHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/permissions/roles/:role", Handler: permission.ReplaceRolePermissionsHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/permissions/roles/:role/points", Handler: permission.AddRolePermissionHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/permissions/roles/:role/points/:permission", Handler: permission.DeleteRolePermissionHandler(serverCtx)},
+		},
+	)
+
 	engine.AddRoutes(
 		[]rest.Route{
 			{
@@ -122,6 +135,12 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodGet,
 				Path:    "/api/v1/ha/status",
 				Handler: ha.StatusHandler(serverCtx),
+			},
+			{
+				// 依赖就绪明细（鉴权版，供前端 HA 状态页展示；裸 JSON 的 /readyz 留给负载均衡）
+				Method:  http.MethodGet,
+				Path:    "/api/v1/ha/ready",
+				Handler: ha.ReadyHandler(serverCtx),
 			},
 		},
 	)

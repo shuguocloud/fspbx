@@ -49,3 +49,14 @@ func StatusHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 		xhttp.HttpResult(r, w, resp, err)
 	}
 }
+
+// ReadyHandler 依赖就绪快照（鉴权版，统一包装）。
+//
+// 与 /readyz 的区别：/readyz 返回裸 JSON + 503，给负载均衡/keepalived 判定；
+// 本接口始终 200 + 业务码，供前端 HA 状态页展示各探针明细。
+func ReadyHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		resp, _ := logic.NewReadyLogic(r.Context(), ctx).Check()
+		xhttp.HttpResult(r, w, resp, nil)
+	}
+}
