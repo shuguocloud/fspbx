@@ -9,7 +9,7 @@ description: 在 fspbx 仓库里，用真实 FreeSWITCH 验证 callctl/esl/acdbr
 
 ## 环境
 
-- FreeSWITCH ESL TCP：`192.168.100.130:8021`，密码 `<DB_PASS>`
+- FreeSWITCH ESL TCP：`192.168.100.130:18021`，密码 `<DB_PASS>`
 - 代码仓库：`d:\work\go\src\github.com\shuguocloud\fs\fspbx`（非 `fspbx-app`）
 - Go 1.24，go-zero `github.com/shuguocloud/go-zero`
 

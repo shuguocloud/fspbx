@@ -97,9 +97,10 @@ Ivr:
 # FreeSWITCH Event Socket（注册态查询与运维命令）
 ESL:
   Enabled: true
-  # 生产：Go 与 FreeSWITCH 同机，走回环（S0-1 已把 ESL 收敛到 127.0.0.1:8021）
-  # 本机开发：先建隧道 ssh -N -L 8021:127.0.0.1:8021 root@192.168.100.130
-  Addr: 127.0.0.1:8021
+  # 生产：Go 与 FreeSWITCH 同机，走回环。端口取 FreeSWITCH 模板的 listen-port（18021），
+  # 与 `docs/install/conf/autoload_configs/event_socket.conf.xml` 保持一致（FSC-NEW-20 已定值）。
+  # 本机开发：先建隧道 ssh -N -L 18021:127.0.0.1:18021 root@192.168.100.130
+  Addr: 127.0.0.1:18021
   Password: ${FSPBX_ESL_PASSWORD}
   ReconnectSeconds: 5
 
