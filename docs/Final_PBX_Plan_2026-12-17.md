@@ -43,7 +43,7 @@
 **实测硬约束（必须先解决，否则后续优化无意义）**：
 1. 8 核 / **9 GB 内存** → 扩到 16C32G
 2. RTP 端口 `40000-41000`（1,000 个）→ 扩到 `40000-46000`
-3. **ESL 监听 `0.0.0.0` + 口令 `sg1000T`** → 立即改 `127.0.0.1` + 强口令
+3. **ESL 监听 `0.0.0.0` + 口令 `<DB_PASS>`** → 立即改 `127.0.0.1` + 强口令
 4. FS 实际 **1.10.11**（比文档假设更旧）→ M0 冒烟 1.11.5
 5. 单块虚拟网卡 → 二期上万兆
 6. 无 `mod_callcenter`（本方案不依赖，改保留自研 ACD）
@@ -225,9 +225,9 @@ Erlang/消息总线、自研媒体服务器、微服务拆分、AI 实时对话�
 
 | 位置 | 改动前 | 改动后 |
 |---|---|---|
-| `/usr/local/freeswitch/conf/autoload_configs/event_socket.conf.xml` | `listen-ip=0.0.0.0`、`password=sg1000T`（8 位弱口令，已随文档流传） | `listen-ip=127.0.0.1`、40 位随机口令（只进运维密码库与环境变量，不入仓）、`apply-inbound-acl=any_v4.auto` |
+| `/usr/local/freeswitch/conf/autoload_configs/event_socket.conf.xml` | `listen-ip=0.0.0.0`、`password=<DB_PASS>`（8 位弱口令，已随文档流传） | `listen-ip=127.0.0.1`、40 位随机口令（只进运维密码库与环境变量，不入仓）、`apply-inbound-acl=any_v4.auto` |
 | 备份 | — | `event_socket.conf.xml.bak.20261217` |
-| `fspbx/api/v1/fspbx/etc/fspbx-api.yaml` | `Addr: 192.168.100.130:8021`、`Password: sg1000T`（明文入仓） | `Addr: 127.0.0.1:8021`、`Password: ${FSPBX_ESL_PASSWORD}`（缺变量启动即失败） |
+| `fspbx/api/v1/fspbx/etc/fspbx-api.yaml` | `Addr: 192.168.100.130:8021`、`Password: <DB_PASS>`（明文入仓） | `Addr: 127.0.0.1:8021`、`Password: ${FSPBX_ESL_PASSWORD}`（缺变量启动即失败） |
 
 **验收证据（2026-12-17）**
 

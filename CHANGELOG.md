@@ -1092,7 +1092,7 @@ Engine 离线时 syncAgentAll 内部 return nil，CRUD 语义只关心 DB 事务
   - ESL Client 补 `ReloadXml(ctx)` → `api reloadxml`、`ReloadXmlIfConnected(ctx)` → 在线执行/离线返回 ErrNotConnected（不阻塞调用方）、`ReloadSofia(ctx, profile)` → `api sofia profile <name> rescan reloadxml`。
   - Service 公共函数 `ReloadXmlIfDirty(ctx, esl, action, target)`：esl=nil 或 offline 静默跳过（不返回错误）、在线执行记录结构化日志 `[xmlcurl] reloadxml ok/failed/skip`。
   - ExtensionService / IvrService / QueueService struct 加可选 `esl *esl.Client`，构造函数新增 eslClient 参数（向后兼容，nil 时不触发）；Create/Update/Delete/Bind/UpdateBinding/Unbind 末尾统一调用 ReloadXmlIfDirty。
-  - 远程 192.168.100.130 环境：MySQL DDL 全部 18 张表就位、Redis 6.2.8 在线、ESL 8021 鉴权 sg1000T 成功、FreeSWITCH 两个 profile 都 RUNNING（internal SIP 5060、external SIP 5080）、真实网关 gw-FSB 在连 7060。
+  - 远程 192.168.100.130 环境：MySQL DDL 全部 18 张表就位、Redis 6.2.8 在线、ESL 8021 鉴权 <DB_PASS> 成功、FreeSWITCH 两个 profile 都 RUNNING（internal SIP 5060、external SIP 5080）、真实网关 gw-FSB 在连 7060。
 - 原因/背景：P1/P2 全部 CRUD 只写 DB，FS XML 配置不热加载，需等下次查询或手动 reloadxml 才生效。P3-1 核心目标就是让管理面操作真的让 FS 同步生效。
 - 结果/影响：`gofmt` 无输出；`go build ./...`、`go vet ./...` 通过；`go test ./internal/... -count=1` 全部 PASS。运行时冒烟（远程 192.168.100.130）：登录 admin/admin123 → 创建 IVR → Update IVR → Delete IVR 每步末尾自动触发 reloadxml，FS 返回 `+OK [Success]`；直接调用 POST `/api/v1/fs/reloadxml` 也返回 `+OK [Success]`；ESL 直接 `sofia status` 返回 profile `internal` SIP 5060 RUNNING、`external` SIP 5080 RUNNING、alias `192.168.100.130 → internal`、gateway `gw-FSB sip:6666@192.168.100.130:7060 FAIL_WAIT`。
 - 状态：已完成

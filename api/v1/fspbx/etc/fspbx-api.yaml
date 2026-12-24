@@ -29,7 +29,8 @@ JwtAuth:
 #redisService
 CacheRedis:
   - Host: 192.168.100.130:6379
-    Pass: "zNrPv1pX0xVCWyk2"
+    # 口令必须由环境变量 FSPBX_REDIS_PASS 注入，禁止提交明文（FSPBX-NEW-03）
+    Pass: ${FSPBX_REDIS_PASS}
     Type: node
 
 #commonService
@@ -45,10 +46,12 @@ CommonRpc:
   Timeout: 30000
 
 # 业务库：FreeSWITCH 的 freeswitch 库（tb_sip_account/fs_xml_config/fs_lcr_rule/cdr）
-# 部署时按环境注入账号密码，禁止提交真实密钥
+# 部署时按环境注入账号密码，禁止提交真实密钥：DSN 由环境变量 FSPBX_DB_DSN 注入，
+# 且应使用最小权限账号（不要用 root），格式示例：
+#   user:pass@tcp(host:port)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai
 Store:
   DriverName: mysql
-  DataSource: "root:sg1000T@tcp(192.168.100.130:53306)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai"
+  DataSource: ${FSPBX_DB_DSN}
 
 # ACD 撮合引擎（运行态存 CacheRedis，多实例共享）
 Acd:
