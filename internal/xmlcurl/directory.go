@@ -94,6 +94,8 @@ type DirectoryService struct {
 	ringGroupRepo     *repo.RingGroupRepo
 	voicemailRepo     *repo.VoicemailMailboxRepo
 	timeConditionRepo *repo.TimeConditionRepo
+	// C4：会议仓储（带 PIN 准入的动态 dialplan 渲染），nil 时该渲染自动降级
+	conferenceRepo *repo.ConferenceRepo
 	cache   *Cache
 	esl     *esl.Client
 	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
@@ -362,6 +364,13 @@ func emptyDirectoryXML(domainName string) string {
 		xmlEscape(domainName))
 }
 
+// SetConferenceRepo 注入会议仓储（C4）。
+// 采用可选 setter 而非构造参数：不注入时会议渲染按「未命中」处理并回落本地 XML，
+// 不影响目录、振铃组、时间条件等既有链路。
+func (s *DirectoryService) SetConferenceRepo(r *repo.ConferenceRepo) {
+	s.conferenceRepo = r
+}
+
 // ResolveXml 处理任意 section 的 xml_curl 请求：
 // directory 走账号解析与模板回落；dialplan 先尝试动态渲染振铃组，未命中再查 fs_xml_config。
 // 未命中返回 ok=false，由 FreeSWITCH 回落本地 XML。
@@ -382,6 +391,11 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 	// S4-2：时间条件动态 dialplan。约定 tag=timecondition，key=归属分机号。
 	if section == "dialplan" && tag == "timecondition" && s.timeConditionRepo != nil {
 		return s.resolveTimeConditionDialplan(ctx, key)
+	}
+
+	// C4：会议动态 dialplan（带 PIN 准入）。约定 tag=conference，key=会议号。
+	if section == "dialplan" && tag == "conference" && s.conferenceRepo != nil {
+		return s.resolveConferenceDialplan(ctx, key)
 	}
 
 	if s.xmlRepo == nil {
@@ -485,6 +499,36 @@ func (s *DirectoryService) resolveTimeConditionDialplan(ctx context.Context, acc
 	}
 
 	wrapped, err := wrapSectionTemplate("dialplan", b.String())
+	if err != nil {
+		return "", false, err
+	}
+	return wrapped, true, nil
+}
+
+// resolveConferenceDialplan 按会议号查 pbx_conference 并生成带 PIN 准入的 dialplan XML。
+// 停用的会议按未命中处理（ok=false），FS 回落本地 XML 后无对应路由，呼叫无法入会。
+func (s *DirectoryService) resolveConferenceDialplan(ctx context.Context, number string) (string, bool, error) {
+	number = strings.TrimSpace(number)
+	if number == "" {
+		return "", false, nil
+	}
+
+	conf, err := s.conferenceRepo.FindByNumber(ctx, number)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if conf == nil || conf.Enabled != 1 {
+		return "", false, nil
+	}
+
+	xmlData, err := renderConferenceDialplan(ctx, conf)
+	if err != nil {
+		return "", false, err
+	}
+	wrapped, err := wrapSectionTemplate("dialplan", xmlData)
 	if err != nil {
 		return "", false, err
 	}

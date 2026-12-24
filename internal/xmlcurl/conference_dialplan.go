@@ -1,0 +1,114 @@
+package xmlcurl
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"fspbx/internal/pbx/model"
+
+	"github.com/shuguocloud/go-zero/core/logx"
+)
+
+// 会议号与 PIN 的白名单（与 service 层保存侧校验保持一致，渲染侧二次校验）。
+var (
+	conferenceNumberPattern = regexp.MustCompile(`^[1-9][0-9]{2,5}$`)
+	conferencePinPattern    = regexp.MustCompile(`^[0-9]{4,8}$`)
+)
+
+// 收号提示音：用 tone_stream 而非语音文件，避免依赖具体的 sounds 包安装路径。
+// 现场若要求中文语音提示，把这两段替换为 zh/cn/link 下的语音文件即可，结构不变。
+const (
+	confPinPrompt  = "tone_stream://%(1000,0,640)"
+	confPinInvalid = "tone_stream://%(500,0,480)"
+)
+
+// renderConferenceDialplan 按会议配置生成带 PIN 准入的 dialplan XML 片段。
+// 生成结果必须通过 ValidateDialplanXml 白名单校验。
+//
+// 结构（每会议两个/三个 extension）：
+//
+//	<extension name="pbx-conference-3001">            拨会议号：应答 → 收 PIN → transfer
+//	<extension name="pbx-conference-auth-3001">       参会 PIN 匹配才进会
+//	<extension name="pbx-conference-auth-mod-3001">   主持人 PIN（可选），以 moderator 身份进会
+//
+// 为什么需要 transfer 而不是「收号后用下一个 condition 判断 ${pbx_conf_pin}」：
+// FreeSWITCH 在**解析期**收集 extension 的 action，condition 的 field 也在解析期求值，
+// 此时 play_and_get_digits 尚未执行，PIN 变量必为空，校验会恒假。
+// transfer 让呼叫重新进入拨号计划解析，第二轮解析时 PIN 已写入通道变量。
+// 注意 action 白名单不允许 inline 属性，因此不能用 inline 收号来规避。
+//
+// 为什么不靠 conference profile 的 pin 参数：
+// fsctl 建会全部使用 "@custom" 且不传 PIN，给 custom profile 加 PIN 会直接断掉现网三方通话
+// （见台账 FSC-NEW-17）。这里在拨号计划层做准入，custom profile 一个字节都不动。
+func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference) (string, error) {
+	if conf == nil {
+		return "", fmt.Errorf("renderConferenceDialplan: nil conference")
+	}
+
+	number := strings.TrimSpace(conf.Number)
+	if !conferenceNumberPattern.MatchString(number) {
+		return "", fmt.Errorf("renderConferenceDialplan: conference %d number %q invalid", conf.Id, conf.Number)
+	}
+	pin := strings.TrimSpace(conf.Pin)
+	if !conferencePinPattern.MatchString(pin) {
+		// 无 PIN 会议一律拒绝渲染：宁可该会议不可拨，也不能放出无准入的会议室
+		return "", fmt.Errorf("renderConferenceDialplan: conference %d has no valid pin", conf.Id)
+	}
+	moderatorPin := strings.TrimSpace(conf.ModeratorPin)
+	if moderatorPin != "" {
+		if !conferencePinPattern.MatchString(moderatorPin) {
+			return "", fmt.Errorf("renderConferenceDialplan: conference %d moderator pin invalid", conf.Id)
+		}
+		if moderatorPin == pin {
+			return "", fmt.Errorf("renderConferenceDialplan: conference %d moderator pin equals pin", conf.Id)
+		}
+	}
+
+	// 单域口径：会议名直接用会议号。多租户（蓝图 M3）时需改为
+	// number + "@" + domain + "@custom" 以隔离同名会议。
+	room := number + "@custom"
+	authTarget := "pbx-conf-auth-" + number
+
+	var b strings.Builder
+
+	// 主持人准入放在参会者之前：同一被叫（authTarget）下，PIN 不同则命中的 extension 不同。
+	if moderatorPin != "" {
+		b.WriteString(fmt.Sprintf(`<extension name="pbx-conference-auth-mod-%s">`, number))
+		b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$"/>`, authTarget))
+		b.WriteString(fmt.Sprintf(`<condition field="${pbx_conf_pin}" expression="^%s$">`, moderatorPin))
+		b.WriteString(fmt.Sprintf(`<action application="conference" data="%s+flags{moderator}"/>`, room))
+		b.WriteString(`</condition>`)
+		b.WriteString(`</extension>`)
+	}
+
+	// 参会者准入
+	b.WriteString(fmt.Sprintf(`<extension name="pbx-conference-auth-%s">`, number))
+	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$"/>`, authTarget))
+	b.WriteString(fmt.Sprintf(`<condition field="${pbx_conf_pin}" expression="^%s$">`, pin))
+	b.WriteString(fmt.Sprintf(`<action application="conference" data="%s"/>`, room))
+	b.WriteString(`</condition>`)
+	b.WriteString(`</extension>`)
+
+	// 拨号入口：收 PIN 后 transfer 到上面的准入段
+	b.WriteString(fmt.Sprintf(`<extension name="pbx-conference-%s">`, number))
+	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$">`, number))
+	b.WriteString(`<action application="answer"/>`)
+	// 4~8 位、最多 3 次、每次 5 秒、# 结束；结果写入 pbx_conf_pin
+	b.WriteString(fmt.Sprintf(`<action application="play_and_get_digits" data="4 8 3 5000 # %s %s pbx_conf_pin"/>`, confPinPrompt, confPinInvalid))
+	b.WriteString(fmt.Sprintf(`<action application="transfer" data="%s XML default"/>`, authTarget))
+	b.WriteString(`</condition>`)
+	b.WriteString(`</extension>`)
+
+	xmlData := b.String()
+	if err := ValidateDialplanXml(xmlData); err != nil {
+		logx.WithContext(ctx).Errorf("[xmlcurl] conference %d dialplan rejected: %v", conf.Id, err)
+		return "", fmt.Errorf("conference dialplan validation failed: %w", err)
+	}
+	return xmlData, nil
+}
+
+// 说明：max_members 当前只作管理面约束与展示。
+// FS 侧人数上限由 conference profile 的 max-members 决定，而 custom profile 被 fsctl 共用、
+// 不能按会议改；按会议粒度限员需要为会议渲染独立 profile，留待后续版本，不在此臆造实现。

@@ -1,0 +1,96 @@
+package xmlcurl
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"fspbx/internal/pbx/model"
+)
+
+func TestRenderConferenceDialplan(t *testing.T) {
+	base := model.PbxConference{
+		Id:         1,
+		Name:       "周会",
+		Number:     "3001",
+		Pin:        "1234",
+		MaxMembers: 50,
+		Enabled:    1,
+	}
+
+	t.Run("仅参会 PIN", func(t *testing.T) {
+		conf := base
+		out, err := renderConferenceDialplan(context.Background(), &conf)
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		for _, want := range []string{
+			`expression="^3001$"`,
+			`play_and_get_digits`,
+			`transfer" data="pbx-conf-auth-3001 XML default"`,
+			`field="${pbx_conf_pin}" expression="^1234$"`,
+			`conference" data="3001@custom"`,
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("输出缺少 %q：\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "moderator") {
+			t.Fatalf("未配置主持人 PIN 时不应出现 moderator：\n%s", out)
+		}
+		// 独立再过一次守卫，确认与 xml_curl 下发口径一致
+		if err := ValidateDialplanXml(out); err != nil {
+			t.Fatalf("渲染结果未通过拨号计划守卫: %v", err)
+		}
+	})
+
+	t.Run("带主持人 PIN", func(t *testing.T) {
+		conf := base
+		conf.ModeratorPin = "8899"
+		out, err := renderConferenceDialplan(context.Background(), &conf)
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		if !strings.Contains(out, `expression="^8899$"`) {
+			t.Fatalf("缺少主持人 PIN 校验段：\n%s", out)
+		}
+		if !strings.Contains(out, `conference" data="3001@custom+flags{moderator}"`) {
+			t.Fatalf("缺少 moderator 入会动作：\n%s", out)
+		}
+		if err := ValidateDialplanXml(out); err != nil {
+			t.Fatalf("渲染结果未通过拨号计划守卫: %v", err)
+		}
+	})
+
+	t.Run("非法配置一律拒绝", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*model.PbxConference)
+		}{
+			{"PIN 为空", func(c *model.PbxConference) { c.Pin = "" }},
+			{"PIN 含字母", func(c *model.PbxConference) { c.Pin = "12ab" }},
+			{"PIN 过短", func(c *model.PbxConference) { c.Pin = "123" }},
+			{"PIN 过长", func(c *model.PbxConference) { c.Pin = "123456789" }},
+			{"会议号为空", func(c *model.PbxConference) { c.Number = "" }},
+			{"会议号含正则元字符", func(c *model.PbxConference) { c.Number = ".*" }},
+			{"会议号首位为 0", func(c *model.PbxConference) { c.Number = "03001" }},
+			{"主持人 PIN 与参会 PIN 相同", func(c *model.PbxConference) { c.ModeratorPin = c.Pin }},
+			{"主持人 PIN 非法", func(c *model.PbxConference) { c.ModeratorPin = "ab" }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				conf := base
+				tc.mutate(&conf)
+				if out, err := renderConferenceDialplan(context.Background(), &conf); err == nil {
+					t.Fatalf("应拒绝渲染，实际成功：\n%s", out)
+				}
+			})
+		}
+	})
+
+	t.Run("nil 会议", func(t *testing.T) {
+		if _, err := renderConferenceDialplan(context.Background(), nil); err == nil {
+			t.Fatal("nil 会议应报错")
+		}
+	})
+}
