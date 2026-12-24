@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"fspbx/internal/esl"
@@ -22,24 +23,51 @@ var (
 type ConferenceService struct {
 	repo *repo.ConferenceRepo
 	esl  *esl.Client
+	// domainEnabled 按域路由开关（XmlCurl.DomainRoutingEnabled，M3.2-2）。
+	// 关闭时忽略 domain 字段并不写该列，保证未执行 40 号脚本的库照常可用。
+	domainEnabled bool
 }
 
 func NewConferenceService(r *repo.ConferenceRepo, eslClient *esl.Client) *ConferenceService {
 	return &ConferenceService{repo: r, esl: eslClient}
 }
 
+// SetDomainEnabled 打开/关闭按域路由。由 ServiceContext 按配置注入。
+func (s *ConferenceService) SetDomainEnabled(enabled bool) {
+	s.domainEnabled = enabled
+}
+
 func (s *ConferenceService) Create(ctx context.Context, c *model.PbxConference) (*model.PbxConference, error) {
 	if err := s.normalizeAndValidate(c); err != nil {
 		return nil, err
 	}
-	// 会议号即被叫号码，全库唯一；撞号直接拒绝，避免渲染出两条互相覆盖的路由
-	if _, err := s.repo.FindByNumber(ctx, c.Number); err == nil {
-		return nil, ErrParam("ConferenceService.Create", "会议号 "+c.Number+" 已存在")
-	} else if !repo.IsNotFound(err) {
-		return nil, err
+	// 会议号即被叫号码。开启按域路由后唯一性收窄为 (会议号, 域)：
+	// 同号可在不同域各建一个，域内不允许重复。
+	if s.domainEnabled {
+		if _, err := s.repo.FindByNumberForDomain(ctx, c.Number, c.Domain); err == nil {
+			return nil, ErrParam("ConferenceService.Create",
+				"会议号 "+c.Number+" 在 "+describeDomain(c.Domain)+" 下已存在")
+		} else if !repo.IsNotFound(err) {
+			return nil, err
+		}
+	} else {
+		c.Domain = ""
+		if _, err := s.repo.FindByNumber(ctx, c.Number); err == nil {
+			return nil, ErrParam("ConferenceService.Create", "会议号 "+c.Number+" 已存在")
+		} else if !repo.IsNotFound(err) {
+			return nil, err
+		}
 	}
 
-	id, err := s.repo.Insert(ctx, c)
+	var (
+		id  int64
+		err error
+	)
+	if s.domainEnabled {
+		id, err = s.repo.InsertWithDomain(ctx, c)
+	} else {
+		id, err = s.repo.Insert(ctx, c)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -55,16 +83,36 @@ func (s *ConferenceService) Update(ctx context.Context, c *model.PbxConference) 
 	if err := s.normalizeAndValidate(c); err != nil {
 		return nil, err
 	}
-	// 改会议号时排除自身后再查唯一性
-	if existing, err := s.repo.FindByNumber(ctx, c.Number); err == nil {
-		if existing.Id != c.Id {
-			return nil, ErrParam("ConferenceService.Update", "会议号 "+c.Number+" 已被其他会议占用")
+	// 改号或改域时排除自身后再查唯一性
+	if s.domainEnabled {
+		if existing, err := s.repo.FindByNumberForDomain(ctx, c.Number, c.Domain); err == nil {
+			if existing.Id != c.Id {
+				return nil, ErrParam("ConferenceService.Update",
+					"会议号 "+c.Number+" 在 "+describeDomain(c.Domain)+" 下已被其他会议占用")
+			}
+		} else if !repo.IsNotFound(err) {
+			return nil, err
 		}
-	} else if !repo.IsNotFound(err) {
-		return nil, err
+	} else {
+		c.Domain = ""
+		if existing, err := s.repo.FindByNumber(ctx, c.Number); err == nil {
+			if existing.Id != c.Id {
+				return nil, ErrParam("ConferenceService.Update", "会议号 "+c.Number+" 已被其他会议占用")
+			}
+		} else if !repo.IsNotFound(err) {
+			return nil, err
+		}
 	}
 
-	affected, err := s.repo.Update(ctx, c)
+	var (
+		affected int64
+		err      error
+	)
+	if s.domainEnabled {
+		affected, err = s.repo.UpdateWithDomain(ctx, c)
+	} else {
+		affected, err = s.repo.Update(ctx, c)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +139,15 @@ func (s *ConferenceService) Delete(ctx context.Context, id uint64) error {
 }
 
 func (s *ConferenceService) Get(ctx context.Context, id uint64) (*model.PbxConference, error) {
-	row, err := s.repo.FindById(ctx, id)
+	var (
+		row *model.PbxConference
+		err error
+	)
+	if s.domainEnabled {
+		row, err = s.repo.FindByIdWithDomain(ctx, id)
+	} else {
+		row, err = s.repo.FindById(ctx, id)
+	}
 	if err != nil {
 		if repo.IsNotFound(err) {
 			return nil, ErrNotFound("ConferenceService.Get", "id="+itoa(id))
@@ -102,6 +158,10 @@ func (s *ConferenceService) Get(ctx context.Context, id uint64) (*model.PbxConfe
 }
 
 func (s *ConferenceService) List(ctx context.Context, q repo.ConferenceQuery) ([]model.PbxConference, int64, error) {
+	if s.domainEnabled {
+		q.IncludeDomain = true
+	}
+
 	return s.repo.List(ctx, q)
 }
 
@@ -114,6 +174,14 @@ func (s *ConferenceService) normalizeAndValidate(c *model.PbxConference) error {
 	}
 	if utf8.RuneCountInString(c.Name) > 64 {
 		return ErrParam("ConferenceService", "name 长度不能超过 64")
+	}
+
+	// 按域路由未开启时忽略 domain（写成空 = 通配），避免往没有该列的库写值
+	c.Domain = strings.ToLower(Trimmed(c.Domain))
+	if !s.domainEnabled {
+		c.Domain = ""
+	} else if c.Domain != "" && !domainPattern.MatchString(c.Domain) {
+		return ErrParam("ConferenceService", "domain 只允许字母数字与 . -，长度 1~128；留空表示通配")
 	}
 
 	c.Number = Trimmed(c.Number)

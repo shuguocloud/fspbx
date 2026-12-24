@@ -111,6 +111,9 @@ type Config struct {
 		// 需先执行 docs/sql/38_multi_domain.sql 给 tb_sip_account 加 domain 列；
 		// 未执行却打开该开关，所有目录请求都会因 Unknown column 失败（注册全挂）。
 		DomainLookupEnabled bool `json:",default=false"`
+		// DomainRoutingEnabled 开启「按域路由」（M3.2-2）：会议号按域过滤、房间名带域隔离。
+		// 需先执行 docs/sql/40_multi_domain_routing.sql；关闭时不查 domain 列，行为与升级前一致。
+		DomainRoutingEnabled bool `json:",default=false"`
 	}
 
 	// Provisioning 话机自动配置：按设备渲染模板并经 /provision/{deviceKey} 下发。

@@ -42,7 +42,36 @@ const (
 // 为什么不靠 conference profile 的 pin 参数：
 // fsctl 建会全部使用 "@custom" 且不传 PIN，给 custom profile 加 PIN 会直接断掉现网三方通话
 // （见台账 FSC-NEW-17）。这里在拨号计划层做准入，custom profile 一个字节都不动。
-func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference) (string, error) {
+// sanitizeRoomDomain 把域清洗成能安全放进会议房间名与拨号计划 data 的片段。
+// 拨号计划守卫的展开白名单只允许 [A-Za-z0-9_.:()-]，所以域名里的其它字符一律替换为 _。
+func sanitizeRoomDomain(domain string) string {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range domain {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+
+	return b.String()
+}
+
+// conferenceRecordingPrefix 会议录音文件名前缀：带域时区分开，避免同号跨域混在一起。
+func conferenceRecordingPrefix(number, domain string) string {
+	if d := sanitizeRoomDomain(domain); d != "" {
+		return model.ConferenceRecordingNamePrefix(number) + d + "_"
+	}
+
+	return model.ConferenceRecordingNamePrefix(number)
+}
+
+func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, domain string) (string, error) {
 	if conf == nil {
 		return "", fmt.Errorf("renderConferenceDialplan: nil conference")
 	}
@@ -66,10 +95,17 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference) (s
 		}
 	}
 
-	// 单域口径：会议名直接用会议号。多租户（蓝图 M3）时需改为
-	// number + "@" + domain + "@custom" 以隔离同名会议。
-	room := number + "@custom"
-	authTarget := "pbx-conf-auth-" + number
+	// M3.2-2 按域路由：房间名带上域，隔离同名会议。
+	// mod_conference 以最后一个 @ 拆出 profile 名，前半段整体作为房间名，
+	// 所以 `3001@a.com@custom` 是「房间 3001@a.com + profile custom」，
+	// 与单域时代的 `3001@custom` 共存，不会串音。
+	// 域为空时保持原样，存量行为不变。
+	roomSuffix := ""
+	if d := sanitizeRoomDomain(domain); d != "" {
+		roomSuffix = "@" + d
+	}
+	room := number + roomSuffix + "@custom"
+	authTarget := "pbx-conf-auth-" + number + strings.ReplaceAll(roomSuffix, "@", "-")
 
 	var b strings.Builder
 
@@ -87,9 +123,11 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference) (s
 	// 录音时间看文件 mtime（列表接口已返回）。
 	recordAction := ""
 	if conf.RecordEnabled == 1 {
+		// 录音前缀也带域：同号跨域并存时，两边的录音文件不能混在同一个前缀下，
+		// 否则按前缀列录音会把 A 域的文件显示到 B 域。
 		recordAction = fmt.Sprintf(
 			`<action application="set" data="conference_auto_record=$${recordings_dir}/%s${uuid}.wav"/>`,
-			model.ConferenceRecordingNamePrefix(number))
+			conferenceRecordingPrefix(number, domain))
 	}
 
 	// 主持人准入放在参会者之前：同一被叫（authTarget）下，PIN 不同则命中的 extension 不同。

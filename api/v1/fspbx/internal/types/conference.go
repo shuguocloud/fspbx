@@ -10,9 +10,11 @@ import (
 // ConferenceVo 会议对外结构（C4）。
 // Pin/ModeratorPin 需要回传：它们是共享入会凭据，管理员要分发给参会人。
 type ConferenceVo struct {
-	Id           uint64 `json:"id"`
-	Name         string `json:"name"`
-	Number       string `json:"number"`
+	Id     uint64 `json:"id"`
+	Name   string `json:"name"`
+	Number string `json:"number"`
+	// Domain 会议所属域（M3.2-2）：空串=通配；仅在按域路由开启时回传真实值
+	Domain       string `json:"domain"`
 	Pin          string `json:"pin"`
 	ModeratorPin string `json:"moderatorPin"`
 	MaxMembers   int64  `json:"maxMembers"`
@@ -33,6 +35,7 @@ func ToConferenceVo(c *model.PbxConference) ConferenceVo {
 		Id:            c.Id,
 		Name:          c.Name,
 		Number:        c.Number,
+		Domain:        c.Domain,
 		Pin:           c.Pin,
 		ModeratorPin:  c.ModeratorPin,
 		MaxMembers:    c.MaxMembers,
@@ -48,6 +51,8 @@ func ToConferenceVo(c *model.PbxConference) ConferenceVo {
 type CreateConferenceReq struct {
 	Name   string `json:"name"`
 	Number string `json:"number"`
+	// Domain 所属域（M3.2-2）：留空=通配（任何域可拨）；多域路由未开启时忽略
+	Domain string `json:"domain,optional"`
 	// Pin 参会 PIN：必填，4-8 位数字；无 PIN 的会议一律不允许创建
 	Pin          string `json:"pin"`
 	ModeratorPin string `json:"moderatorPin,optional"`
@@ -63,6 +68,7 @@ type UpdateConferenceReq struct {
 	Id            uint64 `path:"id"`
 	Name          string `json:"name"`
 	Number        string `json:"number"`
+	Domain        string `json:"domain,optional"`
 	Pin           string `json:"pin"`
 	ModeratorPin  string `json:"moderatorPin,optional"`
 	MaxMembers    int64  `json:"maxMembers,optional,default=50"`

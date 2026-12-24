@@ -64,6 +64,7 @@ func (l *ConferenceLogic) Create(req types.CreateConferenceReq) (*types.Conferen
 	c := &model.PbxConference{
 		Name:          req.Name,
 		Number:        req.Number,
+		Domain:        req.Domain,
 		Pin:           req.Pin,
 		ModeratorPin:  req.ModeratorPin,
 		MaxMembers:    req.MaxMembers,
@@ -83,6 +84,7 @@ func (l *ConferenceLogic) Update(req types.UpdateConferenceReq) (*types.Conferen
 		Id:            req.Id,
 		Name:          req.Name,
 		Number:        req.Number,
+		Domain:        req.Domain,
 		Pin:           req.Pin,
 		ModeratorPin:  req.ModeratorPin,
 		MaxMembers:    req.MaxMembers,

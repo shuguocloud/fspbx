@@ -1,4 +1,4 @@
-package xmlcurl
+﻿package xmlcurl
 
 import (
 	"context"
@@ -7,6 +7,49 @@ import (
 
 	"fspbx/internal/pbx/model"
 )
+
+func TestRenderConferenceDialplanDomainRoom(t *testing.T) {
+	conf := model.PbxConference{
+		Id: 7, Name: "跨域会议", Number: "3001", Pin: "1234", MaxMembers: 20, Enabled: 1,
+	}
+
+	// 带域：房间名必须带域，否则两个域的同号会议在 FS 里是同一个房间（会串音）
+	out, err := renderConferenceDialplan(context.Background(), &conf, "a.com")
+	if err != nil {
+		t.Fatalf("renderConferenceDialplan(domain) 失败: %v", err)
+	}
+	if !strings.Contains(out, "3001@a.com@custom") {
+		t.Fatalf("房间名应带域：3001@a.com@custom，got %s", out)
+	}
+
+	// 不带域：保持单域行为，不能凭空多出 @
+	out, err = renderConferenceDialplan(context.Background(), &conf, "")
+	if err != nil {
+		t.Fatalf("renderConferenceDialplan(no domain) 失败: %v", err)
+	}
+	if !strings.Contains(out, "3001@custom") || strings.Contains(out, "3001@@custom") {
+		t.Fatalf("无域时应渲染 3001@custom，got %s", out)
+	}
+
+	// 域名里的非法字符要清洗，否则会撞上拨号计划守卫的字符白名单
+	out, err = renderConferenceDialplan(context.Background(), &conf, "a b/c")
+	if err != nil {
+		t.Fatalf("renderConferenceDialplan(weird domain) 失败: %v", err)
+	}
+	if strings.Contains(out, "a b/c") || !strings.Contains(out, "a_b_c") {
+		t.Fatalf("域名应被清洗为 a_b_c，got %s", out)
+	}
+}
+
+func TestConferenceRecordingPrefix(t *testing.T) {
+	// 同号跨域时录音前缀必须区分，否则 A 域的录音会出现在 B 域的列表里
+	if got := conferenceRecordingPrefix("3001", "a.com"); !strings.Contains(got, "a.com") {
+		t.Fatalf("带域前缀应含域名，got %q", got)
+	}
+	if got := conferenceRecordingPrefix("3001", ""); got != model.ConferenceRecordingNamePrefix("3001") {
+		t.Fatalf("无域前缀应与单域一致，got %q", got)
+	}
+}
 
 func TestRenderConferenceDialplan(t *testing.T) {
 	base := model.PbxConference{
@@ -20,7 +63,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 
 	t.Run("仅参会 PIN", func(t *testing.T) {
 		conf := base
-		out, err := renderConferenceDialplan(context.Background(), &conf)
+		out, err := renderConferenceDialplan(context.Background(), &conf, "")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -47,7 +90,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 	t.Run("带主持人 PIN", func(t *testing.T) {
 		conf := base
 		conf.ModeratorPin = "8899"
-		out, err := renderConferenceDialplan(context.Background(), &conf)
+		out, err := renderConferenceDialplan(context.Background(), &conf, "")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -81,7 +124,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				conf := base
 				tc.mutate(&conf)
-				if out, err := renderConferenceDialplan(context.Background(), &conf); err == nil {
+				if out, err := renderConferenceDialplan(context.Background(), &conf, ""); err == nil {
 					t.Fatalf("应拒绝渲染，实际成功：\n%s", out)
 				}
 			})
@@ -89,7 +132,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 	})
 
 	t.Run("nil 会议", func(t *testing.T) {
-		if _, err := renderConferenceDialplan(context.Background(), nil); err == nil {
+		if _, err := renderConferenceDialplan(context.Background(), nil, ""); err == nil {
 			t.Fatal("nil 会议应报错")
 		}
 	})
@@ -99,7 +142,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 		conf := base
 		conf.ModeratorPin = "8899"
 		conf.RecordEnabled = 1
-		out, err := renderConferenceDialplan(context.Background(), &conf)
+		out, err := renderConferenceDialplan(context.Background(), &conf, "")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -123,7 +166,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 
 	t.Run("未开启录音不下发变量", func(t *testing.T) {
 		conf := base
-		out, err := renderConferenceDialplan(context.Background(), &conf)
+		out, err := renderConferenceDialplan(context.Background(), &conf, "")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}

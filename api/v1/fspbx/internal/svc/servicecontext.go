@@ -356,6 +356,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	})
 	fsMetrics.Start()
 
+	// M3.2-2：会议按域路由（号码域内唯一、房间名带域隔离）。默认关闭。
+	conferenceService := service.NewConferenceService(conferenceRepo, eslClient)
+	conferenceService.SetDomainEnabled(c.XmlCurl.DomainRoutingEnabled)
+
 	return &ServiceContext{
 		Config:    c,
 		CommonRpc: newCommonRpc(c.CommonRpc),
@@ -410,7 +414,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		RingGroupService:     service.NewRingGroupService(ringGroupRepo, extensionRepo, eslClient),
 		TimeConditionService: service.NewTimeConditionService(timeConditionRepo, extensionRepo, eslClient),
 		// C4：会议管理
-		ConferenceService: service.NewConferenceService(conferenceRepo, eslClient),
+		ConferenceService: conferenceService,
 		// C8：号码黑白名单
 		NumberFilterService: service.NewNumberFilterService(numberFilterRepo, eslClient),
 		// C7：等待音目录

@@ -125,6 +125,9 @@ XmlCurl:
   #     否则会因 Unknown column 导致全部注册失败。
   AllowedDomains: []
   DomainLookupEnabled: false
+  # 按域路由（M3.2-2）：开启后会议号按域过滤、会议房间名渲染为 number@domain@custom。
+  # 必须先执行 docs/sql/40_multi_domain_routing.sql；关闭时不查 domain 列，行为与升级前一致。
+  DomainRoutingEnabled: false
 
 # 话机自动配置：按设备渲染模板，话机通过 /provision/{deviceKey}?token=<签名> 拉取
 # Token 为下发地址签名密钥（HMAC-SHA256），留空视为未启用；渲染内容含分机注册密码，生产必须配置

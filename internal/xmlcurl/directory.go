@@ -530,7 +530,8 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 
 	// C4：会议动态 dialplan（带 PIN 准入）。约定 tag=conference，key=会议号。
 	if section == "dialplan" && tag == "conference" && s.conferenceRepo != nil {
-		return s.resolveConferenceDialplan(ctx, key)
+		// 管理面调试路径：按会议号渲染，不做域过滤（手工带 tag=conference 时没有可信域）
+		return s.resolveConferenceDialplan(ctx, key, "")
 	}
 
 	// C6：队列来话入口。约定 tag=queue，key=队列号。
@@ -647,13 +648,23 @@ func (s *DirectoryService) resolveTimeConditionDialplan(ctx context.Context, acc
 
 // resolveConferenceDialplan 按会议号查 pbx_conference 并生成带 PIN 准入的 dialplan XML。
 // 停用的会议按未命中处理（ok=false），FS 回落本地 XML 后无对应路由，呼叫无法入会。
-func (s *DirectoryService) resolveConferenceDialplan(ctx context.Context, number string) (string, bool, error) {
+func (s *DirectoryService) resolveConferenceDialplan(ctx context.Context, number, domain string) (string, bool, error) {
 	number = strings.TrimSpace(number)
 	if number == "" {
 		return "", false, nil
 	}
 
-	conf, err := s.conferenceRepo.FindByNumber(ctx, number)
+	// domain 为空表示单域口径（不查 domain 列）；非空才走域过滤，
+	// 这样未执行 40 号脚本的库不会因 Unknown column 让会议路由整体失败。
+	var (
+		conf *model.PbxConference
+		err  error
+	)
+	if domain = strings.TrimSpace(domain); domain != "" {
+		conf, err = s.conferenceRepo.FindByNumberForDomain(ctx, number, domain)
+	} else {
+		conf, err = s.conferenceRepo.FindByNumber(ctx, number)
+	}
 	if err != nil {
 		if repo.IsNotFound(err) {
 			return "", false, nil
@@ -664,7 +675,7 @@ func (s *DirectoryService) resolveConferenceDialplan(ctx context.Context, number
 		return "", false, nil
 	}
 
-	xmlData, err := renderConferenceDialplan(ctx, conf)
+	xmlData, err := renderConferenceDialplan(ctx, conf, domain)
 	if err != nil {
 		return "", false, err
 	}
@@ -681,7 +692,7 @@ func (s *DirectoryService) resolveConferenceDialplan(ctx context.Context, number
 // 永远不会自发带上 tag=conference；后者只用于管理面调试。
 // 因此真实呼入必须由 handler 取出被叫号（Hunt-Destination-Number 等）调用本方法，
 // 命中会议就返回带 PIN 准入的 extension，未命中返回 ok=false 继续走原有解析链。
-func (s *DirectoryService) ResolveConferenceByDestination(ctx context.Context, destNumber string) (string, bool, error) {
+func (s *DirectoryService) ResolveConferenceByDestination(ctx context.Context, destNumber, domain string) (string, bool, error) {
 	if s.conferenceRepo == nil {
 		return "", false, nil
 	}
@@ -690,7 +701,7 @@ func (s *DirectoryService) ResolveConferenceByDestination(ctx context.Context, d
 	if !conferenceNumberPattern.MatchString(destNumber) {
 		return "", false, nil
 	}
-	return s.resolveConferenceDialplan(ctx, destNumber)
+	return s.resolveConferenceDialplan(ctx, destNumber, domain)
 }
 
 // ResolveQueueByDestination 按**被叫号码**渲染队列来话入口（C6 生产路径）。

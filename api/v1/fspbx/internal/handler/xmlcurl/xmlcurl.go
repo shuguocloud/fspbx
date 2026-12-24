@@ -93,7 +93,14 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 
 			// C4：会议优先。会议号与队列号共用被叫号码空间，保存侧已做交叉排重，
 			// 这里保持固定优先级，避免同一号码随机命中两种路由。
-			xmlData, ok, err := ctx.DirectoryService.ResolveConferenceByDestination(r.Context(), destNumber)
+			//
+			// M3.2-2：只有开启按域路由才把域传下去。关闭时传空串，
+			// 会议解析走原查询（不碰 domain 列），未执行 40 号脚本的库照常工作。
+			confDomain := ""
+			if ctx.Config.XmlCurl.DomainRoutingEnabled {
+				confDomain = domain
+			}
+			xmlData, ok, err := ctx.DirectoryService.ResolveConferenceByDestination(r.Context(), destNumber, confDomain)
 			if err != nil {
 				logx.WithContext(r.Context()).Errorf("xml_curl conference resolve err=%v dest=%q", err, destNumber)
 				http.Error(w, "internal error", http.StatusInternalServerError)

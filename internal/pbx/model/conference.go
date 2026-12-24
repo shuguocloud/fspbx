@@ -23,6 +23,8 @@ type PbxConference struct {
 	Id           uint64 `db:"id" json:"id"`
 	Name         string `db:"name" json:"name"`
 	Number       string `db:"number" json:"number"`
+	// Domain 会议所属域（M3.2-2）：空串=通配（任何域拨该号都命中，存量行为）
+	Domain       string `db:"domain" json:"domain"`
 	Pin          string `db:"pin" json:"pin"`
 	ModeratorPin string `db:"moderator_pin" json:"moderatorPin"`
 	MaxMembers   int64  `db:"max_members" json:"maxMembers"`
