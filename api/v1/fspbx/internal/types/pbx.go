@@ -25,6 +25,8 @@ type ListExtensionsResp struct {
 
 type GetExtensionReq struct {
 	Account string `path:"account"`
+	// Domain 定位域（M3.2-1b）：省略=不限域但要求唯一；`*`=通配行；其它=精确域
+	Domain *string `form:"domain,optional"`
 }
 
 type ExtensionResp struct {
@@ -39,6 +41,8 @@ type CreateExtensionReq struct {
 	TollAllow *string `json:"tollAllow,optional"`
 	LimitMax  *int64  `json:"limitMax,optional"`
 	CallGroup *string `json:"callGroup,optional"`
+	// Domain 注册域（M3.2-1b）：留空=通配（任何域均可注册该账号）
+	Domain string `json:"domain,optional"`
 }
 
 type UpdateExtensionReq struct {
@@ -49,17 +53,20 @@ type UpdateExtensionReq struct {
 	TollAllow *string `json:"tollAllow,optional"`
 	LimitMax  *int64  `json:"limitMax,optional"`
 	CallGroup *string `json:"callGroup,optional"`
-	// Domain 注册域（M3.2）：指针语义同上，不传=保持原值，传空串=改回通配。
-	// 多域未启用时后端会拒绝该字段（避免在无 domain 列的库上写）。
-	Domain *string `json:"domain,optional"`
+	// Domain 定位域（query，M3.2-1b）：同账号多域并存时必须显式指定（通配域用 *）
+	Domain *string `form:"domain,optional"`
+	// NewDomain 新注册域（body）：不传=不改；传空串=改回通配；其它=改为该域
+	NewDomain *string `json:"newDomain,optional"`
 }
 
 type DeleteExtensionReq struct {
-	Account string `path:"account"`
+	Account string  `path:"account"`
+	Domain  *string `form:"domain,optional"`
 }
 
 type GetExtensionRegistrationReq struct {
-	Account string `path:"account"`
+	Account string  `path:"account"`
+	Domain  *string `form:"domain,optional"`
 }
 
 type ExtensionRegistrationResp struct {

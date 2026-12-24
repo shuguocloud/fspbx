@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 
@@ -90,63 +91,82 @@ func (s *ExtensionService) DomainEnabled() bool {
 // domainPattern 域格式：字母数字与 . - ，长度 1~128（不接受空，空用清除语义走空串）
 var domainPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,126}[A-Za-z0-9])?$`)
 
-// SetDomain 设置分机注册域（M3.2）。domain 传空串表示改回通配。
-// 注意：域是目录缓存的 key 维度之一，改完必须 reload，否则 FS 与缓存仍按旧域渲染。
-func (s *ExtensionService) SetDomain(ctx context.Context, account, domain string) error {
-	account = Trimmed(account)
-	domain = strings.ToLower(Trimmed(domain))
-	if account == "" {
-		return ErrParam("ExtensionService.SetDomain", "account 不能为空")
-	}
-	if domain != "" && !domainPattern.MatchString(domain) {
-		return ErrParam("ExtensionService.SetDomain", "domain 只允许字母数字与 . -，长度 1~128；留空表示通配")
-	}
-	if !s.domainEnabled {
-		return ErrParam("ExtensionService.SetDomain",
-			"多域未启用：请先执行 docs/sql/38_multi_domain.sql 并配置 XmlCurl.DomainLookupEnabled=true")
-	}
+// 注意：1b 之后不再提供「按账号改域」的方法——同账号可能有多行，
+// 必须走 Update 的 Scope + NewDomain（内部按主键更新）。
 
-	if _, err := s.repo.FindByAccount(ctx, account); err != nil {
-		if repo.IsNotFound(err) {
-			return ErrNotFound("ExtensionService.SetDomain", "分机不存在: "+account)
-		}
-		return err
-	}
-
-	affected, err := s.repo.UpdateDomain(ctx, account, domain)
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return ErrNotFound("ExtensionService.SetDomain", "分机不存在: "+account)
-	}
-
-	ReloadXmlIfDirty(ctx, s.esl, "extension.SetDomain", account)
-
-	return nil
-}
-
-// List 分页查询分机。
+// List 分页查询分机。多域启用时把 domain 列一并取出，供管理端显示与消歧；
+// 未启用时不选该列，兼容尚未执行 38 号脚本的库。
 func (s *ExtensionService) List(ctx context.Context, q repo.ExtensionQuery) ([]model.SipAccount, int64, error) {
+	if s.domainEnabled {
+		q.IncludeDomain = true
+	}
+
 	return s.repo.List(ctx, q)
 }
 
-// Get 查询单个分机。
-func (s *ExtensionService) Get(ctx context.Context, account string) (*model.SipAccount, error) {
-	account = Trimmed(account)
-	if account == "" {
-		return nil, ErrParam("ExtensionService.Get", "account 不能为空")
-	}
-
-	row, err := s.repo.FindByAccount(ctx, account)
+// Get 查询单个分机。scope 为定位域：""=不限（要求唯一）、"*"=通配行、其它=精确域。
+func (s *ExtensionService) Get(ctx context.Context, account, scope string) (*model.SipAccount, error) {
+	row, err := s.resolve(ctx, account, scope, "ExtensionService.Get")
 	if err != nil {
-		if repo.IsNotFound(err) {
-			return nil, ErrNotFound("ExtensionService.Get", "account="+account)
-		}
 		return nil, err
 	}
 
 	return row, nil
+}
+
+// resolve 按 (账号, 域作用域) 定位唯一一行。
+// scope 语义：""=不限域但必须唯一；"*"=只定位通配行（DB 里 domain=”）；其它=精确域。
+// 未开启多域时退化为按账号查（不碰 domain 列），保证存量部署可用。
+func (s *ExtensionService) resolve(ctx context.Context, account, scope, where string) (*model.SipAccount, error) {
+	account = Trimmed(account)
+	if account == "" {
+		return nil, ErrParam(where, "account 不能为空")
+	}
+
+	if !s.domainEnabled {
+		row, err := s.repo.FindByAccount(ctx, account)
+		if err != nil {
+			return nil, mapExtensionLookupError(err, where, account)
+		}
+		return row, nil
+	}
+
+	scope = strings.TrimSpace(scope)
+	switch scope {
+	case "":
+		row, err := s.repo.FindUnique(ctx, account)
+		if err != nil {
+			return nil, mapExtensionLookupError(err, where, account)
+		}
+		return row, nil
+	case "*":
+		row, err := s.repo.FindByAccountDomain(ctx, account, "")
+		if err != nil {
+			return nil, mapExtensionLookupError(err, where, account)
+		}
+		return row, nil
+	default:
+		row, err := s.repo.FindByAccountDomain(ctx, account, strings.ToLower(scope))
+		if err != nil {
+			return nil, mapExtensionLookupError(err, where, account+"@"+scope)
+		}
+		return row, nil
+	}
+}
+
+// mapExtensionLookupError 统一把仓储错误映射为业务错误。
+// 歧义（同账号多域）必须变成明确提示，而不是让调用方猜/静默取第一条。
+func mapExtensionLookupError(err error, where, target string) error {
+	switch {
+	case err == nil:
+		return nil
+	case repo.IsNotFound(err):
+		return ErrNotFound(where, target)
+	case errors.Is(err, repo.ErrAmbiguousAccount):
+		return ErrConflict(where, "分机 "+target+" 在多个域下同时存在，请指定 domain 定位（通配域用 *）")
+	default:
+		return err
+	}
 }
 
 // Create 新增分机。status=0 表示允许注册，非 0 表示停用。
@@ -271,7 +291,10 @@ func resolvePolicyForUpdate(where string, in ExtensionPolicyInput, current *mode
 	return
 }
 
-func (s *ExtensionService) Create(ctx context.Context, account, password string, status int64, policy ExtensionPolicyInput) (*model.SipAccount, error) {
+// Create 新增分机。domain 为空表示通配域（任何域都能注册该账号）。
+func (s *ExtensionService) Create(ctx context.Context, account, domain, password string, status int64, policy ExtensionPolicyInput) (*model.SipAccount, error) {
+	const where = "ExtensionService.Create"
+
 	account = Trimmed(account)
 	if err := validateExtensionAccount(account); err != nil {
 		return nil, err
@@ -291,54 +314,77 @@ func (s *ExtensionService) Create(ctx context.Context, account, password string,
 		return nil, err
 	}
 
-	if _, err := s.repo.FindByAccount(ctx, account); err == nil {
-		return nil, ErrConflict("ExtensionService.Create", "account="+account)
-	} else if !repo.IsNotFound(err) {
+	domain = strings.ToLower(Trimmed(domain))
+	if domain != "" && !domainPattern.MatchString(domain) {
+		return nil, ErrParam(where, "domain 只允许字母数字与 . -，长度 1~128；留空表示通配")
+	}
+	if domain != "" && !s.domainEnabled {
+		return nil, ErrParam(where,
+			"多域未启用：请先执行 docs/sql/38_multi_domain.sql 与 39_multi_domain_uk.sql，并配置 XmlCurl.DomainLookupEnabled=true")
+	}
+
+	if s.domainEnabled {
+		// 多域：唯一性是 (账号, 域)，同账号可在不同域各建一条
+		if _, err := s.repo.FindByAccountDomain(ctx, account, domain); err == nil {
+			return nil, ErrConflict(where, "分机 "+account+" 在 "+describeDomain(domain)+" 下已存在")
+		} else if !repo.IsNotFound(err) {
+			return nil, err
+		}
+	} else if _, err := s.repo.FindByAccount(ctx, account); err == nil {
+		return nil, ErrConflict(where, "account="+account)
+	} else if !repo.IsNotFound(err) && !errors.Is(err, repo.ErrAmbiguousAccount) {
 		return nil, err
 	}
 
 	row := &model.SipAccount{
 		Account:   account,
+		Domain:    domain,
 		Password:  password,
 		Status:    status,
 		TollAllow: tollAllow,
 		LimitMax:  limitMax,
 		CallGroup: callGroup,
 	}
-	if _, err := s.repo.Insert(ctx, row); err != nil {
-		return nil, ErrConflictIfDuplicate(err, "ExtensionService.Create", "account="+account)
+
+	var insertErr error
+	if s.domainEnabled {
+		_, insertErr = s.repo.InsertWithDomain(ctx, row)
+	} else {
+		_, insertErr = s.repo.Insert(ctx, row)
+	}
+	if insertErr != nil {
+		return nil, ErrConflictIfDuplicate(insertErr, where, account+"@"+describeDomain(domain))
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "extension.Create", account)
 	return row, nil
 }
 
-// Update 更新分机密码、状态与呼叫策略。password 为空时保留原密码。
-func (s *ExtensionService) Update(ctx context.Context, account, password string, status int64, policy ExtensionPolicyInput) (*model.SipAccount, error) {
-	account = Trimmed(account)
-	if account == "" {
-		return nil, ErrParam("ExtensionService.Update", "account 不能为空")
+// Update 更新分机密码、状态、呼叫策略与注册域。
+// password 为空时保留原密码；NewDomain 为 nil 表示不改域。
+// Scope 用于在同账号多域并存时定位具体行（""=要求唯一，"*"=通配行，其它=精确域）。
+func (s *ExtensionService) Update(ctx context.Context, in ExtensionUpdateInput) (*model.SipAccount, error) {
+	const where = "ExtensionService.Update"
+
+	if in.Status < 0 {
+		return nil, ErrParam(where, "status 不能为负数")
 	}
-	if status < 0 {
-		return nil, ErrParam("ExtensionService.Update", "status 不能为负数")
-	}
-	if len(password) > 64 {
-		return nil, ErrParam("ExtensionService.Update", "password 长度不能超过 64")
+	if len(in.Password) > 64 {
+		return nil, ErrParam(where, "password 长度不能超过 64")
 	}
 
-	current, err := s.repo.FindByAccount(ctx, account)
+	current, err := s.resolve(ctx, in.Account, in.Scope, where)
 	if err != nil {
-		if repo.IsNotFound(err) {
-			return nil, ErrNotFound("ExtensionService.Update", "account="+account)
-		}
 		return nil, err
 	}
+	account := Trimmed(in.Account)
 
+	password := in.Password
 	if password == "" {
 		password = current.Password
 	}
 
-	tollAllow, limitMax, callGroup, err := resolvePolicyForUpdate("ExtensionService.Update", policy, current)
+	tollAllow, limitMax, callGroup, err := resolvePolicyForUpdate(where, in.Policy, current)
 	if err != nil {
 		return nil, err
 	}
@@ -347,25 +393,91 @@ func (s *ExtensionService) Update(ctx context.Context, account, password string,
 		Id:        current.Id,
 		Account:   account,
 		Password:  password,
-		Status:    status,
+		Status:    in.Status,
 		TollAllow: tollAllow,
 		LimitMax:  limitMax,
 		CallGroup: callGroup,
+		Domain:    current.Domain,
 	}
-	if _, err := s.repo.Update(ctx, row); err != nil {
-		return nil, err
+
+	if s.domainEnabled {
+		// 多域：按主键更新，避免把同账号其它域的行一起改掉
+		if _, err := s.repo.UpdateById(ctx, row); err != nil {
+			return nil, err
+		}
+		if in.NewDomain != nil {
+			if err := s.applyDomain(ctx, row, *in.NewDomain, where); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if in.NewDomain != nil {
+			return nil, ErrParam(where,
+				"多域未启用：请先执行 docs/sql/38_multi_domain.sql 与 39_multi_domain_uk.sql，并配置 XmlCurl.DomainLookupEnabled=true")
+		}
+		if _, err := s.repo.Update(ctx, row); err != nil {
+			return nil, err
+		}
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "extension.Update", account)
 	return row, nil
 }
 
-// Delete 删除分机。删除前校验坐席/终端设备引用，避免留下悬空 extension（审计 020）。
-func (s *ExtensionService) Delete(ctx context.Context, account string) error {
-	account = Trimmed(account)
-	if account == "" {
-		return ErrParam("ExtensionService.Delete", "account 不能为空")
+// ExtensionUpdateInput 分机更新入参。
+type ExtensionUpdateInput struct {
+	Account  string
+	Scope    string
+	Password string
+	Status   int64
+	Policy   ExtensionPolicyInput
+	// NewDomain nil=不改；指向空串=改回通配；其它=改为该域
+	NewDomain *string
+}
+
+// applyDomain 改注册域：先查目标 (账号, 域) 是否已存在，再按主键更新。
+func (s *ExtensionService) applyDomain(ctx context.Context, row *model.SipAccount, newDomain, where string) error {
+	domain := strings.ToLower(Trimmed(newDomain))
+	if domain != "" && !domainPattern.MatchString(domain) {
+		return ErrParam(where, "domain 只允许字母数字与 . -，长度 1~128；留空表示通配")
 	}
+	if domain == row.Domain {
+		return nil
+	}
+	if _, err := s.repo.FindByAccountDomain(ctx, row.Account, domain); err == nil {
+		return ErrConflict(where, "分机 "+row.Account+" 在 "+
+			describeDomain(domain)+" 下已存在")
+	} else if !repo.IsNotFound(err) {
+		return err
+	}
+
+	if _, err := s.repo.UpdateDomainById(ctx, row.Id, domain); err != nil {
+		return err
+	}
+	row.Domain = domain
+
+	return nil
+}
+
+// describeDomain 把 DB 域值转成人能读的文案（空域叫"通配"）。
+func describeDomain(domain string) string {
+	if domain == "" {
+		return "通配域(*)"
+	}
+
+	return "域 " + domain
+}
+
+// Delete 删除分机。删除前校验坐席/终端设备引用，避免留下悬空 extension（审计 020）。
+// scope 语义同 Update：同账号多域并存时必须指定域，否则报歧义。
+func (s *ExtensionService) Delete(ctx context.Context, account, scope string) error {
+	const where = "ExtensionService.Delete"
+
+	row, err := s.resolve(ctx, account, scope, where)
+	if err != nil {
+		return err
+	}
+	account = Trimmed(account)
 
 	refs, err := s.repo.CountRefs(ctx, account)
 	if err != nil {
@@ -375,12 +487,20 @@ func (s *ExtensionService) Delete(ctx context.Context, account string) error {
 		return err
 	}
 
-	affected, err := s.repo.Delete(ctx, account)
-	if err != nil {
-		return err
+	var (
+		affected int64
+		delErr   error
+	)
+	if s.domainEnabled {
+		affected, delErr = s.repo.DeleteById(ctx, row.Id)
+	} else {
+		affected, delErr = s.repo.Delete(ctx, account)
+	}
+	if delErr != nil {
+		return delErr
 	}
 	if affected == 0 {
-		return ErrNotFound("ExtensionService.Delete", "account="+account)
+		return ErrNotFound(where, "account="+account)
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "extension.Delete", account)

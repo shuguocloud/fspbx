@@ -52,7 +52,7 @@ func (l *ExtensionLogic) List(req types.ListExtensionsReq) (*types.ListExtension
 }
 
 func (l *ExtensionLogic) Get(req types.GetExtensionReq) (*types.ExtensionResp, error) {
-	row, err := l.svcCtx.ExtensionService.Get(l.ctx, req.Account)
+	row, err := l.svcCtx.ExtensionService.Get(l.ctx, req.Account, scopeOfDomain(req.Domain))
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +60,17 @@ func (l *ExtensionLogic) Get(req types.GetExtensionReq) (*types.ExtensionResp, e
 	return &types.ExtensionResp{Extension: row}, nil
 }
 
+// scopeOfDomain 把可选的定位域参数归一化：nil → 空串（不限域，要求唯一）。
+func scopeOfDomain(domain *string) string {
+	if domain == nil {
+		return ""
+	}
+
+	return strings.TrimSpace(*domain)
+}
+
 func (l *ExtensionLogic) Create(req types.CreateExtensionReq) (*types.ExtensionResp, error) {
-	row, err := l.svcCtx.ExtensionService.Create(l.ctx, req.Account, req.Password, req.Status,
+	row, err := l.svcCtx.ExtensionService.Create(l.ctx, req.Account, req.Domain, req.Password, req.Status,
 		service.ExtensionPolicyInput{
 			TollAllow: req.TollAllow,
 			LimitMax:  req.LimitMax,
@@ -75,27 +84,27 @@ func (l *ExtensionLogic) Create(req types.CreateExtensionReq) (*types.ExtensionR
 }
 
 func (l *ExtensionLogic) Update(req types.UpdateExtensionReq) (*types.ExtensionResp, error) {
-	row, err := l.svcCtx.ExtensionService.Update(l.ctx, req.Account, req.Password, req.Status,
-		service.ExtensionPolicyInput{
+	row, err := l.svcCtx.ExtensionService.Update(l.ctx, service.ExtensionUpdateInput{
+		Account:  req.Account,
+		Scope:    scopeOfDomain(req.Domain),
+		Password: req.Password,
+		Status:   req.Status,
+		Policy: service.ExtensionPolicyInput{
 			TollAllow: req.TollAllow,
 			LimitMax:  req.LimitMax,
 			CallGroup: req.CallGroup,
-		})
+		},
+		NewDomain: req.NewDomain,
+	})
 	if err != nil {
 		return nil, err
-	}
-	// M3.2：域单独落库（domain 列可能尚未创建，由服务层按开关拦截）
-	if req.Domain != nil {
-		if err := l.svcCtx.ExtensionService.SetDomain(l.ctx, req.Account, *req.Domain); err != nil {
-			return nil, err
-		}
 	}
 
 	return &types.ExtensionResp{Extension: row}, nil
 }
 
 func (l *ExtensionLogic) Delete(req types.DeleteExtensionReq) (*types.DeleteResp, error) {
-	if err := l.svcCtx.ExtensionService.Delete(l.ctx, req.Account); err != nil {
+	if err := l.svcCtx.ExtensionService.Delete(l.ctx, req.Account, scopeOfDomain(req.Domain)); err != nil {
 		return nil, err
 	}
 
@@ -104,7 +113,7 @@ func (l *ExtensionLogic) Delete(req types.DeleteExtensionReq) (*types.DeleteResp
 
 // Registration 查询分机当前注册态（依赖 ESL）。
 func (l *ExtensionLogic) Registration(req types.GetExtensionRegistrationReq) (*types.ExtensionRegistrationResp, error) {
-	if _, err := l.svcCtx.ExtensionService.Get(l.ctx, req.Account); err != nil {
+	if _, err := l.svcCtx.ExtensionService.Get(l.ctx, req.Account, scopeOfDomain(req.Domain)); err != nil {
 		return nil, err
 	}
 
