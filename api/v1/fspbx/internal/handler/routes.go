@@ -12,6 +12,7 @@ import (
 	audit "fspbx/api/v1/fspbx/internal/handler/audit"
 	auth "fspbx/api/v1/fspbx/internal/handler/auth"
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
+	conference "fspbx/api/v1/fspbx/internal/handler/conference"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	export "fspbx/api/v1/fspbx/internal/handler/export"
@@ -517,6 +518,17 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/time-conditions", Handler: timecondition.CreateTimeConditionHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/time-conditions/:id", Handler: timecondition.UpdateTimeConditionHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/time-conditions/:id", Handler: timecondition.DeleteTimeConditionHandler(serverCtx)},
+		},
+	)
+
+	// C4：会议管理（pbx_conference，带 PIN 准入的动态 dialplan）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/conferences", Handler: conference.ListConferencesHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/conferences/:id", Handler: conference.GetConferenceHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/conferences", Handler: conference.CreateConferenceHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/conferences/:id", Handler: conference.UpdateConferenceHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/conferences/:id", Handler: conference.DeleteConferenceHandler(serverCtx)},
 		},
 	)
 

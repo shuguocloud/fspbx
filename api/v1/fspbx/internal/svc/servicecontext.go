@@ -93,6 +93,8 @@ type ServiceContext struct {
 	RingGroupService        *service.RingGroupService
 	TimeConditionService    *service.TimeConditionService
 	VoicemailMailboxService *service.VoicemailMailboxService
+	// C4：会议管理
+	ConferenceService    *service.ConferenceService
 	SystemParamService      *service.SystemParamService
 	RecordingMetaService    *service.RecordingMetaService
 	SkillService     *service.SkillService
@@ -172,6 +174,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	// S4：新增仓储
 	ringGroupRepo := repo.NewRingGroupRepo(store)
 	timeConditionRepo := repo.NewTimeConditionRepo(store)
+	// C4：会议仓储
+	conferenceRepo := repo.NewConferenceRepo(store)
 	voicemailMailboxRepo := repo.NewVoicemailMailboxRepo(store)
 	systemParamRepo := repo.NewSystemParamRepo(store)
 	recordingMetaRepo := repo.NewRecordingMetaRepo(store)
@@ -282,6 +286,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	xmlCache := xmlcurl.NewCache(auxRedis)
 	// S4：传入 ringGroupRepo / voicemailRepo / timeConditionRepo 支持振铃组动态 dialplan + 语音信箱 directory 变量注入 + 时间条件动态 dialplan
 	directoryService := xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo, xmlCache, eslClient, ringGroupRepo, voicemailMailboxRepo, timeConditionRepo)
+	// C4：注入会议仓储，启用带 PIN 准入的会议 dialplan 渲染（不注入则该渲染降级为未命中）
+	directoryService.SetConferenceRepo(conferenceRepo)
 	// 配置变更后由 Service 层回调：清进程内/Redis 缓存 + 精确清 FS 用户缓存
 	service.SetXmlInvalidator(directoryService)
 
@@ -360,6 +366,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据
 		RingGroupService:        service.NewRingGroupService(ringGroupRepo, extensionRepo, eslClient),
 		TimeConditionService:    service.NewTimeConditionService(timeConditionRepo, extensionRepo, eslClient),
+		// C4：会议管理
+		ConferenceService:    service.NewConferenceService(conferenceRepo, eslClient),
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),
