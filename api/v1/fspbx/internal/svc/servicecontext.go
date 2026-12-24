@@ -386,8 +386,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		InstanceID: instanceID,
 		StartedAt:  startedAt,
 		Store:      store,
-		Esl:       eslClient,
-		CallCtl:   callController,
+		Esl:        eslClient,
+		CallCtl:    callController,
 
 		ExtensionRepo:      extensionRepo,
 		XmlConfigRepo:      xmlConfigRepo,
