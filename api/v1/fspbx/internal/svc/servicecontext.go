@@ -97,6 +97,8 @@ type ServiceContext struct {
 	ConferenceService    *service.ConferenceService
 	// C8：号码黑白名单
 	NumberFilterService *service.NumberFilterService
+	// C7：等待音目录
+	MohService *service.MohService
 	SystemParamService      *service.SystemParamService
 	RecordingMetaService    *service.RecordingMetaService
 	SkillService     *service.SkillService
@@ -180,6 +182,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	conferenceRepo := repo.NewConferenceRepo(store)
 	// C8：号码黑白名单
 	numberFilterRepo := repo.NewNumberFilterRepo(store)
+	// C7：等待音目录
+	mohRepo := repo.NewMohRepo(store)
 	voicemailMailboxRepo := repo.NewVoicemailMailboxRepo(store)
 	systemParamRepo := repo.NewSystemParamRepo(store)
 	recordingMetaRepo := repo.NewRecordingMetaRepo(store)
@@ -247,6 +251,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	// C6：队列服务需感知会议号，避免可直拨的队列号与会议号撞车
 	queueServiceWithConference := service.NewQueueService(queueRepo, agentRepo, eslClient)
 	queueServiceWithConference.SetConferenceRepo(conferenceRepo)
+	// C7：队列的 moh_file 做等待音引用完整性校验
+	queueServiceWithConference.SetMohRepo(mohRepo)
 	skillService := service.NewSkillService(skillRepo, agentRepo, queueRepo, queueOverflowRepo, acdEngine)
 	agentHub := ws.NewHub(acdEngine, agentService)
 	// 动作白名单为空时放行全部内置动作（配置化：改 yaml 即可收窄坐席可用动作）
@@ -381,6 +387,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		ConferenceService:    service.NewConferenceService(conferenceRepo, eslClient),
 		// C8：号码黑白名单
 		NumberFilterService: service.NewNumberFilterService(numberFilterRepo, eslClient),
+		// C7：等待音目录
+		MohService: service.NewMohService(mohRepo, queueRepo, eslClient),
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),

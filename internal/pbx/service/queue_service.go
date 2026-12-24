@@ -44,6 +44,8 @@ type QueueService struct {
 	// conferences 会议号存在性校验（C6）：队列号与会议号共用被叫号码空间，
 	// 撞号会让同一被叫同时命中两种动态路由。nil 表示不校验。
 	conferences *repo.ConferenceRepo
+	// mohRepo 等待音目录（C7）：校验 moh_file 引用完整性。nil 表示不校验。
+	mohRepo *repo.MohRepo
 }
 
 // NewQueueService 创建 QueueService。eslClient 可传 nil。
@@ -55,6 +57,11 @@ func NewQueueService(queueRepo *repo.QueueRepo, agentRepo *repo.AgentRepo, eslCl
 // 采用可选 setter，避免改动既有构造签名与调用方。
 func (s *QueueService) SetConferenceRepo(r *repo.ConferenceRepo) {
 	s.conferences = r
+}
+
+// SetMohRepo 注入等待音仓储，启用 moh_file 引用完整性校验（C7）。
+func (s *QueueService) SetMohRepo(r *repo.MohRepo) {
+	s.mohRepo = r
 }
 
 // dialableQueueNoPattern 可直接拨入的队列号（2-6 位、首位非 0）。
@@ -105,7 +112,7 @@ func (s *QueueService) Get(ctx context.Context, queueNo string) (*model.PbxQueue
 
 // Create 新增队列。
 func (s *QueueService) Create(ctx context.Context, q *model.PbxQueue) (*model.PbxQueue, error) {
-	if err := s.normalizeAndValidate(q, "QueueService.Create"); err != nil {
+	if err := s.normalizeAndValidate(ctx, q, "QueueService.Create"); err != nil {
 		return nil, err
 	}
 
@@ -132,7 +139,7 @@ func (s *QueueService) Create(ctx context.Context, q *model.PbxQueue) (*model.Pb
 
 // Update 更新队列。
 func (s *QueueService) Update(ctx context.Context, q *model.PbxQueue) (*model.PbxQueue, error) {
-	if err := s.normalizeAndValidate(q, "QueueService.Update"); err != nil {
+	if err := s.normalizeAndValidate(ctx, q, "QueueService.Update"); err != nil {
 		return nil, err
 	}
 
@@ -263,7 +270,7 @@ func (s *QueueService) Unbind(ctx context.Context, queueNo, agentNo string) erro
 }
 
 // normalizeAndValidate 归一化并校验队列字段。
-func (s *QueueService) normalizeAndValidate(q *model.PbxQueue, where string) error {
+func (s *QueueService) normalizeAndValidate(ctx context.Context, q *model.PbxQueue, where string) error {
 	q.QueueNo = Trimmed(q.QueueNo)
 	q.Name = Trimmed(q.Name)
 	q.Strategy = Trimmed(q.Strategy)
@@ -302,6 +309,21 @@ func (s *QueueService) normalizeAndValidate(q *model.PbxQueue, where string) err
 	}
 	if q.MohFile != "" && (strings.ContainsAny(q.MohFile, mohFileIllegalChars) || strings.Contains(q.MohFile, "..")) {
 		return ErrParam(where, "mohFile 不能包含 XML 元字符、空白或 ..")
+	}
+	// C7：等待音必须已在 pbx_moh 登记且启用。
+	// 原先只校验字符，写错一个字母（例如 local_strem://moh）会静默变成「无等待音」，
+	// 现网表现为「拨进去没有声音」，极难排查，因此在保存侧做引用完整性。
+	if q.MohFile != "" && s.mohRepo != nil {
+		item, err := s.mohRepo.FindByUri(ctx, q.MohFile)
+		if err != nil {
+			if repo.IsNotFound(err) {
+				return ErrParam(where, "mohFile "+q.MohFile+" 未登记，请先在「等待音管理」中登记该 URI")
+			}
+			return err
+		}
+		if item.Enabled != 1 {
+			return ErrParam(where, "mohFile "+q.MohFile+" 已停用，请先启用或换用其他等待音")
+		}
 	}
 	if utf8.RuneCountInString(q.Remark) > 255 {
 		return ErrParam(where, "remark 长度不能超过 255")

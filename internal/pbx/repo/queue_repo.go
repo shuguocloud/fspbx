@@ -43,6 +43,18 @@ func NewQueueRepo(conn sqlx.SqlConn) *QueueRepo {
 
 const queueColumns = "id, queue_no, name, strategy, max_wait_sec, max_queue_size, max_call_sec, moh_file, enabled, remark, updated_at"
 
+// ListByMohFile 按等待音 URI 反查引用它的队列（C7）。
+// 用于等待音目录的引用完整性校验与「使用面可见」，避免删改被引用项。
+func (r *QueueRepo) ListByMohFile(ctx context.Context, mohFile string) ([]model.PbxQueue, error) {
+	var rows []model.PbxQueue
+	err := r.conn.QueryRowsCtx(ctx, &rows,
+		"SELECT "+queueColumns+" FROM pbx_queue WHERE moh_file = ? ORDER BY queue_no ASC", mohFile)
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 // FindByQueueNo 按队列号查询。
 func (r *QueueRepo) FindByQueueNo(ctx context.Context, queueNo string) (*model.PbxQueue, error) {
 	var row model.PbxQueue

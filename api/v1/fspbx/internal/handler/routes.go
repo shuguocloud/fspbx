@@ -15,6 +15,7 @@ import (
 	conference "fspbx/api/v1/fspbx/internal/handler/conference"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
 	numberfilter "fspbx/api/v1/fspbx/internal/handler/numberfilter"
+	moh "fspbx/api/v1/fspbx/internal/handler/moh"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	export "fspbx/api/v1/fspbx/internal/handler/export"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
@@ -519,6 +520,20 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/time-conditions", Handler: timecondition.CreateTimeConditionHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/time-conditions/:id", Handler: timecondition.UpdateTimeConditionHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/time-conditions/:id", Handler: timecondition.DeleteTimeConditionHandler(serverCtx)},
+		},
+	)
+
+	// C7：等待音目录（只管理引用，音频文件由运维放到 FS 主机）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/moh", Handler: moh.ListMohHandler(serverCtx)},
+			// 供队列表单下拉，只返回 enabled=1 的条目（独立路径，避免与 /moh/:id 歧义）
+			{Method: http.MethodGet, Path: "/api/v1/moh-options", Handler: moh.ListEnabledMohHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/moh/:id", Handler: moh.GetMohHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/moh/:id/usage", Handler: moh.MohUsageHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/moh", Handler: moh.CreateMohHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/moh/:id", Handler: moh.UpdateMohHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/moh/:id", Handler: moh.DeleteMohHandler(serverCtx)},
 		},
 	)
 

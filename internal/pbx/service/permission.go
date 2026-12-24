@@ -29,6 +29,8 @@ var rolePermissions = map[string][]string{
 		"conference.view", "conference.add", "conference.edit", "conference.delete",
 		// C8：号码黑白名单
 		"numberfilter.view", "numberfilter.add", "numberfilter.edit", "numberfilter.delete",
+		// C7：等待音目录
+		"moh.view", "moh.add", "moh.edit", "moh.delete",
 		"voicemail.view", "voicemail.add", "voicemail.edit", "voicemail.delete",
 		"systemparam.view", "systemparam.edit",
 		"recordingmeta.view",
@@ -45,6 +47,7 @@ var rolePermissions = map[string][]string{
 		"ringgroup.view", "timecondition.view", "voicemail.view",
 		"conference.view",
 		"numberfilter.view",
+		"moh.view",
 		"systemparam.view", "recordingmeta.view",
 	},
 }

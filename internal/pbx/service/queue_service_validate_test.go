@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ func TestQueueValidateMohFile(t *testing.T) {
 		{QueueNo: "8000", Name: "q", Remark: strings.Repeat("备", 256)},
 	}
 	for i, q := range bad {
-		if err := s.normalizeAndValidate(q, "test"); err == nil {
+		if err := s.normalizeAndValidate(context.Background(), q, "test"); err == nil {
 			t.Fatalf("非法入参 #%d 应被拒绝: moh=%q", i, q.MohFile)
 		}
 	}
@@ -31,7 +32,7 @@ func TestQueueValidateMohFile(t *testing.T) {
 		{QueueNo: "8000", Name: "q", MohFile: ""},
 	}
 	for i, q := range good {
-		if err := s.normalizeAndValidate(q, "test"); err != nil {
+		if err := s.normalizeAndValidate(context.Background(), q, "test"); err != nil {
 			t.Fatalf("合法入参 #%d 应通过: moh=%q err=%v", i, q.MohFile, err)
 		}
 	}
