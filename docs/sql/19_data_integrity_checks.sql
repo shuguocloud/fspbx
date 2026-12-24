@@ -5,7 +5,7 @@
 -- 背景：
 --   1) fs_xml_config 使用 utf8mb4_bin：cfg_key 大小写、尾随空格敏感。
 --      FreeSWITCH 请求的 key 只要多一个空格或大小写不同就查不到配置（表现为「配置存在但不生效」）。
---   2) cdr 主键为 (uuid, end_stamp)（分区列必须进唯一键），
+--   2) fs_cdr 主键为 (uuid, end_stamp)（分区列必须进唯一键），
 --      FreeSWITCH 重复投递同一话单但 end_stamp 不同时会插入两条重复话单。
 -- 用途：
 --   - 第一部分为巡检 SQL（只读，可随时执行）；
@@ -39,19 +39,19 @@ SELECT id, cfg_section, cfg_tag, cfg_key
   FROM fs_xml_config
  WHERE TRIM(cfg_key) = '' OR TRIM(cfg_section) = '' OR TRIM(cfg_tag) = '';
 
--- 1.4 cdr：同一 uuid 出现多条（重复投递，end_stamp 不同）
+-- 1.4 fs_cdr：同一 uuid 出现多条（重复投递，end_stamp 不同）
 SELECT uuid, COUNT(*) AS cnt, MIN(end_stamp) AS first_end, MAX(end_stamp) AS last_end
-  FROM cdr
+  FROM fs_cdr
  GROUP BY uuid
 HAVING COUNT(*) > 1
  ORDER BY cnt DESC
  LIMIT 100;
 
--- 1.5 cdr：重复话单总量与占比（按天分区表上执行，注意大表耗时）
+-- 1.5 fs_cdr：重复话单总量与占比（按天分区表上执行，注意大表耗时）
 SELECT COUNT(*) AS dup_uuid_groups,
        COALESCE(SUM(cnt - 1), 0) AS redundant_rows
   FROM (
-    SELECT uuid, COUNT(*) AS cnt FROM cdr GROUP BY uuid HAVING COUNT(*) > 1
+    SELECT uuid, COUNT(*) AS cnt FROM fs_cdr GROUP BY uuid HAVING COUNT(*) > 1
   ) t;
 
 -- ---------------------------------------------------------------------
@@ -63,11 +63,11 @@ SELECT COUNT(*) AS dup_uuid_groups,
 --     同样必须用 LENGTH 比较，`cfg_key <> TRIM(cfg_key)` 在 PAD SPACE 比较规则下不会命中任何行。
 -- UPDATE fs_xml_config SET cfg_key = TRIM(cfg_key) WHERE LENGTH(cfg_key) <> LENGTH(TRIM(cfg_key));
 
--- 2.2 cdr：按 uuid 去重，保留 end_stamp 最早的一条（其余删除）
+-- 2.2 fs_cdr：按 uuid 去重，保留 end_stamp 最早的一条（其余删除）
 --     重复总量很小时可直接执行；量大时改用第三部分存储过程分批处理。
--- DELETE c FROM cdr c
+-- DELETE c FROM fs_cdr c
 --   JOIN (
---     SELECT uuid, MIN(end_stamp) AS keep_end FROM cdr GROUP BY uuid HAVING COUNT(*) > 1
+--     SELECT uuid, MIN(end_stamp) AS keep_end FROM fs_cdr GROUP BY uuid HAVING COUNT(*) > 1
 --   ) d ON d.uuid = c.uuid AND c.end_stamp > d.keep_end;
 
 -- ---------------------------------------------------------------------
@@ -87,10 +87,10 @@ BEGIN
   END IF;
 
   REPEAT
-    DELETE c FROM cdr c
+    DELETE c FROM fs_cdr c
       JOIN (
         SELECT uuid, MIN(end_stamp) AS keep_end
-          FROM cdr
+          FROM fs_cdr
          GROUP BY uuid
         HAVING COUNT(*) > 1
       ) d ON d.uuid = c.uuid AND c.end_stamp > d.keep_end

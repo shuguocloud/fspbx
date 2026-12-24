@@ -1,5 +1,5 @@
 -- =====================================================================
--- cdr —— mod_cdr_mysql 话单表（参考 DDL，按天 RANGE 分区）
+-- fs_cdr —— mod_cdr_mysql 话单表（参考 DDL，按天 RANGE 分区）
 -- 来源：D:\work\projects\freeswitch\fs_mysql\mod_cdr_mysql\DDL_cdr.sql
 -- 代码：internal/pbx/repo/cdr_repo.go
 -- =====================================================================
@@ -9,7 +9,7 @@
 --   3. 不要建 MAXVALUE 分区 → 一旦存在就再也 ADD PARTITION 失败，滚动脚本失效
 -- =====================================================================
 
-CREATE TABLE IF NOT EXISTS cdr (
+CREATE TABLE IF NOT EXISTS fs_cdr (
   uuid               VARCHAR(64)  NOT NULL COMMENT '通话唯一ID',
   caller_id_name     VARCHAR(128) DEFAULT NULL,
   caller_id_number   VARCHAR(64)  DEFAULT NULL,
@@ -49,13 +49,13 @@ SELECT MAX(PARTITION_DESCRIPTION) AS last_bound,
        FROM_DAYS(MAX(PARTITION_DESCRIPTION)) AS last_date,
        FROM_DAYS(MAX(PARTITION_DESCRIPTION)) - CURDATE() AS days_ahead
 FROM information_schema.PARTITIONS
-WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cdr' AND PARTITION_NAME IS NOT NULL;
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fs_cdr' AND PARTITION_NAME IS NOT NULL;
 
 -- 2. 今日挂断原因
-SELECT hangup_cause, COUNT(*) AS cnt FROM cdr
+SELECT hangup_cause, COUNT(*) AS cnt FROM fs_cdr
 WHERE end_stamp >= CURDATE() GROUP BY hangup_cause ORDER BY cnt DESC;
 
 -- 3. 未接通率
 SELECT COUNT(*) AS total, SUM(answer_stamp IS NULL) AS not_answered,
        ROUND(SUM(answer_stamp IS NULL)/COUNT(*)*100,2) AS pct
-FROM cdr WHERE end_stamp >= CURDATE();
+FROM fs_cdr WHERE end_stamp >= CURDATE();

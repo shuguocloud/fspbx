@@ -19,7 +19,7 @@ type Config struct {
 
 	CacheRedis cache.ClusterConf
 
-	// Store 业务库连接，对应 FreeSWITCH 侧 freeswitch 库（tb_sip_account/fs_xml_config/fs_lcr_rule/cdr）。
+	// Store 业务库连接，对应 FreeSWITCH 侧 freeswitch 库（tb_sip_account/fs_xml_config/fs_lcr_rule/fs_cdr）。
 	Store struct {
 		DriverName string `json:",default=mysql,options=mysql|dm"`
 		DataSource string

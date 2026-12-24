@@ -1,16 +1,16 @@
 -- =====================================================================
--- cdr 归档与保留期清理（BUG-BE-076）
+-- fs_cdr 归档与保留期清理（BUG-BE-076）
 -- 目标库：MySQL 8，库名 freeswitch，字符集 utf8mb4
 -- 日期：2026-12-16
 -- 背景：
 --   已有 08_cdr_partition_roll.sql 只负责「滚动建未来分区」，没有任何归档/删除，
---   cdr 表与分区会无限增长。本脚本按分区滚动归档并清理，保留期由参数控制。
+--   fs_cdr 表与分区会无限增长。本脚本按分区滚动归档并清理，保留期由参数控制。
 -- 前置：
---   1) cdr 已按天分区（04_cdr.sql），且不存在 MAXVALUE 分区；
+--   1) fs_cdr 已按天分区（04_cdr.sql），且不存在 MAXVALUE 分区；
 --   2) 分区名形如 pYYYYMMDD（08 号脚本生成），本脚本只识别该命名。
 -- 说明：
---   - 归档表 cdr_archive 与 cdr 同结构但「非分区」，归档后可按需转存/导出再删除；
---   - 整分区 DROP 只删数据不释放磁盘，需要时低峰 OPTIMIZE TABLE cdr；
+--   - 归档表 cdr_archive 与 fs_cdr 同结构但「非分区」，归档后可按需转存/导出再删除；
+--   - 整分区 DROP 只删数据不释放磁盘，需要时低峰 OPTIMIZE TABLE fs_cdr；
 --   - 只处理 pYYYYMMDD 日分区，p_init 兜底桶（< 2020-01-01）永远不归档/不删除；
 --   - 归档 INSERT 会回放数据量，务必在低峰执行（默认凌晨 02:30）。
 -- =====================================================================
@@ -18,9 +18,9 @@
 SET NAMES utf8mb4;
 
 -- ---------------------------------------------------------------------
--- 一、归档表（执行一次）：与 cdr 同结构，去掉分区
+-- 一、归档表（执行一次）：与 fs_cdr 同结构，去掉分区
 -- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS `cdr_archive` LIKE `cdr`;
+CREATE TABLE IF NOT EXISTS `cdr_archive` LIKE `fs_cdr`;
 ALTER TABLE `cdr_archive` REMOVE PARTITIONING;
 
 -- ---------------------------------------------------------------------
@@ -48,7 +48,7 @@ BEGIN
     SELECT PARTITION_NAME, PARTITION_DESCRIPTION
       FROM information_schema.PARTITIONS
      WHERE TABLE_SCHEMA = DATABASE()
-       AND TABLE_NAME = 'cdr'
+       AND TABLE_NAME = 'fs_cdr'
        AND PARTITION_NAME IS NOT NULL
        AND PARTITION_DESCRIPTION <> 'MAXVALUE'
        -- 只处理 pYYYYMMDD 形式的日分区；p_init（VALUES < 2020-01-01 的兜底桶，
@@ -77,13 +77,13 @@ BEGIN
     END IF;
 
     IF keep_archive = 1 THEN
-      SET @ddl = CONCAT('INSERT IGNORE INTO cdr_archive SELECT * FROM cdr PARTITION (', pname, ')');
+      SET @ddl = CONCAT('INSERT IGNORE INTO cdr_archive SELECT * FROM fs_cdr PARTITION (', pname, ')');
       PREPARE stmt FROM @ddl;
       EXECUTE stmt;
       SET inserted = ROW_COUNT();
       DEALLOCATE PREPARE stmt;
 
-      SET @cnt_src = CONCAT('SELECT COUNT(*) INTO @c1 FROM cdr PARTITION (', pname, ')');
+      SET @cnt_src = CONCAT('SELECT COUNT(*) INTO @c1 FROM fs_cdr PARTITION (', pname, ')');
       PREPARE stmt FROM @cnt_src;
       EXECUTE stmt;
       SET src_rows = @c1;
@@ -95,7 +95,7 @@ BEGIN
       END IF;
     END IF;
 
-    SET @ddl = CONCAT('ALTER TABLE cdr DROP PARTITION ', pname);
+    SET @ddl = CONCAT('ALTER TABLE fs_cdr DROP PARTITION ', pname);
     PREPARE stmt FROM @ddl;
     EXECUTE stmt;
     DEALLOCATE PREPARE stmt;
@@ -132,7 +132,7 @@ DELIMITER ;
 SELECT MIN(FROM_DAYS(CAST(PARTITION_DESCRIPTION AS UNSIGNED) - 1)) AS oldest_partition_date
   FROM information_schema.PARTITIONS
  WHERE TABLE_SCHEMA = DATABASE()
-   AND TABLE_NAME = 'cdr'
+   AND TABLE_NAME = 'fs_cdr'
    AND PARTITION_NAME IS NOT NULL
    AND PARTITION_DESCRIPTION <> 'MAXVALUE';
 
@@ -143,5 +143,5 @@ SELECT COUNT(*) AS archive_rows FROM cdr_archive;
 SELECT COUNT(*) AS partition_count
   FROM information_schema.PARTITIONS
  WHERE TABLE_SCHEMA = DATABASE()
-   AND TABLE_NAME = 'cdr'
+   AND TABLE_NAME = 'fs_cdr'
    AND PARTITION_NAME IS NOT NULL;

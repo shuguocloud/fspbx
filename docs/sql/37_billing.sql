@@ -5,8 +5,8 @@
 --   只算呼出；按 billsec；6 秒进位；最低 1 分钟；月结。
 --
 -- 两个刻意的设计决定：
---   1) 不给 cdr 加 direction 列。
---      cdr 由 FreeSWITCH 侧的 mod_cdr_mysql 写入（外部工程），控制面加列也填不上值；
+--   1) 不给 fs_cdr 加 direction 列。
+--      fs_cdr 由 FreeSWITCH 侧的 mod_cdr_mysql 写入（外部工程），控制面加列也填不上值；
 --      而按 context 推断方向会误判（内部互拨同样是 default）。
 --      本期改为「能被某条启用费率前缀命中 → 视为可计费呼出」：
 --      呼入话单的被叫是内部分机号，不会命中 0/0086 这类外线前缀，自然被排除。

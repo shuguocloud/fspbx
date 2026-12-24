@@ -1,5 +1,5 @@
 -- =====================================================================
--- cdr 按天分区滚动脚本（审计 004）
+-- fs_cdr 按天分区滚动脚本（审计 004）
 -- 目标：每天提前创建未来 N 天的 RANGE 分区，避免「Table has no partition for value」
 -- 约束：表中禁止出现 MAXVALUE 分区，否则 ADD PARTITION 永久失败
 -- 适用：MySQL 5.7 / 8.0（事件调度器或外部 cron 二选一）
@@ -29,13 +29,13 @@ BEGIN
     SELECT COUNT(*) INTO exists_cnt
       FROM information_schema.PARTITIONS
      WHERE TABLE_SCHEMA = DATABASE()
-       AND TABLE_NAME = 'cdr'
+       AND TABLE_NAME = 'fs_cdr'
        AND PARTITION_NAME = pname;
 
     IF exists_cnt = 0 THEN
       -- 分区边界取「当天 + 1 天」的 TO_DAYS，保证当天数据落在 pYYYYMMDD
       SET @ddl = CONCAT(
-        'ALTER TABLE cdr ADD PARTITION (PARTITION ', pname,
+        'ALTER TABLE fs_cdr ADD PARTITION (PARTITION ', pname,
         ' VALUES LESS THAN (TO_DAYS(''', DATE_FORMAT(DATE_ADD(d, INTERVAL 1 DAY), '%Y-%m-%d'), ''')))'
       );
       PREPARE stmt FROM @ddl;
@@ -78,21 +78,21 @@ SELECT MAX(PARTITION_DESCRIPTION) AS last_bound,
        FROM_DAYS(MAX(PARTITION_DESCRIPTION)) - CURDATE() AS days_ahead
   FROM information_schema.PARTITIONS
  WHERE TABLE_SCHEMA = DATABASE()
-   AND TABLE_NAME = 'cdr'
+   AND TABLE_NAME = 'fs_cdr'
    AND PARTITION_NAME IS NOT NULL;
 
 -- 2. 是否误建 MAXVALUE 分区（有则必须先 REORGANIZE 拆分，否则无法 ADD PARTITION）
 SELECT PARTITION_NAME, PARTITION_DESCRIPTION
   FROM information_schema.PARTITIONS
  WHERE TABLE_SCHEMA = DATABASE()
-   AND TABLE_NAME = 'cdr'
+   AND TABLE_NAME = 'fs_cdr'
    AND PARTITION_DESCRIPTION = 'MAXVALUE';
 
 -- 3. 最近 7 天每天的分区/行数（确认写入正常）
 SELECT PARTITION_NAME, TABLE_ROWS
   FROM information_schema.PARTITIONS
  WHERE TABLE_SCHEMA = DATABASE()
-   AND TABLE_NAME = 'cdr'
+   AND TABLE_NAME = 'fs_cdr'
    AND PARTITION_NAME IS NOT NULL
  ORDER BY PARTITION_ORDINAL_POSITION DESC
  LIMIT 7;

@@ -12,6 +12,10 @@ import (
 )
 
 // CdrQuery 话单查询条件，时间范围按 end_stamp（分区列）过滤。
+//
+// 话单表名固定为 fs_cdr：FS 内核在同一库里自建了 46 列的 cdr 表
+// （end_stamp varchar(128)、PK 单列 uuid），与本模块的 11 列分区表结构不同，
+// 两者不可混用；详见台账 D-11。
 type CdrQuery struct {
 	StartTime   *time.Time
 	EndTime     *time.Time
@@ -147,7 +151,7 @@ func buildCdrWhere(q CdrQuery) (string, []interface{}) {
 // queryPage 按 end_stamp 倒序取一页话单，不执行 COUNT。
 func (r *CdrRepo) queryPage(ctx context.Context, cond string, args []interface{}, limit, offset int64) ([]model.Cdr, error) {
 	var rows []model.Cdr
-	listSQL := "SELECT " + cdrColumns + " FROM cdr" + cond +
+	listSQL := "SELECT " + cdrColumns + " FROM fs_cdr" + cond +
 		" ORDER BY end_stamp DESC, uuid ASC LIMIT ? OFFSET ?"
 	listArgs := append(append([]interface{}{}, args...), limit, offset)
 	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
@@ -162,7 +166,7 @@ func (r *CdrRepo) List(ctx context.Context, q CdrQuery) ([]model.Cdr, int64, err
 	cond, args := buildCdrWhere(q)
 
 	var total int64
-	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM cdr"+cond, args...); err != nil {
+	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM fs_cdr"+cond, args...); err != nil {
 		return nil, 0, err
 	}
 
@@ -179,7 +183,7 @@ func (r *CdrRepo) Count(ctx context.Context, q CdrQuery) (int64, error) {
 	cond, args := buildCdrWhere(q)
 
 	var total int64
-	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM cdr"+cond, args...); err != nil {
+	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM fs_cdr"+cond, args...); err != nil {
 		return 0, err
 	}
 
@@ -237,7 +241,7 @@ func (r *CdrRepo) queryAfter(ctx context.Context, cond string, args []interface{
 	}
 
 	var rows []model.Cdr
-	listSQL := "SELECT " + cdrColumns + " FROM cdr" + cursorSQL +
+	listSQL := "SELECT " + cdrColumns + " FROM fs_cdr" + cursorSQL +
 		" ORDER BY end_stamp DESC, uuid ASC LIMIT ?"
 	listArgs := []interface{}{lastEndStamp, lastEndStamp, lastUUID}
 	listArgs = append(listArgs, args...)
@@ -265,13 +269,13 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 		" COALESCE(SUM(duration), 0) AS duration_sum," +
 		" COALESCE(SUM(billsec), 0) AS billsec_sum," +
 		" COALESCE(AVG(duration), 0) AS avg_duration," +
-		" COALESCE(AVG(billsec), 0) AS avg_billsec FROM cdr" + cond
+		" COALESCE(AVG(billsec), 0) AS avg_billsec FROM fs_cdr" + cond
 	if err := r.conn.QueryRowCtx(ctx, &summary, summarySQL, args...); err != nil {
 		return nil, err
 	}
 
 	var byCause []CdrStatItem
-	causeSQL := "SELECT hangup_cause, COUNT(*) AS cnt FROM cdr" + cond +
+	causeSQL := "SELECT hangup_cause, COUNT(*) AS cnt FROM fs_cdr" + cond +
 		" GROUP BY hangup_cause ORDER BY cnt DESC LIMIT 20"
 	if err := r.conn.QueryRowsCtx(ctx, &byCause, causeSQL, args...); err != nil {
 		return nil, err
@@ -281,7 +285,7 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 	var byDay []CdrDailyItem
 	daySQL := "SELECT DATE_FORMAT(start_stamp, '%Y-%m-%d') AS day," +
 		" COUNT(*) AS total," +
-		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM cdr" + cond +
+		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM fs_cdr" + cond +
 		" GROUP BY day ORDER BY day DESC LIMIT 90"
 	if err := r.conn.QueryRowsCtx(ctx, &byDay, daySQL, args...); err != nil {
 		return nil, err
@@ -299,7 +303,7 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 	}
 	var hourRows []CdrHourItem
 	hourSQL := "SELECT HOUR(start_stamp) AS hour, COUNT(*) AS total," +
-		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM cdr" + hourCond +
+		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM fs_cdr" + hourCond +
 		" GROUP BY hour ORDER BY hour"
 	if err := r.conn.QueryRowsCtx(ctx, &hourRows, hourSQL, args...); err != nil {
 		return nil, err
@@ -317,7 +321,7 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 
 	// context 分布（队列/拨号计划维度）
 	var byContext []CdrContextItem
-	contextSQL := "SELECT context, COUNT(*) AS cnt FROM cdr" + cond +
+	contextSQL := "SELECT context, COUNT(*) AS cnt FROM fs_cdr" + cond +
 		" GROUP BY context ORDER BY cnt DESC LIMIT 20"
 	if err := r.conn.QueryRowsCtx(ctx, &byContext, contextSQL, args...); err != nil {
 		return nil, err
@@ -325,7 +329,7 @@ func (r *CdrRepo) Stats(ctx context.Context, q CdrQuery) (*CdrStats, error) {
 
 	// 被叫 TOP10（分机/队列号维度）
 	var topDest []CdrDestItem
-	destSQL := "SELECT destination_number, COUNT(*) AS cnt FROM cdr" + cond +
+	destSQL := "SELECT destination_number, COUNT(*) AS cnt FROM fs_cdr" + cond +
 		" GROUP BY destination_number ORDER BY cnt DESC LIMIT 10"
 	if err := r.conn.QueryRowsCtx(ctx, &topDest, destSQL, args...); err != nil {
 		return nil, err

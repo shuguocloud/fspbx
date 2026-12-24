@@ -130,7 +130,7 @@ func (r *TrafficRepo) Summary(ctx context.Context, q CdrQuery) (*TrafficSummary,
 		" COALESCE(AVG(billsec), 0) AS avg_billsec," +
 		" COALESCE(AVG(CASE WHEN answer_stamp IS NOT NULL AND start_stamp IS NOT NULL" +
 		" THEN TIMESTAMPDIFF(SECOND, start_stamp, answer_stamp) END), 0) AS avg_ring_sec" +
-		" FROM cdr" + cond
+		" FROM fs_cdr" + cond
 	if err := r.conn.QueryRowCtx(ctx, &row, query, args...); err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (r *TrafficRepo) ByDay(ctx context.Context, q CdrQuery, limit int64) ([]Tra
 	query := "SELECT DATE_FORMAT(start_stamp, '%Y-%m-%d') AS day," +
 		" COUNT(*) AS total," +
 		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered," +
-		" COALESCE(SUM(duration), 0) AS duration_sum FROM cdr" + cond +
+		" COALESCE(SUM(duration), 0) AS duration_sum FROM fs_cdr" + cond +
 		" GROUP BY day ORDER BY day DESC LIMIT ?"
 	if err := r.conn.QueryRowsCtx(ctx, &rows, query, append(args, limit)...); err != nil {
 		return nil, err
@@ -181,7 +181,7 @@ func (r *TrafficRepo) ByHour(ctx context.Context, q CdrQuery) ([]TrafficHourItem
 
 	var rows []TrafficHourItem
 	query := "SELECT HOUR(start_stamp) AS hour, COUNT(*) AS total," +
-		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM cdr" + cond +
+		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM fs_cdr" + cond +
 		" GROUP BY hour ORDER BY hour"
 	if err := r.conn.QueryRowsCtx(ctx, &rows, query, args...); err != nil {
 		return nil, err
@@ -217,7 +217,7 @@ func (r *TrafficRepo) DurationBuckets(ctx context.Context, q CdrQuery) (map[stri
 		" WHEN billsec <= 180 THEN '" + TrafficBucket1to3m + "'" +
 		" WHEN billsec <= 300 THEN '" + TrafficBucket3to5m + "'" +
 		" ELSE '" + TrafficBucket5mPlus + "' END AS bucket," +
-		" COUNT(*) AS cnt FROM cdr" + cond + " GROUP BY bucket"
+		" COUNT(*) AS cnt FROM fs_cdr" + cond + " GROUP BY bucket"
 	if err := r.conn.QueryRowsCtx(ctx, &rows, query, args...); err != nil {
 		return nil, err
 	}
@@ -240,7 +240,7 @@ func (r *TrafficRepo) ByContext(ctx context.Context, q CdrQuery, limit int64) ([
 	var rows []TrafficContextItem
 	query := "SELECT COALESCE(context, '') AS context, COUNT(*) AS total," +
 		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered," +
-		" COALESCE(SUM(duration), 0) AS duration_sum FROM cdr" + cond +
+		" COALESCE(SUM(duration), 0) AS duration_sum FROM fs_cdr" + cond +
 		" GROUP BY context ORDER BY total DESC LIMIT ?"
 	if err := r.conn.QueryRowsCtx(ctx, &rows, query, append(args, limit)...); err != nil {
 		return nil, err
@@ -258,7 +258,7 @@ func (r *TrafficRepo) ByCause(ctx context.Context, q CdrQuery, limit int64) ([]T
 
 	var rows []TrafficCauseItem
 	query := "SELECT hangup_cause, COUNT(*) AS total," +
-		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM cdr" + cond +
+		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered FROM fs_cdr" + cond +
 		" GROUP BY hangup_cause ORDER BY total DESC LIMIT ?"
 	if err := r.conn.QueryRowsCtx(ctx, &rows, query, append(args, limit)...); err != nil {
 		return nil, err
@@ -288,7 +288,7 @@ func (r *TrafficRepo) topBy(ctx context.Context, q CdrQuery, column string, limi
 	var rows []TrafficRankItem
 	query := "SELECT " + column + " AS value, COUNT(*) AS total," +
 		" COALESCE(SUM(answer_stamp IS NOT NULL), 0) AS answered," +
-		" COALESCE(SUM(duration), 0) AS duration_sum FROM cdr" + cond +
+		" COALESCE(SUM(duration), 0) AS duration_sum FROM fs_cdr" + cond +
 		" GROUP BY " + column + " ORDER BY total DESC LIMIT ?"
 	if err := r.conn.QueryRowsCtx(ctx, &rows, query, append(args, limit)...); err != nil {
 		return nil, err

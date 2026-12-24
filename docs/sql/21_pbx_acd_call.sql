@@ -3,7 +3,7 @@
 -- 目标库：MySQL 8，库名 freeswitch，字符集 utf8mb4
 -- 日期：2026-12-16
 -- 背景：
---   cdr 由 FreeSWITCH 的 mod_cdr_mysql 直接写入，列为固定 11 列，
+--   fs_cdr 由 FreeSWITCH 的 mod_cdr_mysql 直接写入，列为固定 11 列，
 --   无法追加 queue_no / agent_no，因此话务报表长期缺少队列与坐席维度。
 --   本表由后端 ACD 事件侧（internal/acdbridge）在呼叫终态时补记，
 --   与 cdr 用 call_uuid 关联，供 /stats/traffic 输出 byQueue / byAgent。
@@ -18,7 +18,7 @@
 SET NAMES utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `pbx_acd_call` (
-  `call_uuid`  VARCHAR(64) NOT NULL                COMMENT '呼叫唯一ID，与 cdr.uuid 对应',
+  `call_uuid`  VARCHAR(64) NOT NULL                COMMENT '呼叫唯一ID，与 fs_cdr.uuid 对应',
   `queue_no`   VARCHAR(32) NOT NULL DEFAULT ''     COMMENT '队列号',
   `agent_no`   VARCHAR(32) NOT NULL DEFAULT ''     COMMENT '最终接听坐席工号，放弃时为空',
   `caller`     VARCHAR(64) NOT NULL DEFAULT ''     COMMENT '主叫号码',

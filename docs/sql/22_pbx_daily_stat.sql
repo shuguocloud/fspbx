@@ -3,7 +3,7 @@
 -- 目标库：MySQL 8，库名 freeswitch，字符集 utf8mb4
 -- 日期：2026-12-16
 -- 背景：
---   话务报表原先把 COUNT DISTINCT + 分组 + 时长桶全部压给 cdr 实时聚合，
+--   话务报表原先把 COUNT DISTINCT + 分组 + 时长桶全部压给 fs_cdr 实时聚合，
 --   数据量上来后大跨度查询延迟随表增长。本表按天预聚合，
 --   报表在「历史区间（起止均为零点）」优先读汇总表，缺天或未建表时回退明细。
 -- 写入方：
@@ -17,7 +17,7 @@
 SET NAMES utf8mb4;
 
 -- ------------------------------------------------------------
--- cdr 日汇总（按天 + context）
+-- fs_cdr 日汇总（按天 + context）
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `pbx_cdr_daily_stat` (
   `stat_date`    DATE         NOT NULL                COMMENT '统计日期（按 start_stamp 归日）',
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS `pbx_cdr_daily_stat` (
   `caller_count` BIGINT       NOT NULL DEFAULT 0      COMMENT '独立主叫数（当天去重）',
   `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`stat_date`, `context`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='话务日汇总（cdr 预聚合）';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='话务日汇总（fs_cdr 预聚合）';
 
 -- ------------------------------------------------------------
 -- ACD 队列日汇总（按天 + 队列）

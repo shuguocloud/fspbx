@@ -45,7 +45,7 @@ CommonRpc:
   App: commonRpc
   Timeout: 30000
 
-# 业务库：FreeSWITCH 的 freeswitch 库（tb_sip_account/fs_xml_config/fs_lcr_rule/cdr）
+# 业务库：FreeSWITCH 的 freeswitch 库（tb_sip_account/fs_xml_config/fs_lcr_rule/fs_cdr）
 # 部署时按环境注入账号密码，禁止提交真实密钥：DSN 由环境变量 FSPBX_DB_DSN 注入，
 # 且应使用最小权限账号（不要用 root），格式示例：
 #   user:pass@tcp(host:port)/freeswitch?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai

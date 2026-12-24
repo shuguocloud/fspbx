@@ -291,7 +291,7 @@ func (i *Importer) insert(ctx context.Context, rows []Row) (int, error) {
 		)
 	}
 
-	query := "INSERT IGNORE INTO cdr " + cols + " VALUES " + strings.Join(placeholders, ",")
+	query := "INSERT IGNORE INTO fs_cdr " + cols + " VALUES " + strings.Join(placeholders, ",")
 	res, err := i.conn.ExecCtx(ctx, query, args...)
 	if err != nil {
 		return 0, err

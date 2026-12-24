@@ -41,7 +41,7 @@ func (r *StatRepo) AggregateCdrDay(ctx context.Context, dayStart, dayEnd time.Ti
 				" COALESCE(SUM(CASE WHEN answer_stamp IS NOT NULL"+
 				" THEN TIMESTAMPDIFF(SECOND, start_stamp, answer_stamp) END), 0) AS ring_sec_sum,"+
 				" COUNT(DISTINCT caller_id_number) AS caller_count"+
-				" FROM cdr WHERE start_stamp >= ? AND start_stamp < ?"+
+				" FROM fs_cdr WHERE start_stamp >= ? AND start_stamp < ?"+
 				" GROUP BY stat_date, context",
 			dayStart, dayEnd)
 
