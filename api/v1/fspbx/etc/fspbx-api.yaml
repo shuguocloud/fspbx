@@ -134,6 +134,11 @@ Provisioning:
   RequireHTTPS: false
   SipServer: 127.0.0.1
   SipPort: 5060
+  # 话机按 MAC 自动拉取（/provision/mac/{mac}.cfg）的来源网段白名单（C10）。
+  # 该通道没有签名——话机出厂时不可能带上后台生成的 token——凭据就是「来源网段 + MAC」，
+  # 而 MAC 本身不是秘密，所以留空即关闭该通道（fail-close），不能为了省事写 0.0.0.0/0。
+  # 典型值：话机所在 VLAN，如 192.168.5.0/24；变更后需重启控制面。
+  AllowedCIDRs: []
 
 # 软电话（C9）：控制面只下发接入参数，信令与媒体直接走 浏览器 ↔ FreeSWITCH 的 WSS / DTLS-SRTP。
 # FreeSWITCH 侧前提：internal.xml 已配 ws-binding(:15066)/wss-binding(:7443)，

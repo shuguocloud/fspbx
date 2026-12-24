@@ -10,6 +10,7 @@ import (
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
 	"fspbx/internal/pbx/service"
+	pbxprovision "fspbx/internal/provision"
 
 	"github.com/shuguocloud/go-zero/core/logx"
 )
@@ -115,4 +116,35 @@ func (l *ProvisionLogic) Preview(deviceKey, baseURL string) (*types.DeviceProvis
 // Render 渲染指定设备的配置（话机免 JWT 拉取，token 已由 handler 校验）。
 func (l *ProvisionLogic) Render(deviceKey, baseURL string) (*service.ProvisionResult, error) {
 	return l.svcCtx.DeviceTemplateService.Provision(l.ctx, deviceKey, baseURL)
+}
+
+// RenderByMAC 按话机请求的文件名识别 MAC 并渲染配置（C10）。
+// 来源网段校验在 handler 里完成（该通道无签名）。
+func (l *ProvisionLogic) RenderByMAC(fileName, baseURL, userAgent string) (*service.ProvisionResult, error) {
+	return l.svcCtx.DeviceTemplateService.ProvisionByMAC(l.ctx, fileName, baseURL, userAgent)
+}
+
+// Vendors 机型库与按 MAC 拉取通道的开通状态，供管理台展示与排错。
+func (l *ProvisionLogic) Vendors() (*types.ProvisionVendorsResp, error) {
+	svcTpl := l.svcCtx.DeviceTemplateService
+	if svcTpl == nil {
+		return nil, service.ErrParam("ProvisionLogic.Vendors", "话机自动配置服务未初始化")
+	}
+
+	list := pbxprovision.ListVendors()
+	out := make([]types.ProvisionVendorVo, 0, len(list))
+	for _, p := range list {
+		out = append(out, types.ProvisionVendorVo{
+			Vendor:      p.Vendor,
+			Label:       p.Label,
+			FilePattern: p.FilePattern,
+			ContentType: p.ContentType,
+		})
+	}
+
+	return &types.ProvisionVendorsResp{
+		Vendors:           out,
+		MacChannelEnabled: svcTpl.MacChannelEnabled(),
+		PathTemplate:      "/provision/mac/{file}",
+	}, nil
 }

@@ -377,6 +377,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 				RequireHTTPS:    c.Provisioning.RequireHTTPS,
 				SipServer:       c.Provisioning.SipServer,
 				SipPort:         c.Provisioning.SipPort,
+				// C10：按 MAC 自动拉取的来源网段白名单（留空即关闭该通道）
+				AllowedCIDRs: c.Provisioning.AllowedCIDRs,
 			}),
 		AgentService: agentService,
 		QueueService: queueServiceWithConference,

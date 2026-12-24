@@ -70,3 +70,26 @@ type ProvisionFileReq struct {
 	Token     string `form:"token,optional"`
 	Exp       int64  `form:"exp,optional"`
 }
+
+// ProvisionMacFileReq 话机按 MAC 自动拉取（C10）：file 为话机请求的文件名，
+// 例如 001565aabbcc.cfg / cfg001565aabbcc.xml / SEP001565AABBCC.cnf.xml。
+type ProvisionMacFileReq struct {
+	File string `path:"file"`
+}
+
+// ProvisionVendorVo 机型档案（内置机型库的一条）。
+type ProvisionVendorVo struct {
+	Vendor      string `json:"vendor"`
+	Label       string `json:"label"`
+	FilePattern string `json:"filePattern"`
+	ContentType string `json:"contentType"`
+}
+
+// ProvisionVendorsResp 机型库 + 按 MAC 拉取通道的开通状态。
+type ProvisionVendorsResp struct {
+	Vendors []ProvisionVendorVo `json:"vendors"`
+	// MacChannelEnabled 来源网段白名单是否已配置（未配置时按 MAC 拉取一律 403）
+	MacChannelEnabled bool `json:"macChannelEnabled"`
+	// PathTemplate 按 MAC 拉取地址模板，{file} 由机型库的 filePattern 填充
+	PathTemplate string `json:"pathTemplate"`
+}

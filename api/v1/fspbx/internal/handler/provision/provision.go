@@ -132,6 +132,55 @@ func ProvisionFileHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+// ProvisionMacFileHandler 话机按 MAC 自动拉取配置（C10）：/provision/mac/{file}。
+// 该通道没有签名（话机出厂时不可能带上后台生成的 token），凭据是「来源网段 + MAC」，
+// 因此 Provisioning.AllowedCIDRs 未配置时一律 403，避免知道 MAC 就能拿到分机口令。
+func ProvisionMacFileHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.ProvisionMacFileReq
+		if err := httpx.Parse(r, &req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+
+		svcTpl := ctx.DeviceTemplateService
+		if svcTpl == nil || !svcTpl.Enabled() {
+			http.Error(w, "provisioning disabled", http.StatusForbidden)
+			return
+		}
+		if !svcTpl.SourceAllowed(r.RemoteAddr) {
+			http.Error(w, "source address not allowed by Provisioning.AllowedCIDRs", http.StatusForbidden)
+			return
+		}
+
+		l := provision.NewProvisionLogic(r.Context(), ctx)
+		res, err := l.RenderByMAC(req.File,
+			requestBaseURL(r, ctx.Config.Provisioning.BaseURL), r.UserAgent())
+		if err != nil {
+			http.Error(w, "provision failed: "+err.Error(), provisionErrorStatus(err))
+			return
+		}
+
+		contentType := res.ContentType
+		if contentType == "" {
+			contentType = "text/plain; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", `inline; filename="`+res.Filename+`"`)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(res.Content))
+	}
+}
+
+// ListProvisionVendorsHandler 机型库（文件名形态/Content-Type）与 MAC 通道开通状态。
+func ListProvisionVendorsHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := provision.NewProvisionLogic(r.Context(), ctx)
+		resp, err := l.Vendors()
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
 // requestBaseURL 配置了 BaseURL 时优先使用，否则按请求推导（支持反代头）。
 func requestBaseURL(r *http.Request, configured string) string {
 	if base := strings.TrimRight(strings.TrimSpace(configured), "/"); base != "" {

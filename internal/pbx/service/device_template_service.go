@@ -16,6 +16,7 @@ import (
 
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
+	"fspbx/internal/provision"
 )
 
 // provisionMaxContent 模板内容上限（字节），避免把整个文件系统塞进一行。
@@ -36,6 +37,8 @@ type ProvisionConfig struct {
 	// SipServer / SipPort 渲染 {{sipServer}} / {{sipPort}} 的默认值
 	SipServer string
 	SipPort   int64
+	// AllowedCIDRs 按 MAC 拉取通道的来源网段白名单，空表示关闭该通道（C10）
+	AllowedCIDRs []string
 }
 
 // provisionDefaultTokenTTL 下发地址签名默认有效期（秒）。
@@ -57,6 +60,8 @@ type ProvisionResult struct {
 	Filename     string `json:"filename"`
 	Content      string `json:"content"`
 	URL          string `json:"url"`
+	// ContentType 按机型档案决定的响应类型（话机按 Content-Type 判断能否解析）
+	ContentType string `json:"contentType"`
 }
 
 // DeviceTemplateService 话机自动配置模板：CRUD、变量渲染与下发签名。
@@ -75,6 +80,16 @@ func NewDeviceTemplateService(r *repo.DeviceTemplateRepo, deviceRepo *repo.Devic
 // Enabled 配置齐备（开关打开且签名密钥非空）才允许下发。
 func (s *DeviceTemplateService) Enabled() bool {
 	return s.cfg.Enabled && s.cfg.Token != ""
+}
+
+// MacChannelEnabled 按 MAC 自动拉取通道是否可用：开关、签名密钥、来源网段三者齐备。
+func (s *DeviceTemplateService) MacChannelEnabled() bool {
+	return s.Enabled() && len(s.cfg.AllowedCIDRs) > 0
+}
+
+// SourceAllowed 校验请求来源是否在 Provisioning.AllowedCIDRs 内（MAC 通道无签名，靠网段兜底）。
+func (s *DeviceTemplateService) SourceAllowed(remoteAddr string) bool {
+	return provision.AllowedByCIDRs(s.cfg.AllowedCIDRs, remoteAddr)
 }
 
 // List 分页查询模板。
@@ -169,6 +184,52 @@ func (s *DeviceTemplateService) Provision(ctx context.Context, deviceKey, baseUR
 		return nil, ErrParam("DeviceTemplateService.Provision", "deviceKey="+deviceKey+" 已停用")
 	}
 
+	return s.provisionDevice(ctx, device, baseURL, device.DeviceKey+".cfg")
+}
+
+// ProvisionByMAC 话机按 MAC 自动拉取（C10）：话机开机只带 MAC 与 User-Agent，
+// 不可能带上后台生成的 deviceKey 与签名，因此该通道以「来源网段 + MAC」为凭据，
+// 网段白名单由 handler 侧用 Provisioning.AllowedCIDRs 先行校验。
+func (s *DeviceTemplateService) ProvisionByMAC(ctx context.Context, fileName, baseURL, userAgent string) (*ProvisionResult, error) {
+	if !s.Enabled() {
+		return nil, ErrParam("DeviceTemplateService.ProvisionByMAC",
+			"话机自动配置未启用：请开启 Provisioning.Enabled 并配置 Provisioning.Token")
+	}
+
+	fromFile, mac, ok := provision.DetectByFilename(fileName)
+	if !ok {
+		return nil, ErrParam("DeviceTemplateService.ProvisionByMAC",
+			"无法从请求文件名识别 MAC：支持 <mac>.cfg / cfg<mac>.xml / SEP<MAC>.cnf.xml / <mac>.xml")
+	}
+
+	device, err := s.deviceRepo.FindByMAC(ctx, mac)
+	if err != nil {
+		if repo.IsNotFound(err) {
+			return nil, ErrNotFound("DeviceTemplateService.ProvisionByMAC", "mac="+mac)
+		}
+		return nil, err
+	}
+	if device.Enabled != 1 {
+		return nil, ErrParam("DeviceTemplateService.ProvisionByMAC", "mac="+mac+" 对应设备已停用")
+	}
+
+	// 文件名以设备档案里的厂商为准（话机对文件名敏感）；
+	// 设备未填厂商时依次回落到「请求文件名识别的厂商」与「User-Agent 识别的厂商」。
+	profile := provision.ProfileByVendor(device.Vendor)
+	if profile.Vendor == "" {
+		profile = fromFile
+		if byUA := provision.DetectByUserAgent(userAgent); byUA.Vendor != "" {
+			profile = byUA
+		}
+	}
+
+	return s.provisionDevice(ctx, device, baseURL, profile.Filename(mac))
+}
+
+// provisionDevice 用已查到的设备渲染配置（deviceKey 通道与 MAC 通道共用）。
+func (s *DeviceTemplateService) provisionDevice(ctx context.Context, device *model.PbxDevice,
+	baseURL, filename string) (*ProvisionResult, error) {
+
 	sipPassword, err := s.extensionPassword(ctx, device.Extension)
 	if err != nil {
 		return nil, err
@@ -193,9 +254,10 @@ func (s *DeviceTemplateService) Provision(ctx context.Context, deviceKey, baseUR
 	return &ProvisionResult{
 		TemplateId:   tpl.Id,
 		TemplateName: tpl.Name,
-		Filename:     device.DeviceKey + ".cfg",
+		Filename:     filename,
 		Content:      content,
 		URL:          provisionURL,
+		ContentType:  provision.ProfileByVendor(device.Vendor).ContentType,
 	}, nil
 }
 

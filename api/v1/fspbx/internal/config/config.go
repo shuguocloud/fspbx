@@ -120,6 +120,10 @@ type Config struct {
 		// SipServer / SipPort 模板变量 {{sipServer}} / {{sipPort}} 的默认值
 		SipServer string `json:",default=127.0.0.1"`
 		SipPort   int64  `json:",default=5060"`
+		// AllowedCIDRs 话机按 MAC 自动拉取（/provision/mac/{mac}.cfg）的来源网段白名单。
+		// 该通道没有签名，MAC 本身不是秘密，因此**留空即关闭该通道**（fail-close），
+		// 典型值：话机所在 VLAN 网段，如 192.168.5.0/24。
+		AllowedCIDRs []string `json:",optional"`
 	}
 
 	// WebRTC 软电话接入参数下发（C9）。

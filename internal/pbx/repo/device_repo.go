@@ -42,6 +42,19 @@ func (r *DeviceRepo) FindByKey(ctx context.Context, deviceKey string) (*model.Pb
 	return &row, nil
 }
 
+// FindByMAC 按归一化 MAC（12 位小写十六进制）查询设备，用于话机按 MAC 自动拉取配置（C10）。
+// 依赖写入侧把 mac_addr 归一化，否则同一台话机的不同写法会互相查不到。
+func (r *DeviceRepo) FindByMAC(ctx context.Context, mac string) (*model.PbxDevice, error) {
+	var row model.PbxDevice
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+deviceColumns+" FROM pbx_device WHERE mac_addr = ? LIMIT 1", mac)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
 // List 分页查询设备。
 func (r *DeviceRepo) List(ctx context.Context, q DeviceQuery) ([]model.PbxDevice, int64, error) {
 	var (

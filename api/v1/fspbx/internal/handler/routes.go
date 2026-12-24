@@ -427,7 +427,11 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPut, Path: "/api/v1/device-templates/:id", Handler: provision.UpdateDeviceTemplateHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/device-templates/:id", Handler: provision.DeleteDeviceTemplateHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/api/v1/devices/:deviceKey/provision", Handler: provision.DeviceProvisionHandler(serverCtx)},
+			// C10：机型库与按 MAC 拉取通道状态
+			{Method: http.MethodGet, Path: "/api/v1/provision/vendors", Handler: provision.ListProvisionVendorsHandler(serverCtx)},
 			{Method: http.MethodGet, Path: "/provision/:deviceKey", Handler: provision.ProvisionFileHandler(serverCtx)},
+			// C10：话机按 MAC 自动拉取（免 JWT，凭据是来源网段 + MAC）
+			{Method: http.MethodGet, Path: "/provision/mac/:file", Handler: provision.ProvisionMacFileHandler(serverCtx)},
 		},
 	)
 

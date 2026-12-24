@@ -7,6 +7,7 @@ import (
 
 	"fspbx/internal/pbx/model"
 	"fspbx/internal/pbx/repo"
+	"fspbx/internal/provision"
 )
 
 // deviceKeyPattern 设备唯一标识允许的字符。
@@ -113,6 +114,25 @@ func (s *DeviceService) normalizeAndValidate(ctx context.Context, d *model.PbxDe
 	}
 	if d.Enabled != 0 && d.Enabled != 1 {
 		return ErrParam(where, "enabled 只能为 0 或 1")
+	}
+
+	// C10：MAC 统一归一化为 12 位小写十六进制。
+	// 话机按 MAC 拉取配置、以及「一机一档」的唯一性校验都依赖该形态，
+	// 否则 00-15-65-AA-BB-CC 与 001565aabbcc 会被当成两台设备。
+	if d.MacAddr != "" {
+		mac, ok := provision.NormalizeMAC(d.MacAddr)
+		if !ok {
+			return ErrParam(where, "macAddr 必须为 12 位十六进制（支持 001565aabbcc / 00-15-65-AA-BB-CC / 00:15:65:aa:bb:cc）")
+		}
+		d.MacAddr = mac
+
+		other, err := s.deviceRepo.FindByMAC(ctx, mac)
+		if err != nil && !repo.IsNotFound(err) {
+			return err
+		}
+		if other != nil && other.DeviceKey != d.DeviceKey {
+			return ErrConflict(where, "MAC "+mac+" 已被设备 "+other.DeviceKey+" 使用")
+		}
 	}
 
 	return s.checkExtension(ctx, where, d.Extension)
