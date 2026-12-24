@@ -14,6 +14,7 @@ import (
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
 	conference "fspbx/api/v1/fspbx/internal/handler/conference"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
+	numberfilter "fspbx/api/v1/fspbx/internal/handler/numberfilter"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	export "fspbx/api/v1/fspbx/internal/handler/export"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
@@ -518,6 +519,17 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/time-conditions", Handler: timecondition.CreateTimeConditionHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/time-conditions/:id", Handler: timecondition.UpdateTimeConditionHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/time-conditions/:id", Handler: timecondition.DeleteTimeConditionHandler(serverCtx)},
+		},
+	)
+
+	// C8：号码层黑白名单（与网络层 ACL 互补）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/number-filters", Handler: numberfilter.ListNumberFiltersHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/number-filters/:id", Handler: numberfilter.GetNumberFilterHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/number-filters", Handler: numberfilter.CreateNumberFilterHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/number-filters/:id", Handler: numberfilter.UpdateNumberFilterHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/number-filters/:id", Handler: numberfilter.DeleteNumberFilterHandler(serverCtx)},
 		},
 	)
 

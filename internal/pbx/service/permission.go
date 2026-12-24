@@ -27,6 +27,8 @@ var rolePermissions = map[string][]string{
 		"timecondition.view", "timecondition.add", "timecondition.edit", "timecondition.delete",
 		// C4：会议管理
 		"conference.view", "conference.add", "conference.edit", "conference.delete",
+		// C8：号码黑白名单
+		"numberfilter.view", "numberfilter.add", "numberfilter.edit", "numberfilter.delete",
 		"voicemail.view", "voicemail.add", "voicemail.edit", "voicemail.delete",
 		"systemparam.view", "systemparam.edit",
 		"recordingmeta.view",
@@ -42,6 +44,7 @@ var rolePermissions = map[string][]string{
 		// S4：只读
 		"ringgroup.view", "timecondition.view", "voicemail.view",
 		"conference.view",
+		"numberfilter.view",
 		"systemparam.view", "recordingmeta.view",
 	},
 }

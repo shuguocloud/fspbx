@@ -95,6 +95,8 @@ type ServiceContext struct {
 	VoicemailMailboxService *service.VoicemailMailboxService
 	// C4：会议管理
 	ConferenceService    *service.ConferenceService
+	// C8：号码黑白名单
+	NumberFilterService *service.NumberFilterService
 	SystemParamService      *service.SystemParamService
 	RecordingMetaService    *service.RecordingMetaService
 	SkillService     *service.SkillService
@@ -176,6 +178,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	timeConditionRepo := repo.NewTimeConditionRepo(store)
 	// C4：会议仓储
 	conferenceRepo := repo.NewConferenceRepo(store)
+	// C8：号码黑白名单
+	numberFilterRepo := repo.NewNumberFilterRepo(store)
 	voicemailMailboxRepo := repo.NewVoicemailMailboxRepo(store)
 	systemParamRepo := repo.NewSystemParamRepo(store)
 	recordingMetaRepo := repo.NewRecordingMetaRepo(store)
@@ -293,6 +297,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	directoryService.SetConferenceRepo(conferenceRepo)
 	// C6：注入队列仓储，启用 ACD 来话入口渲染（不注入则队列号码回落本地 XML）
 	directoryService.SetQueueRepo(queueRepo)
+	// C8：注入号码名单仓储，启用呼叫拦截（不注入则该管控整体不生效）
+	directoryService.SetNumberFilterRepo(numberFilterRepo)
 	// 配置变更后由 Service 层回调：清进程内/Redis 缓存 + 精确清 FS 用户缓存
 	service.SetXmlInvalidator(directoryService)
 
@@ -373,6 +379,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		TimeConditionService:    service.NewTimeConditionService(timeConditionRepo, extensionRepo, eslClient),
 		// C4：会议管理
 		ConferenceService:    service.NewConferenceService(conferenceRepo, eslClient),
+		// C8：号码黑白名单
+		NumberFilterService: service.NewNumberFilterService(numberFilterRepo, eslClient),
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),

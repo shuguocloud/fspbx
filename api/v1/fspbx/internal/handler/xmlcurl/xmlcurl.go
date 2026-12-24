@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"fspbx/api/v1/fspbx/internal/svc"
+	"fspbx/internal/pbx/model"
+	"fspbx/internal/xmlcurl"
 
 	"github.com/shuguocloud/go-zero/core/logx"
 )
@@ -54,6 +56,40 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 				r.FormValue("Caller-Destination-Number"),
 				r.FormValue("destination_number"),
 			)
+
+			// C8：号码黑白名单拦截。必须放在所有路由渲染之前，
+			// 且拒绝时要**下发 hangup 的 dialplan**而不是返回 404——
+			// 返回 404 会让 FS 回落本地 XML 继续按默认拨号计划接续，等于拦截失效。
+			callerNumber := firstNonEmpty(
+				r.FormValue("Caller-Caller-ID-Number"),
+				r.FormValue("caller_id_number"),
+				r.FormValue("sip_from_user"),
+			)
+			for _, check := range []struct{ direction, number string }{
+				{model.NumberDirIn, callerNumber},
+				{model.NumberDirOut, destNumber},
+			} {
+				allowed, reason, ferr := ctx.DirectoryService.CheckCallAllowed(r.Context(), check.direction, check.number)
+				if ferr != nil {
+					logx.WithContext(r.Context()).Errorf("xml_curl number filter err=%v dir=%s", ferr, check.direction)
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return
+				}
+				if !allowed {
+					rejectXML, rerr := xmlcurl.RenderRejectDialplan(r.Context(), reason)
+					if rerr != nil {
+						logx.WithContext(r.Context()).Errorf("xml_curl reject render err=%v reason=%s", rerr, reason)
+						http.Error(w, "internal error", http.StatusInternalServerError)
+						return
+					}
+					w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					if _, err := w.Write([]byte(rejectXML)); err != nil {
+						logx.WithContext(r.Context()).Errorf("xml_curl write err=%v", err)
+					}
+					return
+				}
+			}
 
 			// C4：会议优先。会议号与队列号共用被叫号码空间，保存侧已做交叉排重，
 			// 这里保持固定优先级，避免同一号码随机命中两种路由。

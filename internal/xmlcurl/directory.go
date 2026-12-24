@@ -98,6 +98,8 @@ type DirectoryService struct {
 	conferenceRepo *repo.ConferenceRepo
 	// C6：队列仓储（ACD 来话入口），nil 时该渲染自动降级
 	queueRepo *repo.QueueRepo
+	// C8：号码黑白名单仓储，nil 时拦截整体不生效
+	numberFilterRepo *repo.NumberFilterRepo
 	cache   *Cache
 	esl     *esl.Client
 	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
@@ -377,6 +379,37 @@ func (s *DirectoryService) SetConferenceRepo(r *repo.ConferenceRepo) {
 // 与会议渲染同样采用可选 setter：不注入时队列来话按「未命中」处理并回落本地 XML。
 func (s *DirectoryService) SetQueueRepo(r *repo.QueueRepo) {
 	s.queueRepo = r
+}
+
+// SetNumberFilterRepo 注入号码名单仓储（C8）。不注入则呼叫拦截整体不生效。
+func (s *DirectoryService) SetNumberFilterRepo(r *repo.NumberFilterRepo) {
+	s.numberFilterRepo = r
+}
+
+// CheckCallAllowed 判定一通呼叫是否被号码黑白名单拦截（C8）。
+//
+// direction 传 in（来话，匹配主叫）或 out（去话，匹配被叫）。
+// 名单是附加管控：仓储未注入或查询失败时一律放行并记录错误，
+// 不能让名单库抖动变成「全网通话中断」。
+func (s *DirectoryService) CheckCallAllowed(ctx context.Context, direction, number string) (allowed bool, reason string, err error) {
+	if s.numberFilterRepo == nil {
+		return true, "", nil
+	}
+
+	rules, qerr := s.numberFilterRepo.ListEnabled(ctx, direction)
+	if qerr != nil {
+		logx.WithContext(ctx).Errorf("[xmlcurl] number filter query failed direction=%s err=%v, allow by default", direction, qerr)
+		return true, "", nil
+	}
+	if len(rules) == 0 {
+		return true, "", nil
+	}
+
+	verdict := EvaluateNumberFilter(rules, direction, number)
+	if verdict.Allowed {
+		return true, "", nil
+	}
+	return false, verdict.Reason, nil
 }
 
 // ResolveXml 处理任意 section 的 xml_curl 请求：
