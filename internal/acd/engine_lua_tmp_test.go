@@ -293,6 +293,13 @@ func TestLeaderElection(t *testing.T) {
 	if e.LeaderInstance(ctx) != "instance-1" {
 		t.Fatalf("leader instance = %q", e.LeaderInstance(ctx))
 	}
+	// M3.3：/ha/status 依赖的租约剩余与 Redis 健康探测
+	if rem := e.LeaderLeaseRemaining(ctx); rem <= 0 || rem > 5*time.Second {
+		t.Fatalf("leader lease remaining = %v, want (0s, 5s]", rem)
+	}
+	if !e.PingRedis(ctx) {
+		t.Fatal("redis ping should be ok while lease is held")
+	}
 
 	ok, err = e.AcquireLeadership(ctx, "instance-2", 5000)
 	if err != nil {

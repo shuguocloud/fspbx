@@ -531,6 +531,29 @@ func (e *Engine) LeaderInstance(ctx context.Context) string {
 	return cur
 }
 
+// LeaderLeaseRemaining 返回 leader 租约的剩余有效期（M3.3 /ha/status 用）。
+// 无租约、Redis 不可用或 key 无过期时间时返回 0，调用方按 0 展示即可。
+func (e *Engine) LeaderLeaseRemaining(ctx context.Context) time.Duration {
+	if err := e.available(); err != nil {
+		return 0
+	}
+	ttl, err := e.rds.TtlCtx(ctx, e.cfg.Prefix+":leader")
+	if err != nil || ttl <= 0 {
+		return 0
+	}
+
+	return time.Duration(ttl) * time.Second
+}
+
+// PingRedis 探测 ACD 运行态 Redis 是否可用（/readyz 用）。
+func (e *Engine) PingRedis(ctx context.Context) bool {
+	if err := e.available(); err != nil {
+		return false
+	}
+
+	return e.rds.PingCtx(ctx)
+}
+
 // staleReleasedKey 当日对账释放坐席计数。
 func (e *Engine) staleReleasedKey() string {
 	return e.cfg.Prefix + ":stats:stale_released:" + time.Now().Format("20060102")

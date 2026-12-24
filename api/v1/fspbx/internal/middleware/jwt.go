@@ -83,6 +83,10 @@ func isWhitelisted(path string) bool {
 	// 登出不再白名单：需要解析 claims 拿到 jti 写入吊销名单（审计 071）
 	case "/api/v1/ping":
 		return true
+	// M3.3 HA 探针：keepalived / 负载均衡无法携带 JWT，只返回进程与依赖状态，
+	// 不暴露业务数据。run/ready 语义分工见 handler/ha。
+	case "/healthz", "/readyz":
+		return true
 	case "/xml_curl":
 		return true
 	// 坐席 WS：浏览器 WebSocket API 无法带 Authorization 头，改为校验

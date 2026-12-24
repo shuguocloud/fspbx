@@ -20,6 +20,7 @@ import (
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
 	fs "fspbx/api/v1/fspbx/internal/handler/fs"
 	gateway "fspbx/api/v1/fspbx/internal/handler/gateway"
+	ha "fspbx/api/v1/fspbx/internal/handler/ha"
 	ivr "fspbx/api/v1/fspbx/internal/handler/ivr"
 	lcr "fspbx/api/v1/fspbx/internal/handler/lcr"
 	moh "fspbx/api/v1/fspbx/internal/handler/moh"
@@ -99,6 +100,28 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodGet,
 				Path:    "/api/v1/ping",
 				Handler: system.PingHandler(serverCtx),
+			},
+		},
+	)
+
+	// M3.3 HA：存活/就绪探针（/healthz、/readyz 在 middleware 白名单内，不带 JWT）
+	// 与运行态快照（/api/v1/ha/status 需登录，切换后用于确认 leader 接管）。
+	engine.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodGet,
+				Path:    "/healthz",
+				Handler: ha.HealthzHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/readyz",
+				Handler: ha.ReadyzHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/api/v1/ha/status",
+				Handler: ha.StatusHandler(serverCtx),
 			},
 		},
 	)

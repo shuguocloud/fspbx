@@ -35,6 +35,11 @@ type ServiceContext struct {
 	Config    config.Config
 	CommonRpc commonclient.Common
 
+	// InstanceID 本实例标识（hostname:pid），leader 租约与 /api/v1/ha/status 用（M3.3）
+	InstanceID string
+	// StartedAt 进程初始化时间，/healthz /api/v1/ha/status 的 uptime 用（M3.3）
+	StartedAt time.Time
+
 	Store sqlx.SqlConn
 	Esl   *esl.Client
 	// CallCtl 通话控制（ESL 命令白名单）：软电话动作与实时通话监控/监听/强拆共用
@@ -165,6 +170,20 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	hostname, _ := os.Hostname()
 	instanceID := fmt.Sprintf("%s:%d", hostname, os.Getpid())
+	startedAt := time.Now()
+
+	// M3.3：leader 租约参数自检。续租间隔超过租约 1/3 时，一次 Redis 抖动就会让租约过期、
+	// 备机抢主，ACD 定时任务反复切主（表现为撮合/对账抖动）。只告警不阻断启动。
+	if c.Acd.Enabled {
+		switch {
+		case c.Acd.LeaderLeaseSeconds <= 0 || c.Acd.LeaderRenewSeconds <= 0:
+			logx.Errorf("acd leader lease config invalid: lease=%ds renew=%ds, both must be > 0",
+				c.Acd.LeaderLeaseSeconds, c.Acd.LeaderRenewSeconds)
+		case c.Acd.LeaderRenewSeconds*3 > c.Acd.LeaderLeaseSeconds:
+			logx.Errorf("acd leader renew interval too close to lease: lease=%ds renew=%ds (recommend renew <= lease/3)",
+				c.Acd.LeaderLeaseSeconds, c.Acd.LeaderRenewSeconds)
+		}
+	}
 
 	extensionRepo := repo.NewExtensionRepo(store)
 	xmlConfigRepo := repo.NewXmlConfigRepo(store)
@@ -363,7 +382,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	return &ServiceContext{
 		Config:    c,
 		CommonRpc: newCommonRpc(c.CommonRpc),
-		Store:     store,
+		// M3.3：实例标识与启动时间，供 HA 探针/状态接口使用
+		InstanceID: instanceID,
+		StartedAt:  startedAt,
+		Store:      store,
 		Esl:       eslClient,
 		CallCtl:   callController,
 
