@@ -18,13 +18,27 @@ const (
 
 // StatAggregator 话务日汇总定时任务（审计 047）。
 //
-// 任务幂等（先删后插），多实例重复执行只会得到相同结果，因此不做 leader 选举。
-// 启动时回填最近 statBackfillDays 天，之后每小时重算「昨天 + 前天」。
+// 汇总本身幂等（先删后插，重跑结果一致），但多实例同时跑同一天时：
+// 后者的 DELETE 会短暂清空前者刚写入的汇总行（报表瞬时为空），
+// 且双方在同一天的分区上互相锁等待/可能死锁。结果最终一致，但会造成瞬时错报。
+// 因此 M3.3 起：接入 ACD leader 判定后只由 leader 执行；单实例（未注入判定）行为不变。
 type StatAggregator struct {
 	stat     *repo.StatRepo
 	stopCh   chan struct{}
 	interval time.Duration
 	now      func() time.Time
+	// leaderCheck 为 nil 表示未接入选举（单实例 / ACD 未启用），此时所有实例都执行
+	leaderCheck func() bool
+}
+
+// SetLeaderCheck 注入 leader 判定（M3.3 多活部署）。
+func (a *StatAggregator) SetLeaderCheck(fn func() bool) {
+	a.leaderCheck = fn
+}
+
+// allowed 当前实例是否允许执行汇总。
+func (a *StatAggregator) allowed() bool {
+	return a.leaderCheck == nil || a.leaderCheck()
 }
 
 func NewStatAggregator(stat *repo.StatRepo) *StatAggregator {
@@ -72,6 +86,11 @@ func (a *StatAggregator) Stop() {
 
 // backfill 回填最近 statBackfillDays 天的汇总。
 func (a *StatAggregator) backfill(ctx context.Context) {
+	if !a.allowed() {
+		logx.Info("stat backfill skipped: not leader")
+
+		return
+	}
 	start := time.Now()
 	failed := 0
 	for i := 1; i <= statBackfillDays; i++ {
@@ -84,7 +103,11 @@ func (a *StatAggregator) backfill(ctx context.Context) {
 }
 
 // aggregateRecent 重算最近两天（迟到话单/跨零点话单）。
+// 非 leader 直接跳过：等下一次 tick 或 leader 接管后由新 leader 补齐（汇总本身幂等）。
 func (a *StatAggregator) aggregateRecent(ctx context.Context) {
+	if !a.allowed() {
+		return
+	}
 	for i := 1; i <= 2; i++ {
 		if err := a.aggregateDay(ctx, a.dayStart(-i), a.dayStart(-i+1)); err != nil {
 			logx.Errorf("stat hourly aggregate day=%s err=%v", a.dayStart(-i).Format("2006-01-02"), err)

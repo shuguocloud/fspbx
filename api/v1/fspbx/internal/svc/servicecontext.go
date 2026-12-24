@@ -369,6 +369,13 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	exportTaskService := service.NewExportTaskService(repo.NewExportTaskRepo(store), cdrService, trafficService,
 		c.Export.Dir, c.Export.KeepDays, c.Export.MaxConcurrent)
 
+	// M3.3：日汇总只在 leader 跑。AggregateCdrDay 是「先删后插」事务，
+	// 多实例同时跑同一日期会短暂清空对方的汇总行并互相锁等待。
+	statAgg := service.NewStatAggregator(statRepo)
+	if dispatcher != nil {
+		statAgg.SetLeaderCheck(func() bool { return dispatcher.IsLeader(context.Background()) })
+	}
+
 	// FS 运行态指标（S1-2b）：ESL 未启用/断连时只上报 esl_up=0，不影响启动
 	fsMetrics := fsmetrics.New(eslClient, fsmetrics.Config{
 		Profiles: []string{"internal"},
@@ -473,7 +480,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		}),
 		IvrService:       service.NewIvrService(ivrRepo, queueRepo, extensionRepo, xmlConfigRepo, eslClient, c.Ivr.QueueEntryPrefix),
 		TrafficService:   trafficService,
-		StatAgg:          service.NewStatAggregator(statRepo),
+		StatAgg:          statAgg,
 		ExportTasks:      exportTaskService,
 		DirectoryService: directoryService,
 

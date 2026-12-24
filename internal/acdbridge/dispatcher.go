@@ -217,6 +217,16 @@ func (d *Dispatcher) leaderActive(ctx context.Context) bool {
 	return true
 }
 
+// IsLeader 当前实例是否为 ACD 定时任务 leader（M3.3）。
+// 暴露给其它定时任务复用同一套租约，避免各自再实现一套选举。
+func (d *Dispatcher) IsLeader(ctx context.Context) bool {
+	if d == nil {
+		return true
+	}
+
+	return d.leaderActive(ctx)
+}
+
 // Start 启动事件消费循环（非阻塞）。
 // events 为 nil 时仅运行话后处理超时扫描，不影响坐席状态自动恢复。
 func (d *Dispatcher) Start(_ context.Context) {
