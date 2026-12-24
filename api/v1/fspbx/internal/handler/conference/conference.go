@@ -63,6 +63,19 @@ func UpdateConferenceHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+func ConferenceRecordingsHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.ConferenceRecordingsReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("ConferenceRecordingsHandler", r, w, err)
+			return
+		}
+		l := conference.NewConferenceLogic(r.Context(), ctx)
+		resp, err := l.Recordings(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
 func DeleteConferenceHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.DeleteConferenceReq

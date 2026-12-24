@@ -93,4 +93,42 @@ func TestRenderConferenceDialplan(t *testing.T) {
 			t.Fatal("nil 会议应报错")
 		}
 	})
+
+	// C11：录音开关走通道变量，不能动 custom profile
+	t.Run("开启录音", func(t *testing.T) {
+		conf := base
+		conf.ModeratorPin = "8899"
+		conf.RecordEnabled = 1
+		out, err := renderConferenceDialplan(context.Background(), &conf)
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+
+		want := `conference_auto_record=$${recordings_dir}/conf-3001_${uuid}.wav`
+		if !strings.Contains(out, want) {
+			t.Fatalf("缺少录音变量 %q：\n%s", want, out)
+		}
+		// 主持人段与参会者段都要有（谁先进会就由谁的通道变量决定）
+		if n := strings.Count(out, "conference_auto_record"); n != 2 {
+			t.Fatalf("录音变量应出现 2 次（主持人 + 参会者），实际 %d 次：\n%s", n, out)
+		}
+		// 录音 set 必须排在 conference 动作之前，否则变量在入会后才写入，首段录音丢失
+		if strings.Index(out, "conference_auto_record") > strings.Index(out, `application="conference"`) {
+			t.Fatalf("录音变量必须早于 conference 动作：\n%s", out)
+		}
+		if err := ValidateDialplanXml(out); err != nil {
+			t.Fatalf("渲染结果未通过拨号计划守卫: %v", err)
+		}
+	})
+
+	t.Run("未开启录音不下发变量", func(t *testing.T) {
+		conf := base
+		out, err := renderConferenceDialplan(context.Background(), &conf)
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		if strings.Contains(out, "conference_auto_record") {
+			t.Fatalf("未开启录音时不应下发录音变量：\n%s", out)
+		}
+	})
 }

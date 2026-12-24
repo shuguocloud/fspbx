@@ -568,6 +568,8 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/conferences", Handler: conference.CreateConferenceHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/conferences/:id", Handler: conference.UpdateConferenceHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/conferences/:id", Handler: conference.DeleteConferenceHandler(serverCtx)},
+			// C11：会议录音（按文件名前缀归属，只读扫描录音目录）
+			{Method: http.MethodGet, Path: "/api/v1/conferences/:id/recordings", Handler: conference.ConferenceRecordingsHandler(serverCtx)},
 		},
 	)
 

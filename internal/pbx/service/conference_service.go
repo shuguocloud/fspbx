@@ -156,6 +156,10 @@ func (s *ConferenceService) normalizeAndValidate(c *model.PbxConference) error {
 	if c.Enabled != 0 && c.Enabled != 1 {
 		return ErrParam("ConferenceService", "enabled 只能为 0 或 1")
 	}
+	// C11：会议录音开关
+	if c.RecordEnabled != 0 && c.RecordEnabled != 1 {
+		return ErrParam("ConferenceService", "recordEnabled 只能为 0 或 1")
+	}
 	if utf8.RuneCountInString(c.Remark) > 128 {
 		return ErrParam("ConferenceService", "remark 长度不能超过 128")
 	}

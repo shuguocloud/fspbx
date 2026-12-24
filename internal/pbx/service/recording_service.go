@@ -101,6 +101,41 @@ func (s *RecordingService) List(_ context.Context, q RecordingQuery) ([]Recordin
 	return paginateRecordingFiles(matched, q.Offset, clampRecordingLimit(q.Limit, s.maxList())), int64(len(matched)), nil
 }
 
+// ListByPrefix 按文件名前缀精确过滤（C11 会议录音）。
+// 不复用 List 的 Keyword：那是模糊匹配，`conf-3001_` 会误命中 `conf-30011_` 的文件。
+func (s *RecordingService) ListByPrefix(_ context.Context, prefix string, limit int64) ([]RecordingFile, error) {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return nil, ErrParam("RecordingService.ListByPrefix", "prefix 不能为空")
+	}
+
+	root, err := s.rootDir()
+	if err != nil {
+		return nil, err
+	}
+
+	all, err := s.scan(root)
+	if err != nil {
+		return nil, err
+	}
+
+	matched := make([]RecordingFile, 0, len(all))
+	for _, f := range all {
+		if strings.HasPrefix(f.Name, prefix) {
+			matched = append(matched, f)
+		}
+	}
+
+	if limit <= 0 || limit > s.maxList() {
+		limit = s.maxList()
+	}
+	if int64(len(matched)) > limit {
+		matched = matched[:limit]
+	}
+
+	return matched, nil
+}
+
 // scan 返回目录内全部白名单文件（已按修改时间倒序），命中缓存时不重复 WalkDir。
 func (s *RecordingService) scan(root string) ([]RecordingFile, error) {
 	now := time.Now()

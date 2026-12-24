@@ -73,11 +73,31 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference) (s
 
 	var b strings.Builder
 
+	// C11 会议录音：靠通道变量，而不是改 custom profile。
+	// 取证：
+	//   - mod_conference.c:2177-2182 只在**创建会议**的那个成员身上读取 conference_auto_record，
+	//     后续入会者不会覆盖，所以同一会议的多个参会者写入同一模板是安全的；
+	//   - mod_conference.c:442 在真正打开录音文件时才 switch_channel_expand_variables；
+	//   - mod_conference.c:2800 min_recording_participants 默认为 1，第一个人入会即开始录。
+	// 不自造 profile：fsctl 三方通话全部复用 @custom，改 profile 会波及现网（台账 FSC-NEW-17）。
+	//
+	// 文件名用 ${uuid} 而不是 ${strftime(...)}：拨号计划守卫的展开白名单不含 %，
+	// 带时间戳的写法会被 ValidateDialplanXml 拒绝（dialplan_guard_test.go 有对应用例）。
+	// ${uuid} 是首个入会者的通道 UUID，天生唯一，避免同名会议互相覆盖录音；
+	// 录音时间看文件 mtime（列表接口已返回）。
+	recordAction := ""
+	if conf.RecordEnabled == 1 {
+		recordAction = fmt.Sprintf(
+			`<action application="set" data="conference_auto_record=$${recordings_dir}/%s${uuid}.wav"/>`,
+			model.ConferenceRecordingNamePrefix(number))
+	}
+
 	// 主持人准入放在参会者之前：同一被叫（authTarget）下，PIN 不同则命中的 extension 不同。
 	if moderatorPin != "" {
 		b.WriteString(fmt.Sprintf(`<extension name="pbx-conference-auth-mod-%s">`, number))
 		b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$"/>`, authTarget))
 		b.WriteString(fmt.Sprintf(`<condition field="${pbx_conf_pin}" expression="^%s$">`, moderatorPin))
+		b.WriteString(recordAction)
 		b.WriteString(fmt.Sprintf(`<action application="conference" data="%s+flags{moderator}"/>`, room))
 		b.WriteString(`</condition>`)
 		b.WriteString(`</extension>`)
@@ -87,6 +107,7 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference) (s
 	b.WriteString(fmt.Sprintf(`<extension name="pbx-conference-auth-%s">`, number))
 	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$"/>`, authTarget))
 	b.WriteString(fmt.Sprintf(`<condition field="${pbx_conf_pin}" expression="^%s$">`, pin))
+	b.WriteString(recordAction)
 	b.WriteString(fmt.Sprintf(`<action application="conference" data="%s"/>`, room))
 	b.WriteString(`</condition>`)
 	b.WriteString(`</extension>`)

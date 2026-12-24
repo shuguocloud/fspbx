@@ -116,6 +116,7 @@ var (
 	// applicationPattern application 名允许的字符。
 	applicationPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	// expansionPattern ${...} 内部允许的字符（方案 §7 白名单）。
+	// 注意：不含 %，(strftime(%Y) 这类展开会被拒。会议录音文件名因此改用 ${uuid} 保唯一。
 	expansionPattern = regexp.MustCompile(`^[A-Za-z0-9_.:()\-]{1,128}$`)
 )
 

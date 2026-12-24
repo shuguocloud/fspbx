@@ -62,13 +62,14 @@ func (l *ConferenceLogic) Get(req types.GetConferenceReq) (*types.ConferenceResp
 
 func (l *ConferenceLogic) Create(req types.CreateConferenceReq) (*types.ConferenceResp, error) {
 	c := &model.PbxConference{
-		Name:         req.Name,
-		Number:       req.Number,
-		Pin:          req.Pin,
-		ModeratorPin: req.ModeratorPin,
-		MaxMembers:   req.MaxMembers,
-		Enabled:      req.Enabled,
-		Remark:       req.Remark,
+		Name:          req.Name,
+		Number:        req.Number,
+		Pin:           req.Pin,
+		ModeratorPin:  req.ModeratorPin,
+		MaxMembers:    req.MaxMembers,
+		RecordEnabled: req.RecordEnabled,
+		Enabled:       req.Enabled,
+		Remark:        req.Remark,
 	}
 	created, err := l.svcCtx.ConferenceService.Create(l.ctx, c)
 	if err != nil {
@@ -79,20 +80,63 @@ func (l *ConferenceLogic) Create(req types.CreateConferenceReq) (*types.Conferen
 
 func (l *ConferenceLogic) Update(req types.UpdateConferenceReq) (*types.ConferenceResp, error) {
 	c := &model.PbxConference{
-		Id:           req.Id,
-		Name:         req.Name,
-		Number:       req.Number,
-		Pin:          req.Pin,
-		ModeratorPin: req.ModeratorPin,
-		MaxMembers:   req.MaxMembers,
-		Enabled:      req.Enabled,
-		Remark:       req.Remark,
+		Id:            req.Id,
+		Name:          req.Name,
+		Number:        req.Number,
+		Pin:           req.Pin,
+		ModeratorPin:  req.ModeratorPin,
+		MaxMembers:    req.MaxMembers,
+		RecordEnabled: req.RecordEnabled,
+		Enabled:       req.Enabled,
+		Remark:        req.Remark,
 	}
 	updated, err := l.svcCtx.ConferenceService.Update(l.ctx, c)
 	if err != nil {
 		return nil, err
 	}
 	return &types.ConferenceResp{Conference: types.ToConferenceVo(updated)}, nil
+}
+
+// Recordings 会议录音列表（C11）。
+// 录音文件由 FreeSWITCH 按会议开关写入 recordings 目录，控制面不落库、只按前缀扫描，
+// 所以「会议已删除」的历史录音仍可用同名文件检索到，这是有意的（录音是审计资料）。
+func (l *ConferenceLogic) Recordings(req types.ConferenceRecordingsReq) (*types.ConferenceRecordingsResp, error) {
+	conf, err := l.svcCtx.ConferenceService.Get(l.ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+
+	prefix := model.ConferenceRecordingNamePrefix(conf.Number)
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+
+	resp := &types.ConferenceRecordingsResp{
+		ConferenceId:  conf.Id,
+		Number:        conf.Number,
+		Name:          conf.Name,
+		RecordEnabled: conf.RecordEnabled == 1,
+		Prefix:        prefix,
+	}
+	if l.svcCtx.RecordingService == nil || !l.svcCtx.RecordingService.Enabled() {
+		// 录音目录未配置时返回空列表而不是报错：会议管理本身仍然可用
+		resp.List = []service.RecordingFile{}
+		return resp, nil
+	}
+	resp.Dir = l.svcCtx.RecordingService.Dir()
+
+	files, err := l.svcCtx.RecordingService.ListByPrefix(l.ctx, prefix, limit)
+	if err != nil {
+		l.Errorf("list conference recordings err=%v conferenceId=%d", err, req.Id)
+		return nil, err
+	}
+	if files == nil {
+		files = []service.RecordingFile{}
+	}
+	resp.List = files
+
+	return resp, nil
 }
 
 func (l *ConferenceLogic) Delete(req types.DeleteConferenceReq) (*types.DeleteResp, error) {

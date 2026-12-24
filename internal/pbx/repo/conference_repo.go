@@ -27,14 +27,14 @@ func NewConferenceRepo(conn sqlx.SqlConn) *ConferenceRepo {
 	return &ConferenceRepo{conn: conn}
 }
 
-const conferenceColumns = "id, name, number, pin, moderator_pin, max_members, enabled, remark, created_at, updated_at"
+const conferenceColumns = "id, name, number, pin, moderator_pin, max_members, record_enabled, enabled, remark, created_at, updated_at"
 
 // Insert 新增会议，返回自增主键。
 func (r *ConferenceRepo) Insert(ctx context.Context, c *model.PbxConference) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"INSERT INTO pbx_conference (name, number, pin, moderator_pin, max_members, enabled, remark)"+
-			" VALUES (?, ?, ?, ?, ?, ?, ?)",
-		c.Name, c.Number, c.Pin, c.ModeratorPin, c.MaxMembers, c.Enabled, c.Remark)
+		"INSERT INTO pbx_conference (name, number, pin, moderator_pin, max_members, record_enabled, enabled, remark)"+
+			" VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		c.Name, c.Number, c.Pin, c.ModeratorPin, c.MaxMembers, c.RecordEnabled, c.Enabled, c.Remark)
 	if err != nil {
 		return 0, err
 	}
@@ -44,8 +44,8 @@ func (r *ConferenceRepo) Insert(ctx context.Context, c *model.PbxConference) (in
 // Update 按主键更新。
 func (r *ConferenceRepo) Update(ctx context.Context, c *model.PbxConference) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"UPDATE pbx_conference SET name=?, number=?, pin=?, moderator_pin=?, max_members=?, enabled=?, remark=? WHERE id=?",
-		c.Name, c.Number, c.Pin, c.ModeratorPin, c.MaxMembers, c.Enabled, c.Remark, c.Id)
+		"UPDATE pbx_conference SET name=?, number=?, pin=?, moderator_pin=?, max_members=?, record_enabled=?, enabled=?, remark=? WHERE id=?",
+		c.Name, c.Number, c.Pin, c.ModeratorPin, c.MaxMembers, c.RecordEnabled, c.Enabled, c.Remark, c.Id)
 	if err != nil {
 		return 0, err
 	}
