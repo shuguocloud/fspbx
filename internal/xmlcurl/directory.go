@@ -230,7 +230,7 @@ func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, dom
 		return emptyDirectoryXML(domainName), true, nil
 	}
 
-	xmlData, err := s.buildDirectoryXMLWithVoicemail(ctx, account, row.Password, domainName)
+	xmlData, err := s.buildDirectoryXMLWithVoicemail(ctx, row, domainName)
 	if err != nil {
 		return "", false, err
 	}
@@ -239,9 +239,22 @@ func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, dom
 }
 
 // buildDirectoryXMLWithVoicemail 生成 directory XML，并在 mailbox 命中时注入语音信箱变量。
-func (s *DirectoryService) buildDirectoryXMLWithVoicemail(ctx context.Context, account, password, domain string) (string, error) {
-	// S4-3：查语音信箱，命中则注入 vm-password / voicemail_enabled 变量
+// 分机级呼叫策略（toll_allow/limit_max/callgroup）按 tb_sip_account 字段下发（FSPBX-NEW-07），
+// 字段为空时不追加，由 buildDirectoryXML 的缺省值兜底，保证新建分机默认最严格。
+func (s *DirectoryService) buildDirectoryXMLWithVoicemail(ctx context.Context, row *model.SipAccount, domain string) (string, error) {
+	account := row.Account
 	var extraVars []directoryVariable
+	if row.TollAllow != "" {
+		extraVars = append(extraVars, directoryVariable{Name: "toll_allow", Value: row.TollAllow})
+	}
+	if row.LimitMax > 0 {
+		extraVars = append(extraVars, directoryVariable{Name: "limit_max", Value: intToStr(int(row.LimitMax))})
+	}
+	if row.CallGroup != "" {
+		extraVars = append(extraVars, directoryVariable{Name: "callgroup", Value: row.CallGroup})
+	}
+
+	// S4-3：查语音信箱，命中则注入 vm-password / voicemail_enabled 变量
 	if s.voicemailRepo != nil {
 		if mailbox, err := s.voicemailRepo.FindByAccount(ctx, account); err == nil && mailbox != nil && mailbox.Enabled == 1 {
 			extraVars = append(extraVars,
@@ -253,7 +266,7 @@ func (s *DirectoryService) buildDirectoryXMLWithVoicemail(ctx context.Context, a
 			}
 		}
 	}
-	return buildDirectoryXML(account, password, domain, extraVars)
+	return buildDirectoryXML(account, row.Password, domain, extraVars)
 }
 
 // rememberDomain 记录 FreeSWITCH 请求过的域。
@@ -555,25 +568,60 @@ func splitAccountDomain(user, key, domain string) (string, string) {
 	return account, domainName
 }
 
+// 分机呼叫策略的缺省值（FSPBX-NEW-07）：一律取最严格口径。
+// 需要国际长途、更高并发或代接分组的分机，必须在 tb_sip_account 上显式配置，
+// 不再像早期版本那样对全部分机下发 domestic,international,local / 15 / techsupport。
+const (
+	defaultTollAllow = "local"
+	defaultLimitMax  = "5"
+)
+
+// mergeDirectoryVars 以 base 的顺序为骨架，用 extra 中的同名变量覆盖取值，
+// extra 里新增的名字追加到末尾。这样分机级配置可以覆盖缺省值而不会产生重复 variable 节点。
+func mergeDirectoryVars(base, extra []directoryVariable) []directoryVariable {
+	if len(extra) == 0 {
+		return base
+	}
+	overrides := make(map[string]string, len(extra))
+	for _, v := range extra {
+		overrides[v.Name] = v.Value
+	}
+	merged := make([]directoryVariable, 0, len(base)+len(extra))
+	seen := make(map[string]bool, len(base))
+	for _, v := range base {
+		if val, ok := overrides[v.Name]; ok {
+			v.Value = val
+		}
+		seen[v.Name] = true
+		merged = append(merged, v)
+	}
+	for _, v := range extra {
+		if !seen[v.Name] {
+			merged = append(merged, v)
+		}
+	}
+	return merged
+}
+
 // buildDirectoryXML 按 lua 的节点与变量清单生成完整 directory XML。
 func buildDirectoryXML(account, password, domain string, extraVars []directoryVariable) (string, error) {
 	// 基础变量
 	baseVars := []directoryVariable{
-		{Name: "toll_allow", Value: "domestic,international,local"},
+		{Name: "toll_allow", Value: defaultTollAllow},
 		{Name: "accountcode", Value: account},
 		{Name: "user_context", Value: "default"},
 		{Name: "directory-visible", Value: "true"},
 		{Name: "directory-exten-visible", Value: "true"},
-		{Name: "limit_max", Value: "15"},
+		{Name: "limit_max", Value: defaultLimitMax},
 		{Name: "effective_caller_id_name", Value: "Extension " + account},
 		{Name: "effective_caller_id_number", Value: account},
 		{Name: "outbound_caller_id_name", Value: account},
 		{Name: "outbound_caller_id_number", Value: account},
-		{Name: "callgroup", Value: "techsupport"},
+		// callgroup 缺省下不发：空组使 *8 组内代接不命中，需要代接的分机必须显式分组。
 		{Name: "sip-force-contact", Value: "NDLB-connectile-dysfunction"},
 	}
-	// 追加语音信箱等额外变量
-	allVars := append(baseVars, extraVars...)
+	// 追加语音信箱、分机呼叫策略等额外变量（同名覆盖缺省值）
+	allVars := mergeDirectoryVars(baseVars, extraVars)
 
 	doc := directoryDocument{
 		Type: "freeswitch/xml",

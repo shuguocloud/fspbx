@@ -13,17 +13,16 @@
                 <param name="a1-hash" value="81d9f8e155c818531f8e783966320e17"></param>
               </params>
               <variables>
-                <variable name="toll_allow" value="domestic,international,local"></variable>
+                <variable name="toll_allow" value="local"></variable>
                 <variable name="accountcode" value="5001"></variable>
                 <variable name="user_context" value="default"></variable>
                 <variable name="directory-visible" value="true"></variable>
                 <variable name="directory-exten-visible" value="true"></variable>
-                <variable name="limit_max" value="15"></variable>
+                <variable name="limit_max" value="5"></variable>
                 <variable name="effective_caller_id_name" value="Extension 5001"></variable>
                 <variable name="effective_caller_id_number" value="5001"></variable>
                 <variable name="outbound_caller_id_name" value="5001"></variable>
                 <variable name="outbound_caller_id_number" value="5001"></variable>
-                <variable name="callgroup" value="techsupport"></variable>
                 <variable name="sip-force-contact" value="NDLB-connectile-dysfunction"></variable>
               </variables>
             </user>

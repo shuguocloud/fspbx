@@ -27,11 +27,14 @@ func NewExtensionRepo(conn sqlx.SqlConn) *ExtensionRepo {
 	return &ExtensionRepo{conn: conn}
 }
 
+// sipAccountColumns 与 model.SipAccount 字段一一对应（sqlx 逐列扫描，列数必须一致）。
+const sipAccountColumns = "id, account, password, status, toll_allow, limit_max, callgroup"
+
 // FindByAccount 按账号查询，不存在返回 sqlx.ErrNotFound。
 func (r *ExtensionRepo) FindByAccount(ctx context.Context, account string) (*model.SipAccount, error) {
 	var row model.SipAccount
 	err := r.conn.QueryRowCtx(ctx, &row,
-		"SELECT id, account, password, status FROM tb_sip_account WHERE account = ? LIMIT 1", account)
+		"SELECT "+sipAccountColumns+" FROM tb_sip_account WHERE account = ? LIMIT 1", account)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +70,7 @@ func (r *ExtensionRepo) List(ctx context.Context, q ExtensionQuery) ([]model.Sip
 	var rows []model.SipAccount
 	// 必须与 model.SipAccount 的字段数一致（sqlx 逐列扫描，少一列会报 not matching destination to scan）；
 	// 明文口令不外泄由结构体的 json:"-" 保证（审计 004）
-	listSQL := "SELECT id, account, password, status FROM tb_sip_account" + cond +
+	listSQL := "SELECT " + sipAccountColumns + " FROM tb_sip_account" + cond +
 		" ORDER BY id ASC LIMIT ? OFFSET ?"
 	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
 	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {

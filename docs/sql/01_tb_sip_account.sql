@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS tb_sip_account (
   account  VARCHAR(64)  NOT NULL COMMENT 'SIP 账号',
   password VARCHAR(64)  NOT NULL DEFAULT '' COMMENT 'SIP 密码',
   status   TINYINT      NOT NULL DEFAULT 0 COMMENT '0=允许注册，非0=停用',
+  toll_allow VARCHAR(64) NOT NULL DEFAULT 'local' COMMENT '呼叫权限档位，缺省仅本地（FSPBX-NEW-07）',
+  limit_max INT          NOT NULL DEFAULT 5 COMMENT '单分机最大并发呼叫数',
+  callgroup VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '代接/振铃分组，空串=不分组',
   PRIMARY KEY (id),
   UNIQUE KEY uk_account (account),
   KEY idx_account_status (account, status)
