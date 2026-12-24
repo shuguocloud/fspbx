@@ -19,11 +19,11 @@ func TestRenderRingGroupDialplan(t *testing.T) {
 		{
 			name: "同振生成 bridge &",
 			group: &model.PbxRingGroup{
-				Id:       1,
-				Name:     "sales",
-				Mode:     ringGroupModeSimultaneous,
-				Members:  "5001,5002",
-				Enabled:  1,
+				Id:      1,
+				Name:    "6001",
+				Mode:    ringGroupModeSimultaneous,
+				Members: "5001,5002",
+				Enabled: 1,
 			},
 			wantErr: false,
 			contains: []string{
@@ -35,11 +35,11 @@ func TestRenderRingGroupDialplan(t *testing.T) {
 		{
 			name: "顺振生成多个 bridge",
 			group: &model.PbxRingGroup{
-				Id:       2,
-				Name:     "support",
-				Mode:     ringGroupModeSequential,
-				Members:  "5001,5003",
-				Enabled:  1,
+				Id:      2,
+				Name:    "6002",
+				Mode:    ringGroupModeSequential,
+				Members: "5001,5003",
+				Enabled: 1,
 			},
 			wantErr: false,
 			contains: []string{
@@ -52,7 +52,7 @@ func TestRenderRingGroupDialplan(t *testing.T) {
 			name: "空成员拒绝",
 			group: &model.PbxRingGroup{
 				Id:      3,
-				Name:    "empty",
+				Name:    "6003",
 				Mode:    ringGroupModeSimultaneous,
 				Members: "",
 				Enabled: 1,
@@ -63,9 +63,31 @@ func TestRenderRingGroupDialplan(t *testing.T) {
 			name: "非法模式拒绝",
 			group: &model.PbxRingGroup{
 				Id:      4,
-				Name:    "badmode",
+				Name:    "6004",
 				Mode:    "unknown",
 				Members: "5001",
+				Enabled: 1,
+			},
+			wantErr: true,
+		},
+		{
+			name: "组号含正则元字符拒绝",
+			group: &model.PbxRingGroup{
+				Id:      5,
+				Name:    ".*",
+				Mode:    ringGroupModeSimultaneous,
+				Members: "5001",
+				Enabled: 1,
+			},
+			wantErr: true,
+		},
+		{
+			name: "成员含 & 拼接拒绝",
+			group: &model.PbxRingGroup{
+				Id:      6,
+				Name:    "6006",
+				Mode:    ringGroupModeSimultaneous,
+				Members: "5001 & user/5002",
 				Enabled: 1,
 			},
 			wantErr: true,

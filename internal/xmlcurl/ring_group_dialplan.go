@@ -3,6 +3,7 @@ package xmlcurl
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"fspbx/internal/pbx/model"
@@ -13,8 +14,16 @@ import (
 // 振铃模式常量（与 service.RingGroupSimultaneous 对齐，避免 xmlcurl → service 循环导入）。
 const (
 	ringGroupModeSimultaneous = "simultaneous"
-	ringGroupModeSequential    = "sequential"
+	ringGroupModeSequential   = "sequential"
 )
+
+// ringGroupNumberPattern 组号与成员分机号的白名单：纯数字 1~20 位。
+// 组号会拼进 destination_number 的正则（`^组号$`），成员会拼进 bridge 的 `user/` 目标：
+//   - 组号含 "." "*" "(" 等正则元字符会扩大被叫匹配面（如 ".*" 命中全部号码）；
+//   - 成员含 "&" 会拼接出额外 bridge 端点，含空格/斜杠会构造出其它拨号串。
+//
+// 与 service.ringGroupNumberPattern 保持一致：保存侧拒绝非法配置，渲染侧二次校验。
+var ringGroupNumberPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 // renderRingGroupDialplan 按振铃组配置生成 dialplan XML 片段。
 // 生成的 XML 必须通过 ValidateDialplanXml 白名单校验。
@@ -42,15 +51,27 @@ func renderRingGroupDialplan(ctx context.Context, group *model.PbxRingGroup) (st
 		return "", fmt.Errorf("renderRingGroupDialplan: nil group")
 	}
 
+	// 组号必须是纯数字：它会被拼进 destination_number 的正则表达式
+	name := strings.TrimSpace(group.Name)
+	if !ringGroupNumberPattern.MatchString(name) {
+		return "", fmt.Errorf("renderRingGroupDialplan: group %d name %q is not a valid number", group.Id, group.Name)
+	}
+
 	members := splitMembers(group.Members)
 	if len(members) == 0 {
 		return "", fmt.Errorf("renderRingGroupDialplan: group %d has no members", group.Id)
+	}
+	// 成员同样只允许数字：会拼进 bridge 的 user/ 目标
+	for _, m := range members {
+		if !ringGroupNumberPattern.MatchString(m) {
+			return "", fmt.Errorf("renderRingGroupDialplan: group %d member %q is not a valid number", group.Id, m)
+		}
 	}
 
 	var b strings.Builder
 	extName := fmt.Sprintf("ringgroup-%d", group.Id)
 	b.WriteString(fmt.Sprintf(`<extension name="%s">`, extName))
-	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$">`, xmlEscape(group.Name)))
+	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$">`, name))
 
 	switch group.Mode {
 	case ringGroupModeSimultaneous:

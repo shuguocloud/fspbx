@@ -8,10 +8,11 @@ import (
 
 // RingGroupVo 振铃组对外视图。
 type RingGroupVo struct {
-	Id         uint64    `json:"id"`
+	Id uint64 `json:"id"`
+	// Name 组号：1~20 位数字，作为 dialplan 的 destination_number 精确匹配值
 	Name       string    `json:"name"`
 	Mode       string    `json:"mode"`
-	Members    string    `json:"members"`
+	Members    string    `json:"members"` // 成员分机号，逗号分隔，每个 1~20 位数字
 	TimeoutSec int64     `json:"timeoutSec"`
 	Enabled    int64     `json:"enabled"`
 	Remark     string    `json:"remark"`
@@ -49,9 +50,10 @@ type RingGroupResp struct {
 
 // CreateRingGroupReq 新增振铃组请求。
 type CreateRingGroupReq struct {
+	// Name 组号：1~20 位数字（会作为被叫号码精确匹配，禁止正则元字符）
 	Name       string `json:"name"`
 	Mode       string `json:"mode"`
-	Members    string `json:"members"`
+	Members    string `json:"members"` // 逗号分隔分机号，每个 1~20 位数字
 	TimeoutSec int64  `json:"timeoutSec,optional,default=30"`
 	Enabled    int64  `json:"enabled,optional,default=1"`
 	Remark     string `json:"remark,optional"`
@@ -59,10 +61,11 @@ type CreateRingGroupReq struct {
 
 // UpdateRingGroupReq 更新振铃组请求。
 type UpdateRingGroupReq struct {
-	Id         uint64 `path:"id"`
+	Id uint64 `path:"id"`
+	// Name 组号：1~20 位数字（会作为被叫号码精确匹配，禁止正则元字符）
 	Name       string `json:"name"`
 	Mode       string `json:"mode"`
-	Members    string `json:"members"`
+	Members    string `json:"members"` // 逗号分隔分机号，每个 1~20 位数字
 	TimeoutSec int64  `json:"timeoutSec,optional,default=30"`
 	Enabled    int64  `json:"enabled,optional,default=1"`
 	Remark     string `json:"remark,optional"`

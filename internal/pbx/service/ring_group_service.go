@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -13,13 +14,19 @@ import (
 // RingGroupMode 振铃模式白名单。
 const (
 	RingGroupSimultaneous = "simultaneous"
-	RingGroupSequential    = "sequential"
+	RingGroupSequential   = "sequential"
 )
 
 var validRingGroupModes = map[string]bool{
 	RingGroupSimultaneous: true,
-	RingGroupSequential:    true,
+	RingGroupSequential:   true,
 }
+
+// ringGroupNumberPattern 组号与成员分机号的白名单：纯数字 1~20 位。
+// 组号会拼进 dialplan 的 destination_number 正则，成员会拼进 bridge 的 user/ 目标：
+// 允许正则元字符（如 ".*"）会扩大被叫匹配面，允许 "&" 会拼接出额外 bridge 端点。
+// 与 internal/xmlcurl 的 ringGroupNumberPattern 保持一致（渲染侧二次校验）。
+var ringGroupNumberPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 // RingGroupService 振铃组管理。
 type RingGroupService struct {
@@ -97,6 +104,9 @@ func (s *RingGroupService) normalizeAndValidate(ctx context.Context, g *model.Pb
 	if utf8.RuneCountInString(g.Name) > 64 {
 		return ErrParam("RingGroupService", "name 长度不能超过 64")
 	}
+	if !ringGroupNumberPattern.MatchString(g.Name) {
+		return ErrParam("RingGroupService", "name 只能是 1~20 位数字（振铃组号用于匹配被叫号码）")
+	}
 
 	g.Mode = Trimmed(g.Mode)
 	if !validRingGroupModes[g.Mode] {
@@ -112,6 +122,9 @@ func (s *RingGroupService) normalizeAndValidate(ctx context.Context, g *model.Pb
 		m = strings.TrimSpace(m)
 		if m == "" {
 			continue
+		}
+		if !ringGroupNumberPattern.MatchString(m) {
+			return ErrParam("RingGroupService", "member 必须是 1~20 位数字分机号: "+m)
 		}
 		if _, err := s.extensionRepo.FindByAccount(ctx, m); err != nil {
 			if repo.IsNotFound(err) {
