@@ -63,18 +63,40 @@ var (
 		"anti-action": {"application": {}, "data": {}},
 	}
 
-	// dangerousApplications 会执行系统命令或改写运行态，禁止写进拨号计划。
-	dangerousApplications = map[string]struct{}{
-		"api":         {},
-		"bgapi":       {},
-		"bgsystem":    {},
-		"eventsocket": {},
-		"exec":        {},
-		"load":        {},
-		"reloadxml":   {},
-		"socket":      {},
-		"system":      {},
-		"unload":      {},
+	// dialplanAllowedApplications 允许出现在拨号计划里的 application 白名单（默认拒绝）。
+	// 原实现用「危险 application 黑名单」，只能枚举已知危险项，脚本执行类（lua/luarun/
+	// javascript/python/perl/ruby）漏在名单外即可绕过；现改为白名单，未列出的动作一律拒绝
+	// （FSPBX-NEW-02）。新增业务动作时必须同步补到这里，否则该模板会被拒。
+	dialplanAllowedApplications = map[string]struct{}{
+		"answer":              {},
+		"pre_answer":          {},
+		"ring_ready":          {},
+		"sleep":               {},
+		"playback":            {},
+		"play_and_get_digits": {},
+		"read":                {},
+		"record":              {},
+		"record_session":      {},
+		"stop_record_session": {},
+		"bridge":              {},
+		"set":                 {},
+		"multiset":            {},
+		"transfer":            {},
+		"hangup":              {},
+		"voicemail":           {},
+		"queue":               {},
+		"park":                {},
+		"unpark":              {},
+		"execute_extension":   {},
+		"sched_hangup":        {},
+		"info":                {},
+		"echo":                {},
+		"delay_echo":          {},
+		"send_dtmf":           {},
+		"respond":             {},
+		"conference":          {},
+		"intercept":           {},
+		"pickup":              {},
 	}
 
 	// dangerousExpansions ${func(...)} 这类展开会在 FS 侧调用同名函数/命令，禁止出现。
@@ -97,7 +119,7 @@ var (
 	expansionPattern = regexp.MustCompile(`^[A-Za-z0-9_.:()\-]{1,128}$`)
 )
 
-// ValidateDialplanXml 校验 dialplan 模板：节点/属性白名单 + application 黑名单 +
+// ValidateDialplanXml 校验 dialplan 模板：节点/属性白名单 + application 白名单 +
 // action data 的 FS 展开白名单。xmlData 可以是 <context> 片段，也可以是整篇 <document>。
 func ValidateDialplanXml(xmlData string) error {
 	trimmed := strings.TrimSpace(xmlData)
@@ -169,8 +191,8 @@ func validateDialplanAction(element string, start xml.StartElement) error {
 	if !applicationPattern.MatchString(application) {
 		return fmt.Errorf("%w: application %q not allowed", ErrDialplanInvalid, application)
 	}
-	if _, bad := dangerousApplications[strings.ToLower(application)]; bad {
-		return fmt.Errorf("%w: application %q is forbidden", ErrDialplanInvalid, application)
+	if _, ok := dialplanAllowedApplications[strings.ToLower(application)]; !ok {
+		return fmt.Errorf("%w: application %q is not in whitelist", ErrDialplanInvalid, application)
 	}
 
 	if err := validateActionData(data); err != nil {
