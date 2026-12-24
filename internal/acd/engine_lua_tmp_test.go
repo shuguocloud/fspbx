@@ -316,6 +316,22 @@ func TestLeaderElection(t *testing.T) {
 	}
 }
 
+// TestLeaderLeaseRemainingDisabled 验证 ACD 未启用（无 Redis）时
+// /ha/status 与 /readyz 依赖的两个探测方法安全降级，不 panic、不误报。
+func TestLeaderLeaseRemainingDisabled(t *testing.T) {
+	e := NewEngine(nil, Config{})
+
+	if got := e.LeaderLeaseRemaining(context.Background()); got != 0 {
+		t.Fatalf("lease remaining on disabled engine = %v, want 0", got)
+	}
+	if e.PingRedis(context.Background()) {
+		t.Fatal("PingRedis on disabled engine should be false")
+	}
+	if e.IsLeader(context.Background()) {
+		t.Fatal("IsLeader on disabled engine should be false")
+	}
+}
+
 // TestFewestCallsStrategy 验证 fewest-calls 优先选择当日分配次数最少的坐席。
 func TestFewestCallsStrategy(t *testing.T) {
 	e, ctx, _ := newTestEngine(t)
