@@ -19,6 +19,36 @@
 | `10_pbx_device_template.sql` | `pbx_device_template` | Go 控制面（P2-1） | 话机自动配置模板（厂商/型号匹配 + `{{变量}}` 渲染下发） |
 | `11_pbx_ivr.sql` | `pbx_ivr_menu` / `pbx_ivr_menu_item` | Go 控制面（P2-3） | IVR 语音菜单与按键动作（生成 dialplan XML 预览） |
 
+## 快照与迁移脚本差异复核（`sqlschema-diff`）
+
+`freeswitch_src/docs/sql/freeswitch_deploy.sql` 是「FS 内核 + 三模块」的结构导出快照，本目录是控制面与模块表的迁移脚本，两者会随时间漂移（台账 D-13）。用 `cmd/sqlschema-diff` 一条命令复核：只解析 SQL 文本，**不连库、不执行任何语句**。
+
+```bash
+# 在 fspbx 仓库根目录执行
+go run ./cmd/sqlschema-diff -deploy ../../projects/freeswitch/freeswitch_src/docs/sql/freeswitch_deploy.sql
+```
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `-deploy` | 无（必填） | 建库快照 SQL 路径 |
+| `-dir` | `docs/sql` | 迁移脚本目录（相对当前工作目录） |
+| `-fail` | `false` | A/C 段非空时以退出码 `1` 结束，可挂进发布前检查或 CI |
+
+**输出四段与判读**
+
+| 段 | 含义 | 期望 |
+|---|---|---|
+| A 只在迁移脚本中 | 快照缺表 | 归零才算追平；非空说明快照已过期 |
+| B 只在快照中 | FS 内核/历史表 | 正常，无需处理 |
+| C 共有表：快照缺列 | 列级漂移 | 归零才算追平 |
+| D 共有表：快照多列 | 迁移脚本未涉及的列 | 一般是快照独有的历史列，需人工判断 |
+
+**退出码**：`0` 执行完成（差异情况看输出）；`1` 传了 `-fail` 且 A 或 C 段非空，或快照/目录读取失败；`2` 缺少 `-deploy` 参数。
+
+**解析口径**（防误判）：反引号与裸标识符都识别；列定义按「标识符 + 类型关键字」双锚点匹配，`PRIMARY`/`UNIQUE`/`KEY`/`CONSTRAINT` 不会被当成列；`CREATE TABLE ... LIKE` 无列定义，不登记也不影响后续语句；跨文件的 `ALTER TABLE ... ADD [COLUMN]` 会合并进目标表。
+
+**当前基线**（2026-12-25）：`deploy=37 / scripts=40`，A=37、B=34、C=1（`tb_sip_account` 缺 `toll_allow`/`limit_max`/`callgroup`）、D=0。
+
 ## 代码与表的对应关系
 
 - `internal/pbx/repo/extension_repo.go` → `tb_sip_account`
