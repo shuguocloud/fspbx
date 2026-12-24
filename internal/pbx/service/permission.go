@@ -25,6 +25,8 @@ var rolePermissions = map[string][]string{
 		// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据
 		"ringgroup.view", "ringgroup.add", "ringgroup.edit", "ringgroup.delete",
 		"timecondition.view", "timecondition.add", "timecondition.edit", "timecondition.delete",
+		// C4：会议管理
+		"conference.view", "conference.add", "conference.edit", "conference.delete",
 		"voicemail.view", "voicemail.add", "voicemail.edit", "voicemail.delete",
 		"systemparam.view", "systemparam.edit",
 		"recordingmeta.view",
@@ -39,6 +41,7 @@ var rolePermissions = map[string][]string{
 		"recording.view", "ivr.view", "stats.view",
 		// S4：只读
 		"ringgroup.view", "timecondition.view", "voicemail.view",
+		"conference.view",
 		"systemparam.view", "recordingmeta.view",
 	},
 }
