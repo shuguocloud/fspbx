@@ -81,10 +81,12 @@ func (r *ExtensionRepo) List(ctx context.Context, q ExtensionQuery) ([]model.Sip
 }
 
 // Insert 新增分机，返回自增主键。
-func (r *ExtensionRepo) Insert(ctx context.Context, account, password string, status int64) (int64, error) {
+// 呼叫策略（toll_allow/limit_max/callgroup）随分机一并写入（C1）：
+// 早期只写 account/password/status，策略只能靠直接改库，控制面无法下发。
+func (r *ExtensionRepo) Insert(ctx context.Context, m *model.SipAccount) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"INSERT INTO tb_sip_account (account, password, status) VALUES (?, ?, ?)",
-		account, password, status)
+		"INSERT INTO tb_sip_account (account, password, status, toll_allow, limit_max, callgroup) VALUES (?, ?, ?, ?, ?, ?)",
+		m.Account, m.Password, m.Status, m.TollAllow, m.LimitMax, m.CallGroup)
 	if err != nil {
 		return 0, err
 	}
@@ -92,11 +94,11 @@ func (r *ExtensionRepo) Insert(ctx context.Context, account, password string, st
 	return res.LastInsertId()
 }
 
-// Update 按账号更新密码与状态。
-func (r *ExtensionRepo) Update(ctx context.Context, account, password string, status int64) (int64, error) {
+// Update 按账号更新密码、状态与呼叫策略。
+func (r *ExtensionRepo) Update(ctx context.Context, m *model.SipAccount) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"UPDATE tb_sip_account SET password = ?, status = ? WHERE account = ?",
-		password, status, account)
+		"UPDATE tb_sip_account SET password = ?, status = ?, toll_allow = ?, limit_max = ?, callgroup = ? WHERE account = ?",
+		m.Password, m.Status, m.TollAllow, m.LimitMax, m.CallGroup, m.Account)
 	if err != nil {
 		return 0, err
 	}

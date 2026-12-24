@@ -61,7 +61,12 @@ func (l *ExtensionLogic) Get(req types.GetExtensionReq) (*types.ExtensionResp, e
 }
 
 func (l *ExtensionLogic) Create(req types.CreateExtensionReq) (*types.ExtensionResp, error) {
-	row, err := l.svcCtx.ExtensionService.Create(l.ctx, req.Account, req.Password, req.Status)
+	row, err := l.svcCtx.ExtensionService.Create(l.ctx, req.Account, req.Password, req.Status,
+		service.ExtensionPolicyInput{
+			TollAllow: req.TollAllow,
+			LimitMax:  req.LimitMax,
+			CallGroup: req.CallGroup,
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +75,12 @@ func (l *ExtensionLogic) Create(req types.CreateExtensionReq) (*types.ExtensionR
 }
 
 func (l *ExtensionLogic) Update(req types.UpdateExtensionReq) (*types.ExtensionResp, error) {
-	row, err := l.svcCtx.ExtensionService.Update(l.ctx, req.Account, req.Password, req.Status)
+	row, err := l.svcCtx.ExtensionService.Update(l.ctx, req.Account, req.Password, req.Status,
+		service.ExtensionPolicyInput{
+			TollAllow: req.TollAllow,
+			LimitMax:  req.LimitMax,
+			CallGroup: req.CallGroup,
+		})
 	if err != nil {
 		return nil, err
 	}

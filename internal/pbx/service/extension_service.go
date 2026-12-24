@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"regexp"
+	"strings"
 
 	"fspbx/internal/esl"
 	"fspbx/internal/pbx/model"
@@ -97,7 +98,128 @@ func (s *ExtensionService) Get(ctx context.Context, account string) (*model.SipA
 }
 
 // Create 新增分机。status=0 表示允许注册，非 0 表示停用。
-func (s *ExtensionService) Create(ctx context.Context, account, password string, status int64) (*model.SipAccount, error) {
+// ExtensionPolicyInput 分机呼叫策略（C1）。
+// 用指针区分「未提供」与「显式清空」：callgroup 传空串表示移出分组，
+// 传 nil 表示保持原值——两者语义不同，若用零值无法区分会导致改密码顺手清空分组。
+type ExtensionPolicyInput struct {
+	TollAllow *string
+	LimitMax  *int64
+	CallGroup *string
+}
+
+// 分机呼叫策略的缺省值，与 tb_sip_account 的列默认值保持一致
+// （docs/sql/29_sip_account_call_policy.sql），也即「最严格」口径。
+const (
+	defaultExtTollAllow = "local"
+	defaultExtLimitMax  = 5
+	defaultExtCallGroup = ""
+	// extLimitMaxUpper 单分机并发上限，超过该值没有实际意义且会掩盖配置错误
+	extLimitMaxUpper = 100
+	// extCallGroupPattern 代接/振铃分组名，空串表示不分组（*8 组内代接不命中）
+	extCallGroupPattern = `^[A-Za-z0-9_-]{0,64}$`
+)
+
+var (
+	extCallGroupRe = regexp.MustCompile(extCallGroupPattern)
+	// extTollAllowTokens 允许的呼叫权限档位，与 FS 侧 toll_allow 语义一致
+	extTollAllowTokens = map[string]struct{}{
+		"local":         {},
+		"domestic":      {},
+		"international": {},
+	}
+)
+
+// validateTollAllow 校验呼叫权限档位：逗号分隔、去重后必须全部在允许集合内。
+// 不允许空串——空表示「一个档位都没有」，会让该分机完全无法外呼，属于误配。
+func validateTollAllow(where, tollAllow string) (string, error) {
+	tokens := strings.Split(tollAllow, ",")
+	seen := make(map[string]struct{}, len(tokens))
+	out := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		token = strings.ToLower(strings.TrimSpace(token))
+		if token == "" {
+			continue
+		}
+		if _, ok := extTollAllowTokens[token]; !ok {
+			return "", ErrParam(where, "tollAllow 含未知档位 "+token+"，只允许 local/domestic/international")
+		}
+		if _, dup := seen[token]; dup {
+			continue
+		}
+		seen[token] = struct{}{}
+		out = append(out, token)
+	}
+	if len(out) == 0 {
+		return "", ErrParam(where, "tollAllow 不能为空，至少指定 local/domestic/international 之一")
+	}
+	return strings.Join(out, ","), nil
+}
+
+// validateCallGroup 校验代接分组名。空串合法（表示不分组）。
+func validateCallGroup(where, callGroup string) error {
+	if !extCallGroupRe.MatchString(callGroup) {
+		return ErrParam(where, "callGroup 仅允许字母、数字、下划线和中划线，长度 0~64")
+	}
+	return nil
+}
+
+// validateLimitMax 校验单分机并发上限。
+func validateLimitMax(where string, limitMax int64) error {
+	if limitMax < 1 || limitMax > extLimitMaxUpper {
+		return ErrParam(where, "limitMax 取值范围 1~100")
+	}
+	return nil
+}
+
+// resolvePolicyForCreate 解析新建分机的策略：未提供的字段取最严格缺省值。
+func resolvePolicyForCreate(where string, in ExtensionPolicyInput) (tollAllow string, limitMax int64, callGroup string, err error) {
+	tollAllow, limitMax, callGroup = defaultExtTollAllow, defaultExtLimitMax, defaultExtCallGroup
+
+	if in.TollAllow != nil {
+		if tollAllow, err = validateTollAllow(where, *in.TollAllow); err != nil {
+			return
+		}
+	}
+	if in.LimitMax != nil {
+		if err = validateLimitMax(where, *in.LimitMax); err != nil {
+			return
+		}
+		limitMax = *in.LimitMax
+	}
+	if in.CallGroup != nil {
+		callGroup = Trimmed(*in.CallGroup)
+		if err = validateCallGroup(where, callGroup); err != nil {
+			return
+		}
+	}
+	return
+}
+
+// resolvePolicyForUpdate 解析更新分机的策略：未提供的字段保持原值。
+func resolvePolicyForUpdate(where string, in ExtensionPolicyInput, current *model.SipAccount) (tollAllow string, limitMax int64, callGroup string, err error) {
+	tollAllow, limitMax, callGroup = current.TollAllow, current.LimitMax, current.CallGroup
+
+	if in.TollAllow != nil {
+		if tollAllow, err = validateTollAllow(where, *in.TollAllow); err != nil {
+			return
+		}
+	}
+	if in.LimitMax != nil {
+		if err = validateLimitMax(where, *in.LimitMax); err != nil {
+			return
+		}
+		limitMax = *in.LimitMax
+	}
+	if in.CallGroup != nil {
+		callGroup = Trimmed(*in.CallGroup)
+		if err = validateCallGroup(where, callGroup); err != nil {
+			return
+		}
+	}
+	return
+}
+
+func (s *ExtensionService) Create(ctx context.Context, account, password string, status int64, policy ExtensionPolicyInput) (*model.SipAccount, error) {
 	account = Trimmed(account)
 	if err := validateExtensionAccount(account); err != nil {
 		return nil, err
@@ -112,22 +234,35 @@ func (s *ExtensionService) Create(ctx context.Context, account, password string,
 		return nil, ErrParam("ExtensionService.Create", "status 不能为负数")
 	}
 
+	tollAllow, limitMax, callGroup, err := resolvePolicyForCreate("ExtensionService.Create", policy)
+	if err != nil {
+		return nil, err
+	}
+
 	if _, err := s.repo.FindByAccount(ctx, account); err == nil {
 		return nil, ErrConflict("ExtensionService.Create", "account="+account)
 	} else if !repo.IsNotFound(err) {
 		return nil, err
 	}
 
-	if _, err := s.repo.Insert(ctx, account, password, status); err != nil {
+	row := &model.SipAccount{
+		Account:   account,
+		Password:  password,
+		Status:    status,
+		TollAllow: tollAllow,
+		LimitMax:  limitMax,
+		CallGroup: callGroup,
+	}
+	if _, err := s.repo.Insert(ctx, row); err != nil {
 		return nil, ErrConflictIfDuplicate(err, "ExtensionService.Create", "account="+account)
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "extension.Create", account)
-	return &model.SipAccount{Account: account, Password: password, Status: status}, nil
+	return row, nil
 }
 
-// Update 更新分机密码与状态。password 为空时保留原密码。
-func (s *ExtensionService) Update(ctx context.Context, account, password string, status int64) (*model.SipAccount, error) {
+// Update 更新分机密码、状态与呼叫策略。password 为空时保留原密码。
+func (s *ExtensionService) Update(ctx context.Context, account, password string, status int64, policy ExtensionPolicyInput) (*model.SipAccount, error) {
 	account = Trimmed(account)
 	if account == "" {
 		return nil, ErrParam("ExtensionService.Update", "account 不能为空")
@@ -151,12 +286,26 @@ func (s *ExtensionService) Update(ctx context.Context, account, password string,
 		password = current.Password
 	}
 
-	if _, err := s.repo.Update(ctx, account, password, status); err != nil {
+	tollAllow, limitMax, callGroup, err := resolvePolicyForUpdate("ExtensionService.Update", policy, current)
+	if err != nil {
+		return nil, err
+	}
+
+	row := &model.SipAccount{
+		Id:        current.Id,
+		Account:   account,
+		Password:  password,
+		Status:    status,
+		TollAllow: tollAllow,
+		LimitMax:  limitMax,
+		CallGroup: callGroup,
+	}
+	if _, err := s.repo.Update(ctx, row); err != nil {
 		return nil, err
 	}
 
 	ReloadXmlIfDirty(ctx, s.esl, "extension.Update", account)
-	return &model.SipAccount{Id: current.Id, Account: account, Password: password, Status: status}, nil
+	return row, nil
 }
 
 // Delete 删除分机。删除前校验坐席/终端设备引用，避免留下悬空 extension（审计 020）。

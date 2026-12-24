@@ -35,12 +35,20 @@ type CreateExtensionReq struct {
 	Account  string `json:"account"`
 	Password string `json:"password"`
 	Status   int64  `json:"status,optional"`
+	// 呼叫策略（C1）：不传则取最严格缺省值 local / 5 / 不分组
+	TollAllow *string `json:"tollAllow,optional"`
+	LimitMax  *int64  `json:"limitMax,optional"`
+	CallGroup *string `json:"callGroup,optional"`
 }
 
 type UpdateExtensionReq struct {
 	Account  string `path:"account"`
 	Password string `json:"password,optional"`
 	Status   int64  `json:"status,optional"`
+	// 呼叫策略（C1）：用指针区分「不传=保持原值」与「显式传空串=移出分组」
+	TollAllow *string `json:"tollAllow,optional"`
+	LimitMax  *int64  `json:"limitMax,optional"`
+	CallGroup *string `json:"callGroup,optional"`
 }
 
 type DeleteExtensionReq struct {
