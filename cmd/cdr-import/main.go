@@ -23,9 +23,9 @@ import (
 
 	"fspbx/internal/cdrcsv"
 
+	_ "github.com/go-sql-driver/mysql"
 	"github.com/shuguocloud/go-zero/core/logx"
 	"github.com/shuguocloud/go-zero/core/stores/sqlx"
-	_ "github.com/go-sql-driver/mysql"
 )
 
 func main() {
