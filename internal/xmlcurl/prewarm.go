@@ -41,7 +41,13 @@ func (s *DirectoryService) Prewarm(ctx context.Context, domains []string) int {
 	}
 
 	enabled := int64(0)
-	rows, _, err := s.extRepo.List(ctx, repo.ExtensionQuery{Status: &enabled, Limit: prewarmLimit})
+	// 多域模式必须把 domain 列一起取回来：否则无法判断某台分机属于哪个域，
+	// 会在下面的「按域渲染」里把 A 域分机渲染成 account@B 的缓存项。
+	rows, _, err := s.extRepo.List(ctx, repo.ExtensionQuery{
+		Status:        &enabled,
+		Limit:         prewarmLimit,
+		IncludeDomain: s.domainLookup,
+	})
 	if err != nil {
 		logx.WithContext(ctx).Errorf("[xmlcurl] prewarm list accounts err=%v", err)
 		return 0
@@ -75,6 +81,12 @@ func (s *DirectoryService) Prewarm(ctx context.Context, domains []string) int {
 
 		for i := range rows {
 			row := rows[i]
+			// 多域（M3.2）：只预热「本域」与「通配（domain=''）」的分机，与在线回源的
+			// FindForDomain 语义一致。不加这道过滤，A 域的分机会被渲染进 account@B 的缓存键，
+			// 其 a1-hash 是用 A 的口令 + B 的 realm 计算的，等于让 B 域凭 A 域口令注册。
+			if !prewarmRowVisible(row.Domain, domain, s.domainLookup) {
+				continue
+			}
 			wg.Add(1)
 			sem <- struct{}{}
 			go func() {
@@ -183,6 +195,21 @@ func (s *DirectoryService) runPrewarm(domains []string) {
 	loaded := s.Prewarm(ctx, domains)
 	logx.WithContext(ctx).Infof("[xmlcurl] prewarm done domains=%v entries=%d cost=%s",
 		domains, loaded, time.Since(start))
+}
+
+// prewarmRowVisible 判断某条分机记录是否应在目标域下预热。
+//
+// 未开启多域（domainLookup=false）时一视同仁，保持升级前行为；此时取数也不含 domain 列，
+// rowDomain 恒为空串，不能据此做任何过滤。
+// 开启多域后，只有「本域」与「通配（domain 为空）」的分机在该域下可见，与 FindForDomain 的
+// WHERE (domain = ? OR domain 为空) 保持一致；其余域的分机一律跳过，避免把 A 域的
+// 口令哈希与呼叫策略预渲染进 B 域的缓存项。
+func prewarmRowVisible(rowDomain, targetDomain string, domainLookup bool) bool {
+	if !domainLookup {
+		return true
+	}
+
+	return rowDomain == "" || rowDomain == targetDomain
 }
 
 // uniqueDomains 去空去重，保持输入顺序。
