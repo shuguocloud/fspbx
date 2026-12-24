@@ -137,7 +137,7 @@ func (s *DeviceService) checkExtension(ctx context.Context, where, extension str
 	if extension == "" {
 		return nil
 	}
-	if !accountPattern.MatchString(extension) {
+	if !bindAccountPattern.MatchString(extension) {
 		return ErrParam(where, "extension 仅允许字母、数字、下划线、点和中划线，长度 1~64")
 	}
 

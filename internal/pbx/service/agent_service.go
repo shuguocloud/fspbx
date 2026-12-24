@@ -160,7 +160,7 @@ func (s *AgentService) normalizeAndValidate(ctx context.Context, a *model.PbxAge
 	if a.Extension == "" {
 		return ErrParam(where, "extension 不能为空（坐席必须绑定分机）")
 	}
-	if !accountPattern.MatchString(a.Extension) {
+	if !bindAccountPattern.MatchString(a.Extension) {
 		return ErrParam(where, "extension 仅允许字母、数字、下划线、点和中划线，长度 1~64")
 	}
 
