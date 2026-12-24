@@ -2,6 +2,7 @@ package xmlcurl
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -141,9 +142,37 @@ func TestRenderQueueDialplan(t *testing.T) {
 		}
 	})
 
+	t.Run("含字母队列号也能生成直拨入口", func(t *testing.T) {
+		// FSPBX-NEW-09 遗留①：queue_no 白名单本就允许字母/下划线/短横，
+		// 这些队列号（如 sales、Support_01）此前只能当内部标识，现在应能直拨进队。
+		for _, no := range []string{"sales", "Support_01", "vip-line", "6a0", "x600"} {
+			q := base
+			q.QueueNo = no
+			out, err := renderQueueDialplan(context.Background(), &q, "default")
+			if err != nil {
+				t.Fatalf("队列号 %q 应可渲染，实际报错: %v", no, err)
+			}
+			for _, want := range []string{
+				fmt.Sprintf(`<extension name="queue_%s">`, no),
+				fmt.Sprintf(`expression="^(%s|queue_%s)$"`, no, no),
+				fmt.Sprintf(`data="pbx_queue_no=%s"`, no),
+				`application="park"`,
+			} {
+				if !strings.Contains(out, want) {
+					t.Fatalf("队列号 %q 输出缺少 %q：\n%s", no, want, out)
+				}
+			}
+			if err := ValidateDialplanXml(out); err != nil {
+				t.Fatalf("队列号 %q 渲染结果未通过守卫: %v", no, err)
+			}
+		}
+	})
+
 	t.Run("不可拨的队列号一律拒绝", func(t *testing.T) {
-		// 可拨规则是 2-6 位、首位非 0
-		for _, no := range []string{"", "sales", "6", "6000000", "0", "6a0", "600_1", "-600"} {
+		// 不含字母、又不符合历史数字规则（2-6 位、首位非 0）的仍不生成入口；
+		// 白名单之外的字符（点、空格、中文）同样拒绝；
+		// queue_ 前缀保留给 IVR 入口，作为队列号会造成解析歧义，也拒绝。
+		for _, no := range []string{"", "6", "6000000", "0", "600_1", "-600", "600.1", "600 1", "队列", "queue_foo", "queue_"} {
 			q := base
 			q.QueueNo = no
 			if out, err := renderQueueDialplan(context.Background(), &q, "default"); err == nil {
@@ -162,12 +191,17 @@ func TestRenderQueueDialplan(t *testing.T) {
 // C6：被叫号码归一化——直拨与 IVR 两种形态都能解析出队列号。
 func TestParseQueueDestination(t *testing.T) {
 	valid := map[string]string{
-		"600":       "600",
-		"60":        "60",
-		"600000":    "600000",
-		"queue_600": "600",
-		"queue_60":  "60",
-		" 600 ":     "600",
+		"600":            "600",
+		"60":             "60",
+		"600000":         "600000",
+		"queue_600":      "600",
+		"queue_60":       "60",
+		" 600 ":          "600",
+		"sales":          "sales",
+		"queue_sales":    "sales",
+		"Support_01":     "Support_01",
+		"queue_vip-line": "vip-line",
+		"x600":           "x600",
 	}
 	for dest, want := range valid {
 		got, ok := parseQueueDestination(dest)
@@ -176,7 +210,8 @@ func TestParseQueueDestination(t *testing.T) {
 		}
 	}
 
-	invalid := []string{"", "sales", "queue_", "queue_sales", "queue_6000000", "0", "queue_0", "x600"}
+	// 不含字母且不符历史数字规则的、白名单外字符的，都不应被当成队列号。
+	invalid := []string{"", "queue_", "queue_6000000", "0", "queue_0", "600_1", "600.1", "600 1"}
 	for _, dest := range invalid {
 		if got, ok := parseQueueDestination(dest); ok {
 			t.Fatalf("被叫 %q 不应解析为队列号，实际 got=%q", dest, got)

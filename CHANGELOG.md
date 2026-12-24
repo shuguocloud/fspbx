@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.50.2（2026-12-25）
+### 当前版本：v1.50.3（2026-12-25）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 37 | 0 |
+| 修复 | 38 | 0 |
 | 重构 | 1 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **146** | **0** |
+| **合计** | **147** | **0** |
 
 > **版本缺口（待补）**：`v1.46`–`v1.49`（2026-12-17 ~ 2026-12-25，含 M3.1 计费、M3.2 多域、角色权限在线管理、HA 状态页等）的条目尚未回填，因此上表统计只覆盖 v1.45.x 与本次 `v1.50`，**不代表 12 月全量**。缺口期的变更事实以 `docs/pbx/Skills_与缺陷全景台账_2026-12-23.md` 与 git log 为准。
 
@@ -47,6 +47,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-25 | v1.50.3 | 修复 FSPBX-NEW-09 遗留①：含字母的队列号也能生成直拨入口，IVR 前缀优先解析避免歧义 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.2 | 修复 FSPBX-NEW-09 遗留③：队列入口按请求 context 渲染，`QueuePublicEntry` 开启后 public 来话可直接进队 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.1 | 修复 FSPBX-NEW-09 遗留②：队列等待加 `sched_hangup` 兜底，避免 acdbridge 不可用时主叫无限 park | 修复 | 已完成 |
 | 2026-12-25 | v1.50 | 表名统一：`tb_sip_account` → `sip_account`（43 号 SQL 改名 + 兼容视图），`fs_` 前缀只覆盖三模块表、内核 `cdr` 不动 | 重构 | 已完成 |
@@ -77,6 +78,44 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.50.3（2026-12-25）
+
+**修复 FSPBX-NEW-09 遗留①：含字母的队列号也能生成直拨入口**
+
+### 背景
+`pbx_queue.queue_no` 白名单是 `^[A-Za-z0-9_-]{1,32}$`，但渲染侧只接受 2-6 位数字，
+导致 `sales`、`Support_01` 这类队列号只能当内部标识，分机与外线都拨不进去。
+
+### 实现
+- `internal/xmlcurl/queue_dialplan.go`：新增 `queueDialable` —— 历史数字形态（2-6 位、首位非 0）
+  之外，接受「含字母且符合 queue_no 白名单」的队列号；`queue_` 前缀保留给 IVR 入口，不作为队列号渲染。
+- `internal/xmlcurl/directory.go`：`parseQueueDestination` 改为 **IVR 前缀优先**，
+  带前缀但后缀非法时不再退化到直拨形态。
+- 正则拼接统一 `regexp.QuoteMeta`，防止今后放宽字符集时引入正则注入。
+
+### 为什么必须改解析顺序（一次真实的回归）
+放开字母后，`queue_sales` 本身也满足「含字母 + 白名单」。若沿用原来的「先直拨、再剥前缀」，
+它会被当成名为 `queue_sales` 的队列，IVR「转队列」动作（`transfer queue_sales`）将永远解析不出
+真实队列号 `sales`。该场景已由 `TestParseQueueDestination` 覆盖。
+
+### 验证
+- 新增「含字母队列号生成直拨入口」用例（`sales`/`Support_01`/`vip-line`/`6a0`/`x600`，
+  校验 extension 名、expression、`pbx_queue_no` 与拨号计划守卫）
+- 解析用例补字母形态与 `queue_` 前缀保留；不可拨清单补 `600.1`、中文、`queue_foo`
+- `go build ./...` ✅、`go vet ./...` ✅、`go test ./... -count=1` ✅（全绿）
+
+### 关联文件
+- [queue_dialplan.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/queue_dialplan.go) — `queueDialable` 判定
+- [directory.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/directory.go) — IVR 前缀优先解析
+- [queue_service.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/pbx/service/queue_service.go) — 仅注释澄清：会议号撞号检查仍只看数字形态
+
+### 备注/风险
+- 不含字母且不符历史数字规则的队列号（`600_1`、`-600`、7 位纯数字）仍无直拨入口，保持升级前行为
+- 以 `queue_` 开头的队列号仍无直拨入口（保留字），需要使用请先改名
+- 字母队列号只能经 SIP URI（`sales@domain`）或支持名称拨号的终端呼入，纯数字话机键盘拨不出字母
 
 ---
 

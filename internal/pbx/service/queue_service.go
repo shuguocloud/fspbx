@@ -72,7 +72,9 @@ func (s *QueueService) SetDomainEnabled(enabled bool) {
 	s.domainEnabled = enabled
 }
 
-// dialableQueueNoPattern 可直接拨入的队列号（2-6 位、首位非 0）。
+// dialableQueueNoPattern 需要与会议号做撞号检查的队列号形态：2-6 位数字、首位非 0。
+// 会议号是数字，含字母的队列号（FSPBX-NEW-09 遗留① 起也可直拨）不可能与会议号冲突，
+// 因此这里仍只看数字形态，与 xmlcurl 侧的 queueDialable 判定口径不同属预期。
 // 与 internal/xmlcurl 的 queueDialablePattern 保持一致：只有这种形态才会生成拨号计划入口。
 var dialableQueueNoPattern = regexp.MustCompile(`^[1-9][0-9]{1,5}$`)
 

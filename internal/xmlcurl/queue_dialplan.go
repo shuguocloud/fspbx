@@ -11,12 +11,39 @@ import (
 	"github.com/shuguocloud/go-zero/core/logx"
 )
 
-// queueDialablePattern 可直接拨入的队列号：2-6 位数字。
-//
-// 为什么要求纯数字：队列号会拼进 dialplan 的 destination_number 正则，也会被话机键盘拨出；
-// pbx_queue.queue_no 本身允许 ^[A-Za-z0-9_-]{1,32}$（坐席/队列内部标识），
-// 但只有纯数字的队列号能生成可拨路由，其余队列号按「无直拨入口」处理（见 C6 缺陷项）。
+// queueDialablePattern 历史数字队列号：2-6 位、首位非 0。
+// 队列号会拼进 dialplan 的 destination_number 正则，也会被话机键盘拨出，
+// 数字分支保持既有口径不变，避免与已有数字路由产生歧义。
 var queueDialablePattern = regexp.MustCompile(`^[1-9][0-9]{1,5}$`)
+
+// queueAlphaNoPattern 与 pbx_queue.queue_no 白名单一致（字母/数字/下划线/短横，1-32 位）。
+var queueAlphaNoPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+// queueAlphaCharPattern 判定队列号是否含字母。
+var queueAlphaCharPattern = regexp.MustCompile(`[A-Za-z]`)
+
+// queueDialable 判定队列号能否生成直拨入口（FSPBX-NEW-09 遗留①）。
+//
+// 两种形态都可拨：
+//   - 历史数字队列号（2-6 位、首位非 0）：话机键盘直拨，兼容既有路由；
+//   - 含字母的队列号（queue_no 白名单内）：SIP URI 的 user 部分允许字母，
+//     软电话按 sales@domain 或话机按名称即可进队，不再只能当内部标识。
+//
+// 不含字母、又不符合历史数字规则的（如 600_1、-600、7 位纯数字）仍不生成入口，
+// 这部分保持升级前行为。
+//
+// 以 queue_ 开头的队列号一律不生成直拨入口：该前缀已保留给 IVR「转队列」入口
+// （queue_<队列号>），若再允许同名队列，被叫 queue_foo 既可能表示「直拨 queue_foo 队列」
+// 也可能表示「IVR 转 foo 队列」，解析必然歧义，甚至把来话送进错误的队列。
+func queueDialable(queueNo string) bool {
+	if queueDialablePattern.MatchString(queueNo) {
+		return true
+	}
+	if strings.HasPrefix(queueNo, queueIvrEntryPrefix) {
+		return false
+	}
+	return queueAlphaCharPattern.MatchString(queueNo) && queueAlphaNoPattern.MatchString(queueNo)
+}
 
 // queueDefaultMoh 队列未配置等待音时的缺省值，指向 FS 内置流。
 const queueDefaultMoh = "local_stream://moh"
@@ -83,7 +110,7 @@ func renderQueueDialplan(ctx context.Context, q *model.PbxQueue, dialContext str
 	}
 
 	queueNo := strings.TrimSpace(q.QueueNo)
-	if !queueDialablePattern.MatchString(queueNo) {
+	if !queueDialable(queueNo) {
 		return "", fmt.Errorf("renderQueueDialplan: queue %q is not dialable", q.QueueNo)
 	}
 
@@ -102,7 +129,10 @@ func renderQueueDialplan(ctx context.Context, q *model.PbxQueue, dialContext str
 	var b strings.Builder
 	// extension 名与 IVR 约定一致（queue_<队列号>），便于运维按功能码定位
 	b.WriteString(fmt.Sprintf(`<extension name="%s">`, ivrEntry))
-	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^(%s|%s)$">`, queueNo, ivrEntry))
+	// 队列号拼进 destination_number 正则：白名单已排除元字符，仍统一 QuoteMeta 兜底，
+	// 避免今后放宽 queue_no 字符集时引入正则注入。
+	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^(%s|%s)$">`,
+		regexp.QuoteMeta(queueNo), regexp.QuoteMeta(ivrEntry)))
 	b.WriteString(`<action application="answer"/>`)
 	// 调度器据此判定「该通话属于哪个队列」，缺这个变量就无法入队
 	b.WriteString(fmt.Sprintf(`<action application="set" data="pbx_queue_no=%s"/>`, queueNo))

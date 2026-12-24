@@ -723,13 +723,18 @@ func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNu
 // 支持直拨（600）与 IVR 入口（queue_600）两种形态；其余返回 ok=false。
 func parseQueueDestination(dest string) (string, bool) {
 	dest = strings.TrimSpace(dest)
-	if queueDialablePattern.MatchString(dest) {
-		return dest, true
-	}
+	// IVR 形态（queue_<队列号>）必须优先判定：放开字母队列号后，
+	// queue_sales 本身也满足「含字母 + 白名单」，若先走直拨分支会被当成
+	// 名为 queue_sales 的队列，IVR 转队列就再也解析不出真实队列号 sales。
 	if trimmed := strings.TrimPrefix(dest, queueIvrEntryPrefix); trimmed != dest {
-		if queueDialablePattern.MatchString(trimmed) {
+		if queueDialable(trimmed) {
 			return trimmed, true
 		}
+		// 带了 queue_ 前缀但后缀不是合法队列号：按非法入口处理，不再退化到直拨形态。
+		return "", false
+	}
+	if queueDialable(dest) {
+		return dest, true
 	}
 	return "", false
 }
@@ -740,7 +745,7 @@ func parseQueueDestination(dest string) (string, bool) {
 // dialContext 传给渲染层（default/public），决定 extension 落在哪个 context。
 func (s *DirectoryService) resolveQueueDialplan(ctx context.Context, queueNo, domain, dialContext string) (string, bool, error) {
 	queueNo = strings.TrimSpace(queueNo)
-	if !queueDialablePattern.MatchString(queueNo) {
+	if !queueDialable(queueNo) {
 		return "", false, nil
 	}
 
