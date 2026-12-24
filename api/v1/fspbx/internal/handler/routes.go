@@ -13,6 +13,7 @@ import (
 	auth "fspbx/api/v1/fspbx/internal/handler/auth"
 	cdr "fspbx/api/v1/fspbx/internal/handler/cdr"
 	conference "fspbx/api/v1/fspbx/internal/handler/conference"
+	billing "fspbx/api/v1/fspbx/internal/handler/billing"
 	device "fspbx/api/v1/fspbx/internal/handler/device"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	export "fspbx/api/v1/fspbx/internal/handler/export"
@@ -582,6 +583,20 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/paging-groups", Handler: paging.CreatePagingGroupHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/paging-groups/:groupNo", Handler: paging.UpdatePagingGroupHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/paging-groups/:groupNo", Handler: paging.DeletePagingGroupHandler(serverCtx)},
+		},
+	)
+
+	// M3.1：计费（费率 / 结算批次 / 结算明细）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/rate-plans", Handler: billing.ListRatePlansHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/rate-plans/:id", Handler: billing.GetRatePlanHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/rate-plans", Handler: billing.CreateRatePlanHandler(serverCtx)},
+			{Method: http.MethodPut, Path: "/api/v1/rate-plans/:id", Handler: billing.UpdateRatePlanHandler(serverCtx)},
+			{Method: http.MethodDelete, Path: "/api/v1/rate-plans/:id", Handler: billing.DeleteRatePlanHandler(serverCtx)},
+			{Method: http.MethodPost, Path: "/api/v1/billing/settle", Handler: billing.SettleBillingHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/billing/batches", Handler: billing.ListBillBatchesHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/billing/records", Handler: billing.ListBillRecordsHandler(serverCtx)},
 		},
 	)
 

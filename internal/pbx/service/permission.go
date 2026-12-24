@@ -35,6 +35,8 @@ var rolePermissions = map[string][]string{
 		"softphone.view",
 		// C12：寻呼组
 		"paging.view", "paging.add", "paging.edit", "paging.delete",
+		// M3.1：计费（费率维护 + 结算 + 账单查看）
+		"billing.view", "billing.add", "billing.edit", "billing.delete", "billing.settle",
 		"voicemail.view", "voicemail.add", "voicemail.edit", "voicemail.delete",
 		"systemparam.view", "systemparam.edit",
 		"recordingmeta.view",
@@ -56,6 +58,8 @@ var rolePermissions = map[string][]string{
 		"softphone.view",
 		// C12：寻呼组
 		"paging.view",
+		// M3.1：计费（只读账单；费率维护与结算属于写操作）
+		"billing.view",
 		"systemparam.view", "recordingmeta.view",
 	},
 }

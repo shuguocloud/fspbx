@@ -103,6 +103,8 @@ type ServiceContext struct {
 	WebRTCService *service.WebRTCService
 	// C12：寻呼组
 	PagingService *service.PagingService
+	// M3.1：计费（费率 + 结算）
+	BillingService *service.BillingService
 	SystemParamService      *service.SystemParamService
 	RecordingMetaService    *service.RecordingMetaService
 	SkillService     *service.SkillService
@@ -314,6 +316,13 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	pagingService.SetConferenceRepo(conferenceRepo)
 	pagingService.SetQueueRepo(queueRepo)
 	directoryService.SetPagingRepo(pagingRepo)
+
+	// M3.1：计费（费率 + 按账期结算）。只读 cdr 计算，不参与呼叫路径。
+	billingService := service.NewBillingService(
+		repo.NewRatePlanRepo(store),
+		repo.NewBillRepo(store),
+		cdrRepo,
+	)
 	// C8：注入号码名单仓储，启用呼叫拦截（不注入则该管控整体不生效）
 	directoryService.SetNumberFilterRepo(numberFilterRepo)
 	// 配置变更后由 Service 层回调：清进程内/Redis 缓存 + 精确清 FS 用户缓存
@@ -417,6 +426,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		}),
 		// C12：寻呼组
 		PagingService:           pagingService,
+		// M3.1：计费
+		BillingService: billingService,
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),
