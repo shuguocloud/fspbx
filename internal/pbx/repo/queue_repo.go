@@ -15,8 +15,10 @@ type QueueQuery struct {
 	QueueNo string
 	Name    string
 	Enabled *int64
-	Offset  int64
-	Limit   int64
+	// IncludeDomain 为 true 时 SELECT 带 domain 列（M3.2-2 二期，需 41 号脚本）
+	IncludeDomain bool
+	Offset        int64
+	Limit         int64
 }
 
 // QueueAgentItem 队列-坐席绑定视图，LEFT JOIN pbx_agent 带上坐席名称与分机。
@@ -43,6 +45,9 @@ func NewQueueRepo(conn sqlx.SqlConn) *QueueRepo {
 
 const queueColumns = "id, queue_no, name, strategy, max_wait_sec, max_queue_size, max_call_sec, moh_file, enabled, remark, updated_at"
 
+// queueColumnsWithDomain 含 domain 的列清单，仅供开启按域路由时使用（需 41 号脚本）。
+const queueColumnsWithDomain = "id, queue_no, domain, name, strategy, max_wait_sec, max_queue_size, max_call_sec, moh_file, enabled, remark, updated_at"
+
 // ListByMohFile 按等待音 URI 反查引用它的队列（C7）。
 // 用于等待音目录的引用完整性校验与「使用面可见」，避免删改被引用项。
 func (r *QueueRepo) ListByMohFile(ctx context.Context, mohFile string) ([]model.PbxQueue, error) {
@@ -60,6 +65,34 @@ func (r *QueueRepo) FindByQueueNo(ctx context.Context, queueNo string) (*model.P
 	var row model.PbxQueue
 	err := r.conn.QueryRowCtx(ctx, &row,
 		"SELECT "+queueColumns+" FROM pbx_queue WHERE queue_no = ? LIMIT 1", queueNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// FindByQueueNoWithDomain 按队列号查询并带上 domain（M3.2-2 二期管理端详情）。
+func (r *QueueRepo) FindByQueueNoWithDomain(ctx context.Context, queueNo string) (*model.PbxQueue, error) {
+	var row model.PbxQueue
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+queueColumnsWithDomain+" FROM pbx_queue WHERE queue_no = ? LIMIT 1", queueNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// FindByQueueNoForDomain 按 (队列号, 域) 解析拨号路由（M3.2-2 二期）。
+// 优先级：精确域 > 通配（domain=”）。存量队列都是通配，升级后行为不变。
+// 注意：队列号仍是全局唯一（运行态键不带宽域），这里只为「哪个域的呼叫能拨到该队列」筛选。
+func (r *QueueRepo) FindByQueueNoForDomain(ctx context.Context, queueNo, domain string) (*model.PbxQueue, error) {
+	var row model.PbxQueue
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+queueColumnsWithDomain+" FROM pbx_queue"+
+			" WHERE queue_no=? AND (domain=? OR domain='')"+
+			" ORDER BY (domain='') ASC LIMIT 1", queueNo, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -96,8 +129,12 @@ func (r *QueueRepo) List(ctx context.Context, q QueueQuery) ([]model.PbxQueue, i
 		return nil, 0, err
 	}
 
+	columns := queueColumns
+	if q.IncludeDomain {
+		columns = queueColumnsWithDomain
+	}
 	var rows []model.PbxQueue
-	listSQL := "SELECT " + queueColumns + " FROM pbx_queue" + cond + " ORDER BY id ASC LIMIT ? OFFSET ?"
+	listSQL := "SELECT " + columns + " FROM pbx_queue" + cond + " ORDER BY id ASC LIMIT ? OFFSET ?"
 	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
 	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
 		return nil, 0, err
@@ -123,6 +160,30 @@ func (r *QueueRepo) Update(ctx context.Context, q *model.PbxQueue) (int64, error
 	res, err := r.conn.ExecCtx(ctx,
 		"UPDATE pbx_queue SET name = ?, strategy = ?, max_wait_sec = ?, max_queue_size = ?, max_call_sec = ?, moh_file = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE queue_no = ?",
 		q.Name, q.Strategy, q.MaxWaitSec, q.MaxQueueSize, q.MaxCallSec, q.MohFile, q.Enabled, q.Remark, q.QueueNo)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// InsertWithDomain 新增队列并写入所属域（M3.2-2 二期，需先执行 41 号脚本）。
+func (r *QueueRepo) InsertWithDomain(ctx context.Context, q *model.PbxQueue) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO pbx_queue (queue_no, domain, name, strategy, max_wait_sec, max_queue_size, max_call_sec, moh_file, enabled, remark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		q.QueueNo, q.Domain, q.Name, q.Strategy, q.MaxWaitSec, q.MaxQueueSize, q.MaxCallSec, q.MohFile, q.Enabled, q.Remark)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// UpdateWithDomain 按队列号更新，并写入所属域（M3.2-2 二期）。
+func (r *QueueRepo) UpdateWithDomain(ctx context.Context, q *model.PbxQueue) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE pbx_queue SET domain = ?, name = ?, strategy = ?, max_wait_sec = ?, max_queue_size = ?, max_call_sec = ?, moh_file = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE queue_no = ?",
+		q.Domain, q.Name, q.Strategy, q.MaxWaitSec, q.MaxQueueSize, q.MaxCallSec, q.MohFile, q.Enabled, q.Remark, q.QueueNo)
 	if err != nil {
 		return 0, err
 	}

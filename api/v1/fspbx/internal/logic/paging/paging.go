@@ -65,6 +65,7 @@ func (l *PagingLogic) Get(req types.GetPagingGroupReq) (*types.PagingGroupResp, 
 func (l *PagingLogic) Create(req types.CreatePagingGroupReq) (*types.PagingGroupResp, error) {
 	group := &model.PbxPagingGroup{
 		GroupNo: req.GroupNo,
+		Domain:  req.Domain,
 		Name:    req.Name,
 		Enabled: req.Enabled,
 		Remark:  req.Remark,
@@ -80,6 +81,7 @@ func (l *PagingLogic) Create(req types.CreatePagingGroupReq) (*types.PagingGroup
 func (l *PagingLogic) Update(req types.UpdatePagingGroupReq) (*types.PagingGroupResp, error) {
 	group := &model.PbxPagingGroup{
 		GroupNo: req.GroupNo,
+		Domain:  req.Domain,
 		Name:    req.Name,
 		Enabled: req.Enabled,
 		Remark:  req.Remark,

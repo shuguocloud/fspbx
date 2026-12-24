@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"fspbx/internal/esl"
@@ -28,6 +29,9 @@ type PagingService struct {
 	conferences *repo.ConferenceRepo
 	queues      *repo.QueueRepo
 	esl         *esl.Client
+	// domainEnabled 按域路由开关（XmlCurl.DomainRoutingEnabled，M3.2-2 二期）。
+	// 关闭时忽略 domain 字段且不写该列，未执行 41 号脚本的库照常可用。
+	domainEnabled bool
 }
 
 // NewPagingService 创建 PagingService。eslClient 可传 nil（不触发 xml 重载）。
@@ -41,8 +45,15 @@ func (s *PagingService) SetConferenceRepo(r *repo.ConferenceRepo) { s.conference
 // SetQueueRepo 注入队列仓储，用于组号与队列号跨表排重。
 func (s *PagingService) SetQueueRepo(r *repo.QueueRepo) { s.queues = r }
 
+// SetDomainEnabled 打开/关闭按域路由（M3.2-2 二期）。由 ServiceContext 按配置注入。
+func (s *PagingService) SetDomainEnabled(enabled bool) { s.domainEnabled = enabled }
+
 // List 分页查询寻呼组。
 func (s *PagingService) List(ctx context.Context, q repo.PagingQuery) ([]model.PbxPagingGroup, int64, error) {
+	if s.domainEnabled {
+		q.IncludeDomain = true
+	}
+
 	return s.repo.List(ctx, q)
 }
 
@@ -53,7 +64,15 @@ func (s *PagingService) Get(ctx context.Context, groupNo string) (*model.PbxPagi
 		return nil, nil, ErrParam("PagingService.Get", "groupNo 必须是 2~4 位数字且首位非 0")
 	}
 
-	row, err := s.repo.FindByGroupNo(ctx, groupNo)
+	var (
+		row *model.PbxPagingGroup
+		err error
+	)
+	if s.domainEnabled {
+		row, err = s.repo.FindByGroupNoWithDomain(ctx, groupNo)
+	} else {
+		row, err = s.repo.FindByGroupNo(ctx, groupNo)
+	}
 	if err != nil {
 		if repo.IsNotFound(err) {
 			return nil, nil, ErrNotFound("PagingService.Get", "groupNo="+groupNo)
@@ -85,7 +104,7 @@ func (s *PagingService) Create(ctx context.Context, g *model.PbxPagingGroup, mem
 		return nil, err
 	}
 
-	id, err := s.repo.Insert(ctx, g)
+	id, err := s.insertGroup(ctx, g)
 	if err != nil {
 		return nil, ErrConflictIfDuplicate(err, "PagingService.Create", "groupNo="+g.GroupNo)
 	}
@@ -115,7 +134,7 @@ func (s *PagingService) Update(ctx context.Context, g *model.PbxPagingGroup, mem
 
 	// 与队列一致：Update 以 group_no 定位、组号本身不可改，不在这里做跨表排重，
 	// 否则存量撞号数据会再也改不了。
-	if _, err := s.repo.Update(ctx, g); err != nil {
+	if _, err := s.updateGroup(ctx, g); err != nil {
 		return nil, err
 	}
 	g.Id = current.Id
@@ -126,6 +145,26 @@ func (s *PagingService) Update(ctx context.Context, g *model.PbxPagingGroup, mem
 
 	ReloadXmlIfDirty(ctx, s.esl, "paging.Update", g.GroupNo)
 	return g, nil
+}
+
+// insertGroup 按开关决定是否写 domain 列：关闭时不碰该列，兼容未执行 41 号脚本的库。
+func (s *PagingService) insertGroup(ctx context.Context, g *model.PbxPagingGroup) (int64, error) {
+	if s.domainEnabled {
+		return s.repo.InsertWithDomain(ctx, g)
+	}
+	g.Domain = ""
+
+	return s.repo.Insert(ctx, g)
+}
+
+// updateGroup 按开关决定是否写 domain 列。
+func (s *PagingService) updateGroup(ctx context.Context, g *model.PbxPagingGroup) (int64, error) {
+	if s.domainEnabled {
+		return s.repo.UpdateWithDomain(ctx, g)
+	}
+	g.Domain = ""
+
+	return s.repo.Update(ctx, g)
 }
 
 // Delete 删除寻呼组并清理成员。
@@ -155,6 +194,14 @@ func (s *PagingService) normalizeAndValidate(ctx context.Context, g *model.PbxPa
 	g.GroupNo = Trimmed(g.GroupNo)
 	g.Name = Trimmed(g.Name)
 	g.Remark = Trimmed(g.Remark)
+
+	// M3.2-2 二期：按域路由未开启时忽略 domain（写成空 = 通配）。
+	g.Domain = strings.ToLower(Trimmed(g.Domain))
+	if !s.domainEnabled {
+		g.Domain = ""
+	} else if g.Domain != "" && !domainPattern.MatchString(g.Domain) {
+		return ErrParam(where, "domain 只允许字母数字与 . -，长度 1~128；留空表示通配")
+	}
 
 	if !pagingGroupNoPattern.MatchString(g.GroupNo) {
 		return ErrParam(where, "groupNo 必须是 2~4 位数字且首位非 0")

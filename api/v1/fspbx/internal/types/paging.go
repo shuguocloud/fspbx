@@ -10,6 +10,8 @@ import (
 type PagingGroupVo struct {
 	Id      uint64 `json:"id"`
 	GroupNo string `json:"groupNo"`
+	// Domain 所属域（M3.2-2 二期）：空=通配
+	Domain  string `json:"domain"`
 	Name    string `json:"name"`
 	Enabled int64  `json:"enabled"`
 	Remark  string `json:"remark"`
@@ -31,6 +33,7 @@ func ToPagingGroupVo(g *model.PbxPagingGroup, members []string) PagingGroupVo {
 	return PagingGroupVo{
 		Id:        g.Id,
 		GroupNo:   g.GroupNo,
+		Domain:    g.Domain,
 		Name:      g.Name,
 		Enabled:   g.Enabled,
 		Remark:    g.Remark,
@@ -70,6 +73,8 @@ type GetPagingGroupReq struct {
 // CreatePagingGroupReq 新建寻呼组请求。
 type CreatePagingGroupReq struct {
 	GroupNo string `json:"groupNo"`
+	// Domain 所属域（M3.2-2 二期）：留空=通配；仅开启 DomainRoutingEnabled 时生效
+	Domain  string `json:"domain,optional"`
 	Name    string `json:"name"`
 	Enabled int64  `json:"enabled,optional,default=1"`
 	Remark  string `json:"remark,optional"`
@@ -79,7 +84,9 @@ type CreatePagingGroupReq struct {
 
 // UpdatePagingGroupReq 更新寻呼组请求（组号不可改，用路径参数定位）。
 type UpdatePagingGroupReq struct {
-	GroupNo string   `path:"groupNo"`
+	GroupNo string `path:"groupNo"`
+	// Domain 所属域（M3.2-2 二期）：留空=通配
+	Domain  string   `json:"domain,optional"`
 	Name    string   `json:"name"`
 	Enabled int64    `json:"enabled,optional,default=1"`
 	Remark  string   `json:"remark,optional"`

@@ -14,8 +14,10 @@ type PagingQuery struct {
 	GroupNo string
 	Name    string
 	Enabled *int64
-	Offset  int64
-	Limit   int64
+	// IncludeDomain 为 true 时 SELECT 带 domain 列（M3.2-2 二期，需 41 号脚本）
+	IncludeDomain bool
+	Offset        int64
+	Limit         int64
 }
 
 // PagingRepo 寻呼组与成员（pbx_paging_group / pbx_paging_member）。
@@ -28,6 +30,9 @@ func NewPagingRepo(conn sqlx.SqlConn) *PagingRepo {
 }
 
 const pagingColumns = "id, group_no, name, enabled, remark, created_at, updated_at"
+
+// pagingColumnsWithDomain 含 domain 的列清单，仅供开启按域路由时使用（需 41 号脚本）。
+const pagingColumnsWithDomain = "id, group_no, domain, name, enabled, remark, created_at, updated_at"
 
 // List 分页查询寻呼组。
 func (r *PagingRepo) List(ctx context.Context, q PagingQuery) ([]model.PbxPagingGroup, int64, error) {
@@ -59,7 +64,11 @@ func (r *PagingRepo) List(ctx context.Context, q PagingQuery) ([]model.PbxPaging
 	}
 
 	var rows []model.PbxPagingGroup
-	listSQL := "SELECT " + pagingColumns + " FROM pbx_paging_group" + cond + " ORDER BY id ASC LIMIT ? OFFSET ?"
+	columns := pagingColumns
+	if q.IncludeDomain {
+		columns = pagingColumnsWithDomain
+	}
+	listSQL := "SELECT " + columns + " FROM pbx_paging_group" + cond + " ORDER BY id ASC LIMIT ? OFFSET ?"
 	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
 	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
 		return nil, 0, err
@@ -73,6 +82,32 @@ func (r *PagingRepo) FindByGroupNo(ctx context.Context, groupNo string) (*model.
 	var row model.PbxPagingGroup
 	err := r.conn.QueryRowCtx(ctx, &row,
 		"SELECT "+pagingColumns+" FROM pbx_paging_group WHERE group_no = ? LIMIT 1", groupNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// FindByGroupNoWithDomain 按组号查询并带上 domain（M3.2-2 二期管理端详情）。
+func (r *PagingRepo) FindByGroupNoWithDomain(ctx context.Context, groupNo string) (*model.PbxPagingGroup, error) {
+	var row model.PbxPagingGroup
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+pagingColumnsWithDomain+" FROM pbx_paging_group WHERE group_no = ? LIMIT 1", groupNo)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// FindByGroupNoForDomain 按 (组号, 域) 解析拨号路由（M3.2-2 二期）：精确域 > 通配（domain=”）。
+func (r *PagingRepo) FindByGroupNoForDomain(ctx context.Context, groupNo, domain string) (*model.PbxPagingGroup, error) {
+	var row model.PbxPagingGroup
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+pagingColumnsWithDomain+" FROM pbx_paging_group"+
+			" WHERE group_no=? AND (domain=? OR domain='')"+
+			" ORDER BY (domain='') ASC LIMIT 1", groupNo, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +132,30 @@ func (r *PagingRepo) Update(ctx context.Context, g *model.PbxPagingGroup) (int64
 	res, err := r.conn.ExecCtx(ctx,
 		"UPDATE pbx_paging_group SET name = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE group_no = ?",
 		g.Name, g.Enabled, g.Remark, g.GroupNo)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// InsertWithDomain 新增寻呼组并写入所属域（M3.2-2 二期，需先执行 41 号脚本）。
+func (r *PagingRepo) InsertWithDomain(ctx context.Context, g *model.PbxPagingGroup) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"INSERT INTO pbx_paging_group (group_no, domain, name, enabled, remark) VALUES (?, ?, ?, ?, ?)",
+		g.GroupNo, g.Domain, g.Name, g.Enabled, g.Remark)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.LastInsertId()
+}
+
+// UpdateWithDomain 按组号更新，并写入所属域（M3.2-2 二期）。
+func (r *PagingRepo) UpdateWithDomain(ctx context.Context, g *model.PbxPagingGroup) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx,
+		"UPDATE pbx_paging_group SET domain = ?, name = ?, enabled = ?, remark = ?, updated_at = NOW() WHERE group_no = ?",
+		g.Domain, g.Name, g.Enabled, g.Remark, g.GroupNo)
 	if err != nil {
 		return 0, err
 	}

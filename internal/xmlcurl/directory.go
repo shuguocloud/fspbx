@@ -420,7 +420,10 @@ func (s *DirectoryService) SetPagingRepo(r *repo.PagingRepo) {
 
 // ResolvePagingByDestination 按被叫号解析寻呼组路由（C12）。
 // 组号与被叫号共用空间，保存侧已与会议/队列/分机排重；这里保持固定优先级（会议 → 队列 → 寻呼）。
-func (s *DirectoryService) ResolvePagingByDestination(ctx context.Context, destNumber string) (string, bool, error) {
+//
+// M3.2-2 二期：domain 非空时按 (组号, 域) 解析（精确域 > 通配）；为空时走原查询，
+// 不碰 domain 列，未执行 41 号脚本的库照常工作。
+func (s *DirectoryService) ResolvePagingByDestination(ctx context.Context, destNumber, domain string) (string, bool, error) {
 	if s.pagingRepo == nil {
 		return "", false, nil
 	}
@@ -429,7 +432,15 @@ func (s *DirectoryService) ResolvePagingByDestination(ctx context.Context, destN
 		return "", false, nil
 	}
 
-	group, err := s.pagingRepo.FindByGroupNo(ctx, groupNo)
+	var (
+		group *model.PbxPagingGroup
+		err   error
+	)
+	if domain = strings.TrimSpace(domain); domain != "" {
+		group, err = s.pagingRepo.FindByGroupNoForDomain(ctx, groupNo, domain)
+	} else {
+		group, err = s.pagingRepo.FindByGroupNo(ctx, groupNo)
+	}
 	if err != nil {
 		if repo.IsNotFound(err) {
 			return "", false, nil
@@ -535,8 +546,9 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 	}
 
 	// C6：队列来话入口。约定 tag=queue，key=队列号。
+	// 管理面调试路径没有可信域，按通配渲染（与会议一致）。
 	if section == "dialplan" && tag == "queue" && s.queueRepo != nil {
-		return s.resolveQueueDialplan(ctx, key)
+		return s.resolveQueueDialplan(ctx, key, "")
 	}
 
 	if s.xmlRepo == nil {
@@ -710,7 +722,10 @@ func (s *DirectoryService) ResolveConferenceByDestination(ctx context.Context, d
 // 不会带 tag=queue，因此真实呼入必须由 handler 取出被叫号调用本方法。
 // 接受两种被叫形态：直拨队列号（600）与 IVR「转队列」生成的入口名（queue_600）。
 // 其余形态返回 ok=false，继续走后续解析链。
-func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNumber string) (string, bool, error) {
+//
+// M3.2-2 二期：domain 非空时按 (队列号, 域) 解析（精确域 > 通配），实现跨域访问隔离；
+// 为空时走原查询，不碰 domain 列。
+func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNumber, domain string) (string, bool, error) {
 	if s.queueRepo == nil {
 		return "", false, nil
 	}
@@ -718,7 +733,7 @@ func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNu
 	if !ok {
 		return "", false, nil
 	}
-	return s.resolveQueueDialplan(ctx, queueNo)
+	return s.resolveQueueDialplan(ctx, queueNo, domain)
 }
 
 // parseQueueDestination 把被叫号码归一化成队列号。
@@ -738,13 +753,22 @@ func parseQueueDestination(dest string) (string, bool) {
 
 // resolveQueueDialplan 按队列号查 pbx_queue 并生成「进队 + park」的 dialplan XML。
 // 停用的队列按未命中处理（ok=false）：FS 回落本地 XML 后无对应路由，呼叫不会进队。
-func (s *DirectoryService) resolveQueueDialplan(ctx context.Context, queueNo string) (string, bool, error) {
+// domain 为空表示单域口径（不查 domain 列）；非空才按 (队列号, 域) 过滤。
+func (s *DirectoryService) resolveQueueDialplan(ctx context.Context, queueNo, domain string) (string, bool, error) {
 	queueNo = strings.TrimSpace(queueNo)
 	if !queueDialablePattern.MatchString(queueNo) {
 		return "", false, nil
 	}
 
-	q, err := s.queueRepo.FindByQueueNo(ctx, queueNo)
+	var (
+		q   *model.PbxQueue
+		err error
+	)
+	if domain = strings.TrimSpace(domain); domain != "" {
+		q, err = s.queueRepo.FindByQueueNoForDomain(ctx, queueNo, domain)
+	} else {
+		q, err = s.queueRepo.FindByQueueNo(ctx, queueNo)
+	}
 	if err != nil {
 		if repo.IsNotFound(err) {
 			return "", false, nil

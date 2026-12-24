@@ -378,6 +378,9 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	// M3.2-2：会议按域路由（号码域内唯一、房间名带域隔离）。默认关闭。
 	conferenceService := service.NewConferenceService(conferenceRepo, eslClient)
 	conferenceService.SetDomainEnabled(c.XmlCurl.DomainRoutingEnabled)
+	// M3.2-2 二期：队列/寻呼组的域归属与按域访问隔离（号码仍全局唯一）。
+	queueServiceWithConference.SetDomainEnabled(c.XmlCurl.DomainRoutingEnabled)
+	pagingService.SetDomainEnabled(c.XmlCurl.DomainRoutingEnabled)
 
 	return &ServiceContext{
 		Config:    c,

@@ -46,6 +46,9 @@ type QueueService struct {
 	conferences *repo.ConferenceRepo
 	// mohRepo 等待音目录（C7）：校验 moh_file 引用完整性。nil 表示不校验。
 	mohRepo *repo.MohRepo
+	// domainEnabled 按域路由开关（XmlCurl.DomainRoutingEnabled，M3.2-2 二期）。
+	// 关闭时忽略 domain 字段且不写该列，未执行 41 号脚本的库照常可用。
+	domainEnabled bool
 }
 
 // NewQueueService 创建 QueueService。eslClient 可传 nil。
@@ -62,6 +65,11 @@ func (s *QueueService) SetConferenceRepo(r *repo.ConferenceRepo) {
 // SetMohRepo 注入等待音仓储，启用 moh_file 引用完整性校验（C7）。
 func (s *QueueService) SetMohRepo(r *repo.MohRepo) {
 	s.mohRepo = r
+}
+
+// SetDomainEnabled 打开/关闭按域路由（M3.2-2 二期）。由 ServiceContext 按配置注入。
+func (s *QueueService) SetDomainEnabled(enabled bool) {
+	s.domainEnabled = enabled
 }
 
 // dialableQueueNoPattern 可直接拨入的队列号（2-6 位、首位非 0）。
@@ -89,6 +97,10 @@ func (s *QueueService) checkDialableCollision(ctx context.Context, where, queueN
 
 // List 分页查询队列。
 func (s *QueueService) List(ctx context.Context, q repo.QueueQuery) ([]model.PbxQueue, int64, error) {
+	if s.domainEnabled {
+		q.IncludeDomain = true
+	}
+
 	return s.queueRepo.List(ctx, q)
 }
 
@@ -99,7 +111,15 @@ func (s *QueueService) Get(ctx context.Context, queueNo string) (*model.PbxQueue
 		return nil, ErrParam("QueueService.Get", "queueNo 仅允许字母、数字、下划线和中划线，长度 1~32")
 	}
 
-	row, err := s.queueRepo.FindByQueueNo(ctx, queueNo)
+	var (
+		row *model.PbxQueue
+		err error
+	)
+	if s.domainEnabled {
+		row, err = s.queueRepo.FindByQueueNoWithDomain(ctx, queueNo)
+	} else {
+		row, err = s.queueRepo.FindByQueueNo(ctx, queueNo)
+	}
 	if err != nil {
 		if repo.IsNotFound(err) {
 			return nil, ErrNotFound("QueueService.Get", "queueNo="+queueNo)
@@ -127,7 +147,7 @@ func (s *QueueService) Create(ctx context.Context, q *model.PbxQueue) (*model.Pb
 		return nil, err
 	}
 
-	id, err := s.queueRepo.Insert(ctx, q)
+	id, err := s.insertQueue(ctx, q)
 	if err != nil {
 		return nil, ErrConflictIfDuplicate(err, "QueueService.Create", "queueNo="+q.QueueNo)
 	}
@@ -153,13 +173,33 @@ func (s *QueueService) Update(ctx context.Context, q *model.PbxQueue) (*model.Pb
 
 	// 不在此处做会议号排重：Update 以 queue_no 定位，队列号本身不可改，
 	// 存量撞号数据若在这里拦截会导致该队列再也无法编辑。
-	if _, err := s.queueRepo.Update(ctx, q); err != nil {
+	if _, err := s.updateQueue(ctx, q); err != nil {
 		return nil, err
 	}
 	q.Id = current.Id
 
 	ReloadXmlIfDirty(ctx, s.esl, "queue.Update", q.QueueNo)
 	return q, nil
+}
+
+// insertQueue 按开关决定是否写 domain 列：关闭时不碰该列，兼容未执行 41 号脚本的库。
+func (s *QueueService) insertQueue(ctx context.Context, q *model.PbxQueue) (int64, error) {
+	if s.domainEnabled {
+		return s.queueRepo.InsertWithDomain(ctx, q)
+	}
+	q.Domain = ""
+
+	return s.queueRepo.Insert(ctx, q)
+}
+
+// updateQueue 按开关决定是否写 domain 列。
+func (s *QueueService) updateQueue(ctx context.Context, q *model.PbxQueue) (int64, error) {
+	if s.domainEnabled {
+		return s.queueRepo.UpdateWithDomain(ctx, q)
+	}
+	q.Domain = ""
+
+	return s.queueRepo.Update(ctx, q)
 }
 
 // Delete 删除队列，同时清理坐席绑定关系。
@@ -276,6 +316,15 @@ func (s *QueueService) normalizeAndValidate(ctx context.Context, q *model.PbxQue
 	q.Strategy = Trimmed(q.Strategy)
 	q.MohFile = Trimmed(q.MohFile)
 	q.Remark = Trimmed(q.Remark)
+
+	// M3.2-2 二期：按域路由未开启时忽略 domain（写成空 = 通配），避免往没有该列的库写值。
+	// 开启后 domain 只决定「哪个域的呼叫能拨到本队列」，队列号本身仍全局唯一。
+	q.Domain = strings.ToLower(Trimmed(q.Domain))
+	if !s.domainEnabled {
+		q.Domain = ""
+	} else if q.Domain != "" && !domainPattern.MatchString(q.Domain) {
+		return ErrParam(where, "domain 只允许字母数字与 . -，长度 1~128；留空表示通配")
+	}
 
 	if !queueNoPattern.MatchString(q.QueueNo) {
 		return ErrParam(where, "queueNo 仅允许字母、数字、下划线和中划线，长度 1~32")

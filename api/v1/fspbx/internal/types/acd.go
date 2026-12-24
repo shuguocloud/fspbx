@@ -138,7 +138,9 @@ type QueueResp struct {
 }
 
 type CreateQueueReq struct {
-	QueueNo      string `json:"queueNo"`
+	QueueNo string `json:"queueNo"`
+	// Domain 队列所属域（M3.2-2 二期）：留空=通配；仅开启 DomainRoutingEnabled 时生效
+	Domain       string `json:"domain,optional"`
 	Name         string `json:"name"`
 	Strategy     string `json:"strategy,optional"`
 	MaxWaitSec   int64  `json:"maxWaitSec,optional"`
@@ -151,7 +153,9 @@ type CreateQueueReq struct {
 }
 
 type UpdateQueueReq struct {
-	QueueNo      string `path:"queueNo"`
+	QueueNo string `path:"queueNo"`
+	// Domain 队列所属域（M3.2-2 二期）：留空=通配
+	Domain       string `json:"domain,optional"`
 	Name         string `json:"name"`
 	Strategy     string `json:"strategy,optional"`
 	MaxWaitSec   int64  `json:"maxWaitSec,optional"`

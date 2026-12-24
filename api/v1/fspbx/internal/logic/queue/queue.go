@@ -63,6 +63,7 @@ func (l *QueueLogic) Get(req types.GetQueueReq) (*types.QueueResp, error) {
 func (l *QueueLogic) Create(req types.CreateQueueReq) (*types.QueueResp, error) {
 	row, err := l.svcCtx.QueueService.Create(l.ctx, &model.PbxQueue{
 		QueueNo:      req.QueueNo,
+		Domain:       req.Domain,
 		Name:         req.Name,
 		Strategy:     req.Strategy,
 		MaxWaitSec:   req.MaxWaitSec,
@@ -84,6 +85,7 @@ func (l *QueueLogic) Create(req types.CreateQueueReq) (*types.QueueResp, error) 
 func (l *QueueLogic) Update(req types.UpdateQueueReq) (*types.QueueResp, error) {
 	row, err := l.svcCtx.QueueService.Update(l.ctx, &model.PbxQueue{
 		QueueNo:      req.QueueNo,
+		Domain:       req.Domain,
 		Name:         req.Name,
 		Strategy:     req.Strategy,
 		MaxWaitSec:   req.MaxWaitSec,
