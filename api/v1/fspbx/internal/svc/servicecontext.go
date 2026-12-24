@@ -99,6 +99,8 @@ type ServiceContext struct {
 	NumberFilterService *service.NumberFilterService
 	// C7：等待音目录
 	MohService *service.MohService
+	// C9：软电话接入参数下发
+	WebRTCService *service.WebRTCService
 	SystemParamService      *service.SystemParamService
 	RecordingMetaService    *service.RecordingMetaService
 	SkillService     *service.SkillService
@@ -389,6 +391,19 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		NumberFilterService: service.NewNumberFilterService(numberFilterRepo, eslClient),
 		// C7：等待音目录
 		MohService: service.NewMohService(mohRepo, queueRepo, eslClient),
+		// C9：软电话接入参数下发（WSS 地址 / 注册域 / ICE 服务器）
+		WebRTCService: service.NewWebRTCService(service.WebRTCOptions{
+			Enabled:                c.WebRTC.Enabled,
+			WSSURL:                 c.WebRTC.WSSURL,
+			WSSPort:                c.WebRTC.WSSPort,
+			SipDomain:              c.WebRTC.SipDomain,
+			RegisterExpiresSeconds: c.WebRTC.RegisterExpiresSeconds,
+			AudioCodecs:            c.WebRTC.AudioCodecs,
+			STUNURLs:               c.WebRTC.STUNURLs,
+			TURNURLs:               c.WebRTC.TURN.URLs,
+			TURNSecret:             c.WebRTC.TURN.Secret,
+			TURNTTLSeconds:         c.WebRTC.TURN.TTLSeconds,
+		}),
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),

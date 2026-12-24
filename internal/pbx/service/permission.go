@@ -31,6 +31,8 @@ var rolePermissions = map[string][]string{
 		"numberfilter.view", "numberfilter.add", "numberfilter.edit", "numberfilter.delete",
 		// C7：等待音目录
 		"moh.view", "moh.add", "moh.edit", "moh.delete",
+		// C9：软电话（只读接入参数）
+		"softphone.view",
 		"voicemail.view", "voicemail.add", "voicemail.edit", "voicemail.delete",
 		"systemparam.view", "systemparam.edit",
 		"recordingmeta.view",
@@ -48,6 +50,8 @@ var rolePermissions = map[string][]string{
 		"conference.view",
 		"numberfilter.view",
 		"moh.view",
+		// C9：软电话接入参数
+		"softphone.view",
 		"systemparam.view", "recordingmeta.view",
 	},
 }

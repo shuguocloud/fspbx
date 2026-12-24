@@ -16,6 +16,7 @@ import (
 	device "fspbx/api/v1/fspbx/internal/handler/device"
 	numberfilter "fspbx/api/v1/fspbx/internal/handler/numberfilter"
 	moh "fspbx/api/v1/fspbx/internal/handler/moh"
+	webrtc "fspbx/api/v1/fspbx/internal/handler/webrtc"
 	dialplan "fspbx/api/v1/fspbx/internal/handler/dialplan"
 	export "fspbx/api/v1/fspbx/internal/handler/export"
 	extension "fspbx/api/v1/fspbx/internal/handler/extension"
@@ -534,6 +535,13 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/moh", Handler: moh.CreateMohHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/moh/:id", Handler: moh.UpdateMohHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/moh/:id", Handler: moh.DeleteMohHandler(serverCtx)},
+		},
+	)
+
+	// C9：软电话接入参数（WSS 地址 / 注册域 / ICE 服务器）
+	engine.AddRoutes(
+		[]rest.Route{
+			{Method: http.MethodGet, Path: "/api/v1/webrtc/config", Handler: webrtc.WebRTCConfigHandler(serverCtx)},
 		},
 	)
 

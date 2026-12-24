@@ -122,6 +122,34 @@ type Config struct {
 		SipPort   int64  `json:",default=5060"`
 	}
 
+	// WebRTC 软电话接入参数下发（C9）。
+	// FreeSWITCH 侧前提已具备（internal.xml 的 ws-binding/wss-binding + apply-candidate-acl），
+	// 控制面只负责把「连哪里、用什么 ICE 服务器」告诉浏览器；信令与媒体不经过控制面。
+	WebRTC struct {
+		// Enabled 是否开放软电话页面
+		Enabled bool `json:",default=false"`
+		// WSSURL 浏览器连接的 SIP over WebSocket 地址（如 wss://pbx.example.com:7443）；
+		// 留空时按请求 Host 与 WSSPort 推导，反代/证书域名与请求 Host 不一致时应显式配置
+		WSSURL string `json:",optional"`
+		// WSSPort 推导 WSSURL 时使用的端口，默认 7443（与 internal.xml 的 wss-binding 一致）
+		WSSPort int64 `json:",default=7443"`
+		// SipDomain 注册域（realm），留空时取请求 Host（去端口）
+		SipDomain string `json:",optional"`
+		// RegisterExpiresSeconds 注册有效期（秒），取值范围 60~3600，越界回落 300
+		RegisterExpiresSeconds int64 `json:",default=300"`
+		// AudioCodecs 期望音频编码，仅供前端展示与排查
+		AudioCodecs string `json:",default=opus,pcmu,pcma"`
+		// STUNURLs STUN 地址，如 stun:turn.example.com:3478；为空时仅同网段可用
+		STUNURLs []string `json:",optional"`
+		// TURN coturn 中继：URLs 与 Secret 同时配置才会下发带凭据的 turn 条目
+		TURN struct {
+			URLs   []string `json:",optional"`
+			Secret string   `json:",optional"`
+			// TTLSeconds 临时凭据有效期（秒），默认 3600
+			TTLSeconds int64 `json:",default=3600"`
+		}
+	}
+
 	// Recording 录音文件管理：只读扫描录音目录，不落库。
 	// 文件名去扩展名后作为关联话单 UUID（FreeSWITCH record_session 默认命名）。
 	Recording struct {

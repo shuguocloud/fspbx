@@ -135,6 +135,28 @@ Provisioning:
   SipServer: 127.0.0.1
   SipPort: 5060
 
+# 软电话（C9）：控制面只下发接入参数，信令与媒体直接走 浏览器 ↔ FreeSWITCH 的 WSS / DTLS-SRTP。
+# FreeSWITCH 侧前提：internal.xml 已配 ws-binding(:15066)/wss-binding(:7443)，
+# apply-candidate-acl 引用 rfc1918.auto/localnet.auto；certs_dir 无 wss.pem 时 FS 会自动生成自签证书，
+# 自签证书会被浏览器拒绝，生产必须换成可信证书（否则软电话页面一直「注册失败」）。
+WebRTC:
+  Enabled: false
+  # 浏览器连接的 SIP over WebSocket 地址；留空按请求 Host + WSSPort 推导
+  WSSURL: ""
+  WSSPort: 7443
+  # 注册域（realm），留空取请求 Host（去端口）
+  SipDomain: ""
+  RegisterExpiresSeconds: 300
+  AudioCodecs: opus,pcmu,pcma
+  # STUN 地址（如 stun:turn.example.com:3478）；留空表示只支持同网段
+  STUNURLs: []
+  # coturn 中继：URLs 与 Secret 同时配置才下发带临时凭据的 turn 条目；
+  # Secret 必须是 coturn 的 static-auth-secret（use-auth-secret），且建议用环境变量注入
+  TURN:
+    URLs: []
+    Secret: ""
+    TTLSeconds: 3600
+
 # 异步导出中心（审计 075）：话单/话务统计导出改为「建任务 → 后台生成 → 下载」，
 # 避免大跨度导出长时间占用 HTTP 连接；同步导出接口仍保留。
 Export:
