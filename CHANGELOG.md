@@ -10,7 +10,7 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.45.9（2026-12-16）
+### 当前版本：v1.50（2026-12-25）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
@@ -18,12 +18,14 @@
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
 | 修复 | 35 | 0 |
-| 重构 | 0 | 0 |
+| 重构 | 1 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **143** | **0** |
+| **合计** | **144** | **0** |
+
+> **版本缺口（待补）**：`v1.46`–`v1.49`（2026-12-17 ~ 2026-12-25，含 M3.1 计费、M3.2 多域、角色权限在线管理、HA 状态页等）的条目尚未回填，因此上表统计只覆盖 v1.45.x 与本次 `v1.50`，**不代表 12 月全量**。缺口期的变更事实以 `docs/pbx/Skills_与缺陷全景台账_2026-12-23.md` 与 git log 为准。
 
 ### 进行中 / 待验证清单
 - v1.20.0 坐席软电话通话控制：**全部真机验证通过** ✅（见 v1.45.1-v1.45.4）
@@ -45,6 +47,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-25 | v1.50 | 表名统一：`tb_sip_account` → `sip_account`（43 号 SQL 改名 + 兼容视图），`fs_` 前缀只覆盖三模块表、内核 `cdr` 不动 | 重构 | 已完成 |
 | 2026-12-16 | v1.45.9 | 修复 v1.22.0 遗留：RBAC seed 从 COUNT+INSERT 两步竞态改 INSERT IGNORE 幂等，消除多实例首次启动唯一键冲突 | 修复 | 已完成 |
 | 2026-12-16 | v1.45.8 | 修复 v1.23.0 遗留：话单导出 Each 从 LIMIT/OFFSET 深分页改 (end_stamp, uuid) 双键游标 | 修复 | 已完成 |
 | 2026-12-16 | v1.45.7 | 修复 v1.28.0 遗留：ESL 断线时 ReloadXmlIfDirty 把脏标记存 Redis Set，重连后自动补偿 reloadxml | 修复 | 已完成 |
@@ -72,6 +75,43 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.50（2026-12-25）
+
+**表名统一：`tb_sip_account` → `sip_account`（视图过渡，台账 D-14）**
+
+### 背景
+业务表 `tb_sip_account` 带无意义的 `tb_` 前缀（同一批表里只有它带），与模块表 `fs_`、控制面表 `pbx_` 两套约定并列，命名不统一。
+
+列级核对结论（本次实测，非推测）：
+- `lcr_rule`(15 列) vs `fs_lcr_rule`(15 列)、`xml_config`(7 列) vs `fs_xml_config`(7 列)：列名/列序/列数**完全一致**，属纯改名
+- 内核 `cdr`(53 列) vs `fs_cdr`(11 列)：仅 **8 列同名**，口径与用途不同，**不是改名关系** → `fs_` 前缀只覆盖三模块表，内核 `cdr` 保持原名不动
+
+### 实现
+- 新增 `docs/sql/43_rename_sip_account.sql`：`RENAME TABLE tb_sip_account TO sip_account` + `CREATE VIEW tb_sip_account AS SELECT * FROM sip_account`。视图为单表无聚合，**可读可写**，因此未升级的代码与 FS 侧 Lua（含自动建档 `INSERT`）继续可用；脚本内含改名前留档、4 条自检、回滚与「观察期满删视图」收尾
+- Go 侧 8 个文件 28 处 SQL 与注释改为 `sip_account`（`extension_repo.go` 14、`directory.go` 7、`config.go` 2、`fspbx-api.yaml` 1、`model.go`/`acd.go`/`extension_service.go`/`device_service.go` 各 1）
+- `01`–`42` 号迁移脚本**保留旧名**：它们是按序执行的历史记录，新库先跑 01–42 再由 43 号收口
+- `docs/sql/README.md` 新增「表命名约定」小节与 `cdr`/`fs_cdr` 对照表
+
+### 部署顺序（不可颠倒）
+`43` 号脚本 → 发布本版本 → 替换 FS 主机上的 `gen_dir_user_xml*.lua` → 重载 FS。
+反过来做（先发代码/先换 Lua）会让代码查一张不存在的表，注册与分机管理全挂。
+
+### 验证
+`gofmt` 无输出、`go build ./...` ✅、`go vet ./...` ✅、`go test ./... -count=1` ✅
+`go run ./cmd/sqlschema-diff` 基线不变（`deploy=37 / scripts=40`；该工具不解析 `RENAME`/`VIEW`，A/C 段仍以旧名出现属口径限制）
+
+### 关联文件
+- [43_rename_sip_account.sql](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/43_rename_sip_account.sql) — 改名 + 兼容视图 + 自检 + 回滚
+- [extension_repo.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/pbx/repo/extension_repo.go) — 分机 SQL 全部指向 `sip_account`
+- [README.md](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/docs/sql/README.md) — 表命名约定与 `cdr`/`fs_cdr` 结论
+
+### 备注/风险
+- 本机连不上现网库（`Error 1130 Host '192.168.100.136'`），43 号**未执行**，需现场 DBA 跑并按脚本第 4 节自检
+- FS 侧 3 个目录脚本共 14 处引用已同步（`freeswitch_src` 仓库 `f70f0a92e3`）
+- `v1.46`–`v1.49` 条目待补，见汇总区「版本缺口」说明
 
 ---
 
