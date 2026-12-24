@@ -52,10 +52,12 @@ type Config struct {
 		HistoryMaxEntries int64 `json:",default=200"`
 		// HistoryTTLSeconds 状态变更历史过期时间（秒），默认 604800（7 天）
 		HistoryTTLSeconds int64 `json:",default=604800"`
-		// LeaderLeaseSeconds 多实例定时任务 leader 租约（秒），默认 30（R1）
-		LeaderLeaseSeconds int64 `json:",default=30"`
-		// LeaderRenewSeconds leader 续租间隔（秒），默认 10（R1）
-		LeaderRenewSeconds int64 `json:",default=10"`
+		// LeaderLeaseSeconds 多实例定时任务 leader 租约（秒）。
+		// 默认 15：接管上界 = 租约 + 续租间隔（最坏 20 秒），满足 HA 的 RTO 30 秒目标；
+		// 原默认 30/10 的最坏接管是 40 秒，不满足该目标（M3.3）。
+		LeaderLeaseSeconds int64 `json:",default=15"`
+		// LeaderRenewSeconds leader 续租间隔（秒），默认 5；必须满足 renew×3 ≤ lease
+		LeaderRenewSeconds int64 `json:",default=5"`
 		// ESLSyncEnabled 断线重连后是否执行 FS 状态双向对账（R3）
 		ESLSyncEnabled bool `json:",default=true"`
 		// ESLSyncIntervalSeconds 兜底对账间隔（秒），默认 300（R3）

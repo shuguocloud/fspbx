@@ -73,9 +73,10 @@ Acd:
   # 坐席状态变更审计历史：保留条数与过期时间（秒）
   HistoryMaxEntries: 200
   HistoryTTLSeconds: 604800
-  # 多实例定时任务 leader 租约与续租间隔（秒）
-  LeaderLeaseSeconds: 30
-  LeaderRenewSeconds: 10
+  # 多实例定时任务 leader 租约与续租间隔（秒）。
+  # 15/5 的接管上界 = 15 + 5 = 最坏 20 秒，满足 RTO 30 秒；须 renew×3 ≤ lease（启动自检）。
+  LeaderLeaseSeconds: 15
+  LeaderRenewSeconds: 5
   # 断线重连后的 FS 状态双向对账
   ESLSyncEnabled: true
   ESLSyncIntervalSeconds: 300
