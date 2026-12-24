@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -136,19 +137,39 @@ func (c *Cache) load(ctx context.Context, key string, shared bool, load func(con
 	c.flights[key] = f
 	c.mu.Unlock()
 
+	// 收口必须走 defer：无论正常返回还是回源 panic，都要 close(done) 并摘除 flight。
+	// 否则 panic 一次就会让同 key 的后续请求全部卡在 <-f.done 直到各自 ctx 超时，
+	// 且 flights[key] 永久残留（每条脏 key 泄漏一个 flight）。
+	defer func() {
+		p := recover()
+		if p != nil {
+			logx.WithContext(ctx).Errorf("[xmlcurl] cache load panic key=%s panic=%v", key, p)
+			f.err = fmt.Errorf("cache load panic: %v", p)
+			// 交给函数入口的打点 defer 记为 panic，避免重复计数
+			result = "panic"
+		} else {
+			f.value, f.hit, f.err = value, hit, err
+		}
+
+		close(f.done)
+
+		c.mu.Lock()
+		delete(c.flights, key)
+		c.mu.Unlock()
+
+		// 清理完成后继续上抛，由上层（rest 中间件）按原有策略兜底，不吞掉 panic
+		if p != nil {
+			panic(p)
+		}
+	}()
+
 	value, hit, err = load(ctx)
-	f.value, f.hit, f.err = value, hit, err
 	if err == nil {
 		c.setLocal(key, value, hit)
 		if shared {
 			c.setRedis(ctx, key, value, hit)
 		}
 	}
-	close(f.done)
-
-	c.mu.Lock()
-	delete(c.flights, key)
-	c.mu.Unlock()
 
 	return value, hit, err
 }

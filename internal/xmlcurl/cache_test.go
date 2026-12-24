@@ -152,6 +152,42 @@ func TestSecCacheKeyPrefixMatchesKey(t *testing.T) {
 	}
 }
 
+// TestCacheLoadPanicReleasesFlight 回源 panic 后必须收口 flight：
+// 同 key 的下一次请求应能立即重新回源，而不是等到 ctx 超时（FSPBX-NEW-06）。
+func TestCacheLoadPanicReleasesFlight(t *testing.T) {
+	cache := NewCache(nil)
+	ctx := context.Background()
+	key := dirCacheKey("5001", "panic")
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("回源 panic 应继续上抛，不被缓存层吞掉")
+			}
+		}()
+		_, _, _ = cache.LoadShared(ctx, key, func(context.Context) (string, bool, error) {
+			panic("boom")
+		})
+	}()
+
+	// flight 已摘除：第二次请求不会被阻塞，直接重新回源并成功
+	waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	value, hit, err := cache.LoadShared(waitCtx, key, func(context.Context) (string, bool, error) {
+		return "<xml/>", true, nil
+	})
+	if err != nil || !hit || value != "<xml/>" {
+		t.Fatalf("panic 后同 key 应能重新回源，got=%q hit=%v err=%v", value, hit, err)
+	}
+
+	cache.mu.Lock()
+	left := len(cache.flights)
+	cache.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("flights 应被摘除，残留 %d 条", left)
+	}
+}
+
 // TestBuildDirectoryXMLCacheable 生成的用户节点必须带 cacheable="true"，
 // 否则 FreeSWITCH 每次注册都会回调后端，三层缓存的第一层失效。
 func TestBuildDirectoryXMLCacheable(t *testing.T) {
