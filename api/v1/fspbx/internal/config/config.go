@@ -192,6 +192,25 @@ type Config struct {
 		MaxConcurrent int64 `json:",default=2"`
 	}
 
+	// Voicemail 语音信箱留言（FSPBX-NEW-15）：只读扫描 FreeSWITCH 的留言目录，不建表。
+	// 目录布局由 mod_voicemail 决定：<storage_dir>/voicemail/<profile>/<domain>/<mailbox>/msg_<uuid>.wav，
+	// 其中 profile 取 voicemail.conf.xml 的 profile 名（本项目为 default）。
+	// 元数据（主叫号、时长、已读状态）在 FS 核心库 voicemail_msgs 表里，本接口不读该表，
+	// 因此列表只返回文件名/大小/修改时间等文件事实——这是刻意的：不耦合 FS 自有表结构。
+	Voicemail struct {
+		// Enabled 是否开放留言列表/下载（目录留空时同样视为未启用）
+		Enabled bool `json:",default=false"`
+		// Dir 留言根目录，典型值 /usr/local/freeswitch/var/lib/freeswitch/storage/voicemail
+		Dir string `json:",optional"`
+		// Profile voicemail.conf.xml 的 profile 名，默认 default；不同 profile 的留言在不同子目录
+		Profile string `json:",default=default"`
+		// Domains 域目录名白名单；留空表示扫描 <Dir>/<Profile> 下所有域目录
+		// （多域部署建议显式填写，避免扫描到无关目录）
+		Domains []string `json:",optional"`
+		// MaxList 单个信箱单次最多返回的留言数，0 使用默认 500（按修改时间倒序截断）
+		MaxList int64 `json:",default=500"`
+	}
+
 	Locate           string `json:",default=en,options=en|zh-CN"`
 	CorsAllowOrigins []string
 }

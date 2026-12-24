@@ -87,6 +87,10 @@ func requiredRank(method, path string) int {
 	if path == "/api/v1/recordings/download" {
 		return rankOperator
 	}
+	// 信箱留言同样是客户语音（FSPBX-NEW-15），下载口径与录音一致。
+	if path == "/api/v1/voicemail/messages/download" {
+		return rankOperator
+	}
 	// 话机配置预览会渲染分机注册密码，要求 operator 及以上。
 	if strings.HasPrefix(path, "/api/v1/devices/") && strings.HasSuffix(path, "/provision") {
 		return rankOperator

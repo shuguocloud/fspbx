@@ -98,6 +98,8 @@ type ServiceContext struct {
 	RingGroupService        *service.RingGroupService
 	TimeConditionService    *service.TimeConditionService
 	VoicemailMailboxService *service.VoicemailMailboxService
+	// FSPBX-NEW-15：信箱留言（只读扫描 FS 留言目录）
+	VoicemailMessageService *service.VoicemailMessageService
 	// C4：会议管理
 	ConferenceService *service.ConferenceService
 	// C8：号码黑白名单
@@ -463,6 +465,13 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		// M3.1：计费
 		BillingService:          billingService,
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
+		VoicemailMessageService: service.NewVoicemailMessageService(service.VoicemailConfig{
+			Enabled: c.Voicemail.Enabled,
+			Dir:     c.Voicemail.Dir,
+			Profile: c.Voicemail.Profile,
+			Domains: c.Voicemail.Domains,
+			MaxList: c.Voicemail.MaxList,
+		}),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),
 		SkillService:            skillService,

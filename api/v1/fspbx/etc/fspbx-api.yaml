@@ -196,3 +196,18 @@ Recording:
   # 从文件名提取话单 UUID 的正则（取第一个分组）；留空按「文件名去扩展名」关联
   # 例如 FreeSWITCH 默认落盘 <uuid>.wav 时留空即可；自定义命名可配 (?i)^rec-(.+)$
   UuidPattern: ""
+
+# 语音信箱留言（FSPBX-NEW-15）：只读扫描 FreeSWITCH 留言目录，不建表、不读 voicemail_msgs。
+# 目录布局由 mod_voicemail 决定：<storage_dir>/voicemail/<profile>/<domain>/<mailbox>/msg_<uuid>.wav，
+# 其中 profile 取 voicemail.conf.xml 的 profile 名（本项目为 default）。
+# 后端需与 FreeSWITCH 同机或能访问该目录，否则列表为空（接口会回传实际扫描目录便于排障）。
+# 已知边界：主叫号/时长/已读状态在 FS 核心库 voicemail_msgs 表，本接口不读该表，
+#           因此列表只提供文件名、大小、修改时间；如需这些元数据需另开只读查询。
+Voicemail:
+  Enabled: false
+  # 典型值 /usr/local/freeswitch/var/lib/freeswitch/storage/voicemail
+  Dir: ""
+  Profile: default
+  # 域目录白名单，留空=扫描 <Dir>/<Profile> 下全部域目录
+  Domains: []
+  MaxList: 500

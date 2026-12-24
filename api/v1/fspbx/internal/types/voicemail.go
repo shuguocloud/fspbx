@@ -26,9 +26,9 @@ func ToVoicemailMailboxVo(m *model.PbxVoicemailMailbox) VoicemailMailboxVo {
 		MailboxId:    m.MailboxId,
 		GreetingPath: m.GreetingPath,
 		MaxMessages:  m.MaxMessages,
-		Enabled:       m.Enabled,
-		CreatedAt:     m.CreatedAt,
-		UpdatedAt:     m.UpdatedAt,
+		Enabled:      m.Enabled,
+		CreatedAt:    m.CreatedAt,
+		UpdatedAt:    m.UpdatedAt,
 	}
 }
 
@@ -55,7 +55,7 @@ type CreateVoicemailMailboxReq struct {
 	Account      string `json:"account"`
 	MailboxId    string `json:"mailboxId,optional"`
 	Password     string `json:"password,optional"`
-	GreetingPath  string `json:"greetingPath,optional"`
+	GreetingPath string `json:"greetingPath,optional"`
 	MaxMessages  int64  `json:"maxMessages,optional,default=20"`
 	Enabled      int64  `json:"enabled,optional,default=1"`
 }
@@ -73,4 +73,38 @@ type UpdateVoicemailMailboxReq struct {
 // DeleteVoicemailMailboxReq 删除请求。
 type DeleteVoicemailMailboxReq struct {
 	Id uint64 `path:"id"`
+}
+
+// ListVoicemailMessagesReq 信箱留言列表请求（FSPBX-NEW-15）。
+// 只读扫描 FreeSWITCH 留言目录；domain 仅多域部署需要，留空按配置扫描全部域目录。
+type ListVoicemailMessagesReq struct {
+	Id     uint64 `path:"id"`
+	Domain string `form:"domain,optional"`
+}
+
+// VoicemailMessageVo 单条留言的文件事实（不含主叫/时长等元数据——那些在 FS 核心库，本接口不读）。
+type VoicemailMessageVo struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"modTime"`
+	Ext     string `json:"ext"`
+	Uuid    string `json:"uuid"`
+}
+
+// ListVoicemailMessagesResp 留言列表响应。
+type ListVoicemailMessagesResp struct {
+	List  []VoicemailMessageVo `json:"list"`
+	Total int64                `json:"total"`
+	// Root 配置的留言根目录；Dirs 为本次实际扫描到的信箱目录（为空说明 FS 侧还没落盘留言）
+	Root string   `json:"root"`
+	Dirs []string `json:"dirs"`
+}
+
+// DownloadVoicemailMessageReq 留言下载/播放请求。
+// 同时校验信箱主键与文件名，避免仅凭路径就能读到其它信箱的留言。
+type DownloadVoicemailMessageReq struct {
+	Id     uint64 `form:"id"`
+	Domain string `form:"domain,optional"`
+	Name   string `form:"name"`
 }

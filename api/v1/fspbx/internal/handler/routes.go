@@ -632,6 +632,9 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodDelete, Path: "/api/v1/voicemail/mailboxes/:id", Handler: voicemail.DeleteVoicemailMailboxHandler(serverCtx)},
 			// C3：重置信箱口令，新口令仅在响应中返回一次
 			{Method: http.MethodPost, Path: "/api/v1/voicemail/mailboxes/:id/reset-password", Handler: voicemail.ResetVoicemailPasswordHandler(serverCtx)},
+			// FSPBX-NEW-15：信箱留言（只读扫描 FS 留言目录，不读 voicemail_msgs 表）
+			{Method: http.MethodGet, Path: "/api/v1/voicemail/mailboxes/:id/messages", Handler: voicemail.ListVoicemailMessagesHandler(serverCtx)},
+			{Method: http.MethodGet, Path: "/api/v1/voicemail/messages/download", Handler: voicemail.DownloadVoicemailMessageHandler(serverCtx)},
 		},
 	)
 
