@@ -572,21 +572,15 @@ func (s *DirectoryService) resolveRingGroupDialplan(ctx context.Context, groupNa
 		return "", false, nil
 	}
 
-	// 按组名查振铃组（简化：全表扫描找 enabled=1 且 name 匹配的）
-	// TODO: 后续给 RingGroupRepo 加 FindByName 方法
-	groups, err := s.listEnabledRingGroups(ctx)
+	// 按组名精确查已启用的振铃组：此前是「列出全部启用组（上限 1000）再内存匹配」，
+	// 每次回调都要扫一遍并反序列化上千行，组多时是本链路的隐藏抖动源。
+	target, err := s.ringGroupRepo.FindByName(ctx, groupName)
 	if err != nil {
-		return "", false, err
-	}
-	var target *model.PbxRingGroup
-	for i := range groups {
-		if groups[i].Name == groupName {
-			target = &groups[i]
-			break
+		if repo.IsNotFound(err) {
+			return "", false, nil
 		}
-	}
-	if target == nil {
-		return "", false, nil
+
+		return "", false, err
 	}
 
 	xmlData, err := renderRingGroupDialplan(ctx, target)
@@ -599,20 +593,6 @@ func (s *DirectoryService) resolveRingGroupDialplan(ctx context.Context, groupNa
 		return "", false, err
 	}
 	return wrapped, true, nil
-}
-
-// listEnabledRingGroups 列出全部启用的振铃组。
-func (s *DirectoryService) listEnabledRingGroups(ctx context.Context) ([]model.PbxRingGroup, error) {
-	enabled := int64(1)
-	rows, _, err := s.ringGroupRepo.List(ctx, repo.RingGroupQuery{
-		Enabled: &enabled,
-		Offset:  0,
-		Limit:   1000,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
 }
 
 // resolveTimeConditionDialplan 按分机号查时间条件规则并动态生成 dialplan XML。

@@ -71,6 +71,20 @@ func (r *RingGroupRepo) FindById(ctx context.Context, id uint64) (*model.PbxRing
 	return &row, nil
 }
 
+// FindByName 按组名精确查询**已启用**的振铃组（dialplan 渲染用）。
+// 未命中返回 sqlx.ErrNotFound，由调用方按「未命中」处理让 FS 回落本地 XML。
+// 组名在库内未加唯一约束，历史数据可能有重名，按 id 升序取第一条，保证渲染稳定。
+func (r *RingGroupRepo) FindByName(ctx context.Context, name string) (*model.PbxRingGroup, error) {
+	var row model.PbxRingGroup
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+ringGroupColumns+" FROM pbx_ring_group WHERE name=? AND enabled=1 ORDER BY id ASC LIMIT 1", name)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
 // List 分页查询，支持 name/enabled 过滤。
 func (r *RingGroupRepo) List(ctx context.Context, q RingGroupQuery) ([]model.PbxRingGroup, int64, error) {
 	var (
