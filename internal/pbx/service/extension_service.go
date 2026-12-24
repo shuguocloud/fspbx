@@ -179,7 +179,7 @@ type ExtensionPolicyInput struct {
 	CallGroup *string
 }
 
-// 分机呼叫策略的缺省值，与 tb_sip_account 的列默认值保持一致
+// 分机呼叫策略的缺省值，与 sip_account 的列默认值保持一致
 // （docs/sql/29_sip_account_call_policy.sql），也即「最严格」口径。
 const (
 	defaultExtTollAllow = "local"

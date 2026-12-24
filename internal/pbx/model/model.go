@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// SipAccount 对应 FS 库 tb_sip_account，是分机与网关账号的唯一来源。
+// SipAccount 对应 FS 库 sip_account，是分机与网关账号的唯一来源。
 // status=0 表示允许注册，非 0 表示停用（与 gen_dir_user_xml.lua 判定一致）。
 // Password 不参与 JSON 序列化：分机列表/详情接口一律不回传明文注册口令（审计 004）。
 // TollAllow/LimitMax/CallGroup 为分机级呼叫策略（FSPBX-NEW-07），

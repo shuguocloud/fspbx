@@ -46,7 +46,7 @@ func (s *DeviceService) Get(ctx context.Context, deviceKey string) (*model.PbxDe
 	return row, nil
 }
 
-// Create 新增设备。extension 非空时必须存在于 tb_sip_account。
+// Create 新增设备。extension 非空时必须存在于 sip_account。
 func (s *DeviceService) Create(ctx context.Context, d *model.PbxDevice) (*model.PbxDevice, error) {
 	if err := s.normalizeAndValidate(ctx, d, "DeviceService.Create"); err != nil {
 		return nil, err

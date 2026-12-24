@@ -19,7 +19,7 @@ type Config struct {
 
 	CacheRedis cache.ClusterConf
 
-	// Store 业务库连接，对应 FreeSWITCH 侧 freeswitch 库（tb_sip_account/fs_xml_config/fs_lcr_rule/fs_cdr）。
+	// Store 业务库连接，对应 FreeSWITCH 侧 freeswitch 库（sip_account/fs_xml_config/fs_lcr_rule/fs_cdr）。
 	Store struct {
 		DriverName string `json:",default=mysql,options=mysql|dm"`
 		DataSource string
@@ -110,7 +110,7 @@ type Config struct {
 		// 名单里应包含 FreeSWITCH 的 $${domain} 与全部租户域。
 		AllowedDomains []string `json:",optional"`
 		// DomainLookupEnabled 开启按 (账号, 域) 查目录（M3.2 第 1 层）。
-		// 需先执行 docs/sql/38_multi_domain.sql 给 tb_sip_account 加 domain 列；
+		// 需先执行 docs/sql/38_multi_domain.sql 给 sip_account 加 domain 列；
 		// 未执行却打开该开关，所有目录请求都会因 Unknown column 失败（注册全挂）。
 		DomainLookupEnabled bool `json:",default=false"`
 		// DomainRoutingEnabled 开启「按域路由」（M3.2-2）：会议号按域过滤、房间名带域隔离。

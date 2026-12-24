@@ -85,7 +85,7 @@ type directoryVariable struct {
 	Value string `xml:"value,attr"`
 }
 
-// DirectoryService 目录解析：优先 fs_xml_config 模板，其次 tb_sip_account。
+// DirectoryService 目录解析：优先 fs_xml_config 模板，其次 sip_account。
 // 响应经 Cache 两级缓存（进程内 LRU + Redis），Cache 为 nil 时退化为直接回源。
 type DirectoryService struct {
 	extRepo *repo.ExtensionRepo
@@ -111,7 +111,7 @@ type DirectoryService struct {
 	// allowedDomains 允许注册的域白名单，空 = 不校验（单域兼容，存量行为不变）
 	allowedDomains []string
 	// domainLookup 为 true 时目录查询按 (账号, 域) 精确匹配，账号上 domain='' 作通配兜底。
-	// 需要先执行 docs/sql/38_multi_domain.sql 给 tb_sip_account 加 domain 列。
+	// 需要先执行 docs/sql/38_multi_domain.sql 给 sip_account 加 domain 列。
 	domainLookup bool
 
 	// domains 记录 FreeSWITCH 实际请求过的域：精确清用户缓存要靠「账号 + 域」拼 key，
@@ -191,7 +191,7 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	return out, hit, err
 }
 
-// loadDirectory 真正回源：先校验 tb_sip_account.status，再查模板，最后按账号生成。
+// loadDirectory 真正回源：先校验 sip_account.status，再查模板，最后按账号生成。
 func (s *DirectoryService) loadDirectory(ctx context.Context, account, domainName string) (string, bool, error) {
 	var (
 		row    *model.SipAccount
@@ -230,7 +230,7 @@ type templateLookup func(ctx context.Context, account, domain string) (string, b
 func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, domainName string,
 	row *model.SipAccount, lookup templateLookup) (string, bool, error) {
 
-	// 账号状态优先校验：模板命中也不能绕过 tb_sip_account.status（审计 029）
+	// 账号状态优先校验：模板命中也不能绕过 sip_account.status（审计 029）
 	if row != nil && row.Status != 0 {
 		logx.WithContext(ctx).Infof("[xmlcurl] account %q disabled(status=%d), return empty directory", account, row.Status)
 		return emptyDirectoryXML(domainName), true, nil
@@ -250,7 +250,7 @@ func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, dom
 		}
 	}
 
-	// 2) 回落 tb_sip_account 动态生成。
+	// 2) 回落 sip_account 动态生成。
 	if row == nil {
 		logx.WithContext(ctx).Infof("[xmlcurl] account %q not found, fallback to local xml", account)
 		return "", false, nil
@@ -272,7 +272,7 @@ func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, dom
 }
 
 // buildDirectoryXMLWithVoicemail 生成 directory XML，并在 mailbox 命中时注入语音信箱变量。
-// 分机级呼叫策略（toll_allow/limit_max/callgroup）按 tb_sip_account 字段下发（FSPBX-NEW-07），
+// 分机级呼叫策略（toll_allow/limit_max/callgroup）按 sip_account 字段下发（FSPBX-NEW-07），
 // 字段为空时不追加，由 buildDirectoryXML 的缺省值兜底，保证新建分机默认最严格。
 func (s *DirectoryService) buildDirectoryXMLWithVoicemail(ctx context.Context, row *model.SipAccount, domain string) (string, error) {
 	account := row.Account
@@ -881,7 +881,7 @@ func splitAccountDomain(user, key, domain string) (string, string) {
 }
 
 // 分机呼叫策略的缺省值（FSPBX-NEW-07）：一律取最严格口径。
-// 需要国际长途、更高并发或代接分组的分机，必须在 tb_sip_account 上显式配置，
+// 需要国际长途、更高并发或代接分组的分机，必须在 sip_account 上显式配置，
 // 不再像早期版本那样对全部分机下发 domestic,international,local / 15 / techsupport。
 const (
 	defaultTollAllow = "local"

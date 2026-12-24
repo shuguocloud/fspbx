@@ -7,7 +7,7 @@
 
 | 文件 | 表 / 对象 | 归属模块 | 用途 |
 |---|---|---|---|
-| `01_tb_sip_account.sql` | `tb_sip_account` | 业务（ys 侧） | 分机/网关账号，注册鉴权唯一来源 |
+| `01_tb_sip_account.sql` | `tb_sip_account`（历史名，43 号起为 `sip_account`） | 业务（ys 侧） | 分机/网关账号，注册鉴权唯一来源 |
 | `02_fs_xml_config.sql` | `fs_xml_config` | `mod_xml_mysql` | XML 配置模板（directory/dialplan 等） |
 | `03_fs_lcr_rule.sql` | `fs_lcr_rule` | `mod_lcr_mysql` | 最低成本路由规则 |
 | `04_cdr.sql` | `fs_cdr` | `mod_cdr_mysql` | 话单，按天 RANGE 分区（D-11 由 `cdr` 改名） |
@@ -49,8 +49,34 @@
 | `40_multi_domain_routing.sql` | `pbx_conference`（ALTER） | 控制面（M3.2） | 会议室按域隔离（不同域可复用同一会议号） |
 | `41_queue_paging_domain.sql` | `pbx_queue` / `pbx_paging_group`（ALTER） | 控制面（M3.2） | 队列/寻呼组的域归属与按域访问隔离 |
 | `42_pbx_role_permission_verify.sql` | `pbx_role_permission`（只读核对，临时表装期望集合） | 控制面 | 期望权限点 vs 现网：缺失项 / 陈旧项 / 各角色行数 / 差异汇总（D-12） |
+| `43_rename_sip_account.sql` | `tb_sip_account` → `sip_account`（`RENAME TABLE` + 兼容视图） | 业务（D-14） | 表名去掉 `tb_` 前缀；视图 `tb_sip_account` 兼容未升级的代码与 FS 侧 Lua |
 
-> 执行口径：本目录脚本**默认只写文件不执行**，需 DBA 在目标库手动跑；其中 `14`–`42` 多数在文件头标注了前置依赖（如 `28`/`31` 依赖 `20` 已建表、`39` 依赖 `38` 已加列），执行前请先读各文件头部。
+> 执行口径：本目录脚本**默认只写文件不执行**，需 DBA 在目标库手动跑；其中 `14`–`43` 多数在文件头标注了前置依赖（如 `28`/`31` 依赖 `20` 已建表、`39` 依赖 `38` 已加列、`43` 依赖 `01`/`29`/`38`/`39`），执行前请先读各文件头部。`43` 是改名脚本，**只能执行一次**。
+
+## 表命名约定
+
+| 前缀 | 归属 | 示例 | 说明 |
+|---|---|---|---|
+| `fs_` | FreeSWITCH 三模块（`mod_xml_mysql` / `mod_lcr_mysql` / `mod_cdr_mysql`） | `fs_xml_config`、`fs_lcr_rule`、`fs_cdr` | 模块表统一 `fs_` 前缀，避免与内核表、业务表撞名 |
+| `pbx_` | fspbx 控制面 | `pbx_device`、`pbx_queue`、`pbx_acd_call` | 平台自有表一律 `pbx_` |
+| 无前缀 | 业务表 | `sip_account` | 分机注册鉴权唯一来源；原名 `tb_sip_account`，2026-12-25 起去掉 `tb_`（`43_rename_sip_account.sql`） |
+| 不参与约定 | FS 内核自带 | `cdr`、`channels`、`sip_registrations` … | 上游 `freeswitch.sql` 建库产物，**保持原名不动** |
+
+- `tb_` 前缀作废：它只是早期临时命名，没有语义（同一批表里只有这一张带 `tb_`）。`43` 号之后新写的 SQL、代码、脚本一律用 `sip_account`；`01`–`42` 号是**按序执行的迁移记录**，保留旧名不动，由 `43` 号做一次改名收口。
+- 改名的执行顺序：`43` 号脚本 → 发布新版 fspbx 后端 → 替换 FS 主机上的 Lua 目录脚本 → 重载 FS。反过来做会因表不存在导致注册与分机管理全挂。
+
+### `cdr` 与 `fs_cdr`：不是改名关系，不要合并
+
+| 项 | `cdr`（内核表） | `fs_cdr`（模块表） |
+|---|---|---|
+| 来源 | `freeswitch.sql` / `freeswitch_deploy.sql` 建库自带 | `fs_mysql/mod_cdr_mysql/DDL_cdr.sql` |
+| 列数 | 53 列（`end_stamp varchar(128)`、`direction`、`read_codec` 等上游口径） | 11 列（`uuid`、`caller_id_*`、`destination_number`、话务量、`hangup_cause` 等） |
+| 同名列 | 仅 8 列 | 仅 8 列 |
+| 写入方 | 按 `docs/install/conf/autoload_configs/modules.conf.xml`：`mod_xml_cdr`、`mod_cdr_sqlite` 均未加载，`mod_cdr_csv` 只写 CSV → **当前无写入方** | `mod_cdr_mysql`（`db-table=fs_cdr`） |
+| 分区 | 非分区 | 按天 `RANGE` 分区（`08_cdr_partition_roll.sql` 滚动） |
+| 处置 | **保留、只读、禁止 DROP/TRUNCATE**（上游建库会重建它，删了没有收益，反而可能砸掉未登记的报表查询） | 话单唯一来源，归档/清理只针对它（`18_cdr_archive_purge.sql`） |
+
+结论：`fs_` 前缀统一只涉及 `fs_xml_config` / `fs_lcr_rule` / `fs_cdr` 三张模块表；`lcr_rule`→`fs_lcr_rule`、`xml_config`→`fs_xml_config` 是纯改名（列名/列序/列数完全一致），而 `cdr` 与 `fs_cdr` 是两张不同的表（D-11 记的是 `cdr`→`fs_cdr` 的改名，D-14 记本次核对结论）。
 
 
 ## 快照与迁移脚本差异复核（`sqlschema-diff`）
@@ -83,9 +109,11 @@ go run ./cmd/sqlschema-diff -deploy ../../projects/freeswitch/freeswitch_src/doc
 
 **当前基线**（2026-12-25）：`deploy=37 / scripts=40`，A=37、B=34、C=1（`tb_sip_account` 缺 `toll_allow`/`limit_max`/`callgroup`）、D=0。
 
+> 工具只识别 `CREATE TABLE` 与 `ALTER TABLE ... ADD [COLUMN]`，**不解析** `RENAME TABLE` / `CREATE VIEW`：43 号改名后 A/C 段仍以旧名 `tb_sip_account` 出现，属解析口径限制，不代表库里还有这张表。
+
 ## 代码与表的对应关系
 
-- `internal/pbx/repo/extension_repo.go` → `tb_sip_account`
+- `internal/pbx/repo/extension_repo.go` → `sip_account`（原名 `tb_sip_account`，43 号改名）
 - `internal/pbx/repo/xmlconfig_repo.go` → `fs_xml_config`
 - `internal/pbx/repo/lcr_repo.go` → `fs_lcr_rule`
 - `internal/pbx/repo/cdr_repo.go` → `fs_cdr`（D-11 由 `cdr` 改名）
@@ -97,7 +125,7 @@ go run ./cmd/sqlschema-diff -deploy ../../projects/freeswitch/freeswitch_src/doc
 - `internal/pbx/repo/user_repo.go` → `pbx_user`
 - `internal/pbx/repo/audit_repo.go` → `pbx_audit_log`
 - `internal/pbx/repo/ivr_repo.go` → `pbx_ivr_menu` / `pbx_ivr_menu_item`
-- `internal/xmlcurl/directory.go` → `fs_xml_config`（directory 优先模板 + 其它 section 直接命中）+ `tb_sip_account`（directory 回落）
+- `internal/xmlcurl/directory.go` → `fs_xml_config`（directory 优先模板 + 其它 section 直接命中）+ `sip_account`（directory 回落）
 
 ## 运行态存储（不入库）
 
@@ -129,9 +157,9 @@ ACD 的坐席状态、队列等待、可用坐席集合全部落 Redis（`intern
 
 ## 已知风险（部署前必须确认）
 
-1. **`tb_sip_account.account` 唯一约束（已修复，审计 003）**
-   - 现状：建表语句已内置 `UNIQUE KEY uk_account (account)`，保留 `(account,status)` 组合索引用于状态查询。
-   - 存量库升级：先清理重复，再执行 `ALTER TABLE tb_sip_account ADD UNIQUE KEY uk_account (account);`
+1. **`sip_account.account` 唯一约束（已修复，审计 003）**
+   - 现状：建表语句已内置 `UNIQUE KEY uk_account (account)`，保留 `(account,status)` 组合索引用于状态查询；39 号起唯一键放宽为 `(account, domain)`。
+   - 存量库升级：先清理重复，再执行 `ALTER TABLE sip_account ADD UNIQUE KEY uk_account (account);`
    - 兜底：并发写入触发 1062 时，Go 侧 `xerr.IsDuplicateKey` 统一返回「记录已存在」。
 
 2. **CDR 分区滚动（已修复，审计 004）**

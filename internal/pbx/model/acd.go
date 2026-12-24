@@ -3,7 +3,7 @@ package model
 import "time"
 
 // PbxDevice 终端设备台账（IP 话机 / 软电话等 SIP 终端）。
-// 与 tb_sip_account 通过 extension 字段弱关联（同 account），不做外键约束。
+// 与 sip_account 通过 extension 字段弱关联（同 account），不做外键约束。
 type PbxDevice struct {
 	Id        uint64    `db:"id" json:"id"`
 	DeviceKey string    `db:"device_key" json:"deviceKey"`

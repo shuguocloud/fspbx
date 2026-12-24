@@ -22,7 +22,7 @@ type ExtensionQuery struct {
 	Limit         int64
 }
 
-// ExtensionRepo 基于 FS 库 tb_sip_account 的分机数据访问。
+// ExtensionRepo 基于 FS 库 sip_account 的分机数据访问。
 type ExtensionRepo struct {
 	conn sqlx.SqlConn
 }
@@ -46,7 +46,7 @@ const sipAccountColumnsWithDomain = "id, account, domain, password, status, toll
 func (r *ExtensionRepo) FindByAccount(ctx context.Context, account string) (*model.SipAccount, error) {
 	var rows []model.SipAccount
 	if err := r.conn.QueryRowsCtx(ctx, &rows,
-		"SELECT "+sipAccountColumns+" FROM tb_sip_account WHERE account = ? ORDER BY id ASC LIMIT 2", account); err != nil {
+		"SELECT "+sipAccountColumns+" FROM sip_account WHERE account = ? ORDER BY id ASC LIMIT 2", account); err != nil {
 		return nil, err
 	}
 
@@ -67,7 +67,7 @@ var ErrAmbiguousAccount = errors.New("同账号在多个域下存在，请用 ac
 func (r *ExtensionRepo) FindUnique(ctx context.Context, account string) (*model.SipAccount, error) {
 	var rows []model.SipAccount
 	if err := r.conn.QueryRowsCtx(ctx, &rows,
-		"SELECT "+sipAccountColumnsWithDomain+" FROM tb_sip_account WHERE account = ? ORDER BY id ASC LIMIT 2", account); err != nil {
+		"SELECT "+sipAccountColumnsWithDomain+" FROM sip_account WHERE account = ? ORDER BY id ASC LIMIT 2", account); err != nil {
 		return nil, err
 	}
 
@@ -85,7 +85,7 @@ func (r *ExtensionRepo) FindUnique(ctx context.Context, account string) (*model.
 func (r *ExtensionRepo) FindByAccountDomain(ctx context.Context, account, dbDomain string) (*model.SipAccount, error) {
 	var row model.SipAccount
 	if err := r.conn.QueryRowCtx(ctx, &row,
-		"SELECT "+sipAccountColumnsWithDomain+" FROM tb_sip_account WHERE account = ? AND domain = ? LIMIT 1",
+		"SELECT "+sipAccountColumnsWithDomain+" FROM sip_account WHERE account = ? AND domain = ? LIMIT 1",
 		account, dbDomain); err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (r *ExtensionRepo) FindByAccountDomain(ctx context.Context, account, dbDoma
 func (r *ExtensionRepo) FindForDomain(ctx context.Context, account, domain string) (*model.SipAccount, error) {
 	var row model.SipAccount
 	err := r.conn.QueryRowCtx(ctx, &row,
-		"SELECT "+sipAccountColumnsWithDomain+" FROM tb_sip_account"+
+		"SELECT "+sipAccountColumnsWithDomain+" FROM sip_account"+
 			" WHERE account = ? AND (domain = ? OR domain = '')"+
 			" ORDER BY (domain = '') ASC LIMIT 1", account, domain)
 	if err != nil {
@@ -133,7 +133,7 @@ func (r *ExtensionRepo) List(ctx context.Context, q ExtensionQuery) ([]model.Sip
 	}
 
 	var total int64
-	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM tb_sip_account"+cond, args...); err != nil {
+	if err := r.conn.QueryRowCtx(ctx, &total, "SELECT COUNT(*) FROM sip_account"+cond, args...); err != nil {
 		return nil, 0, err
 	}
 
@@ -145,7 +145,7 @@ func (r *ExtensionRepo) List(ctx context.Context, q ExtensionQuery) ([]model.Sip
 	if q.IncludeDomain {
 		columns = sipAccountColumnsWithDomain
 	}
-	listSQL := "SELECT " + columns + " FROM tb_sip_account" + cond +
+	listSQL := "SELECT " + columns + " FROM sip_account" + cond +
 		" ORDER BY id ASC LIMIT ? OFFSET ?"
 	listArgs := append(append([]interface{}{}, args...), q.Limit, q.Offset)
 	if err := r.conn.QueryRowsCtx(ctx, &rows, listSQL, listArgs...); err != nil {
@@ -160,7 +160,7 @@ func (r *ExtensionRepo) List(ctx context.Context, q ExtensionQuery) ([]model.Sip
 // 早期只写 account/password/status，策略只能靠直接改库，控制面无法下发。
 func (r *ExtensionRepo) Insert(ctx context.Context, m *model.SipAccount) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"INSERT INTO tb_sip_account (account, password, status, toll_allow, limit_max, callgroup) VALUES (?, ?, ?, ?, ?, ?)",
+		"INSERT INTO sip_account (account, password, status, toll_allow, limit_max, callgroup) VALUES (?, ?, ?, ?, ?, ?)",
 		m.Account, m.Password, m.Status, m.TollAllow, m.LimitMax, m.CallGroup)
 	if err != nil {
 		return 0, err
@@ -172,7 +172,7 @@ func (r *ExtensionRepo) Insert(ctx context.Context, m *model.SipAccount) (int64,
 // Update 按账号更新密码、状态与呼叫策略。
 func (r *ExtensionRepo) Update(ctx context.Context, m *model.SipAccount) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"UPDATE tb_sip_account SET password = ?, status = ?, toll_allow = ?, limit_max = ?, callgroup = ? WHERE account = ?",
+		"UPDATE sip_account SET password = ?, status = ?, toll_allow = ?, limit_max = ?, callgroup = ? WHERE account = ?",
 		m.Password, m.Status, m.TollAllow, m.LimitMax, m.CallGroup, m.Account)
 	if err != nil {
 		return 0, err
@@ -184,7 +184,7 @@ func (r *ExtensionRepo) Update(ctx context.Context, m *model.SipAccount) (int64,
 // InsertWithDomain 新增分机并写入注册域（M3.2-1b，需先执行 38/39 号脚本）。
 func (r *ExtensionRepo) InsertWithDomain(ctx context.Context, m *model.SipAccount) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"INSERT INTO tb_sip_account (account, domain, password, status, toll_allow, limit_max, callgroup)"+
+		"INSERT INTO sip_account (account, domain, password, status, toll_allow, limit_max, callgroup)"+
 			" VALUES (?, ?, ?, ?, ?, ?, ?)",
 		m.Account, m.Domain, m.Password, m.Status, m.TollAllow, m.LimitMax, m.CallGroup)
 	if err != nil {
@@ -197,7 +197,7 @@ func (r *ExtensionRepo) InsertWithDomain(ctx context.Context, m *model.SipAccoun
 // UpdateById 按主键更新。多域后不能再按 account 更新——那会把同账号的所有域一起改掉。
 func (r *ExtensionRepo) UpdateById(ctx context.Context, m *model.SipAccount) (int64, error) {
 	res, err := r.conn.ExecCtx(ctx,
-		"UPDATE tb_sip_account SET password = ?, status = ?, toll_allow = ?, limit_max = ?, callgroup = ? WHERE id = ?",
+		"UPDATE sip_account SET password = ?, status = ?, toll_allow = ?, limit_max = ?, callgroup = ? WHERE id = ?",
 		m.Password, m.Status, m.TollAllow, m.LimitMax, m.CallGroup, m.Id)
 	if err != nil {
 		return 0, err
@@ -208,7 +208,7 @@ func (r *ExtensionRepo) UpdateById(ctx context.Context, m *model.SipAccount) (in
 
 // UpdateDomainById 按主键设置注册域（dbDomain 传 ” 表示改回通配）。
 func (r *ExtensionRepo) UpdateDomainById(ctx context.Context, id uint64, dbDomain string) (int64, error) {
-	res, err := r.conn.ExecCtx(ctx, "UPDATE tb_sip_account SET domain = ? WHERE id = ?", dbDomain, id)
+	res, err := r.conn.ExecCtx(ctx, "UPDATE sip_account SET domain = ? WHERE id = ?", dbDomain, id)
 	if err != nil {
 		return 0, err
 	}
@@ -218,7 +218,7 @@ func (r *ExtensionRepo) UpdateDomainById(ctx context.Context, id uint64, dbDomai
 
 // DeleteById 按主键删除。理由同 UpdateById。
 func (r *ExtensionRepo) DeleteById(ctx context.Context, id uint64) (int64, error) {
-	res, err := r.conn.ExecCtx(ctx, "DELETE FROM tb_sip_account WHERE id = ?", id)
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM sip_account WHERE id = ?", id)
 	if err != nil {
 		return 0, err
 	}
@@ -251,7 +251,7 @@ func (r *ExtensionRepo) CountRefs(ctx context.Context, account string) (Extensio
 
 // Delete 按账号删除。
 func (r *ExtensionRepo) Delete(ctx context.Context, account string) (int64, error) {
-	res, err := r.conn.ExecCtx(ctx, "DELETE FROM tb_sip_account WHERE account = ?", account)
+	res, err := r.conn.ExecCtx(ctx, "DELETE FROM sip_account WHERE account = ?", account)
 	if err != nil {
 		return 0, err
 	}
