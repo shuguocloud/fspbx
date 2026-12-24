@@ -200,7 +200,7 @@ func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, dom
 	// 账号状态优先校验：模板命中也不能绕过 tb_sip_account.status（审计 029）
 	if row != nil && row.Status != 0 {
 		logx.WithContext(ctx).Infof("[xmlcurl] account %q disabled(status=%d), return empty directory", account, row.Status)
-		return emptyDirectoryXML(), true, nil
+		return emptyDirectoryXML(domainName), true, nil
 	}
 
 	// 1) fs_xml_config 模板优先：先精确 user@domain，再退化到纯号码。
@@ -227,7 +227,7 @@ func (s *DirectoryService) renderDirectoryWith(ctx context.Context, account, dom
 	// 密码缺失时拒绝注册，不再回落到内置默认口令（避免弱口令批量注册）。
 	if row.Password == "" {
 		logx.WithContext(ctx).Errorf("[xmlcurl] account %q has empty SIP password, reject registration", account)
-		return emptyDirectoryXML(), true, nil
+		return emptyDirectoryXML(domainName), true, nil
 	}
 
 	xmlData, err := s.buildDirectoryXMLWithVoicemail(ctx, account, row.Password, domainName)
@@ -334,9 +334,19 @@ func (s *DirectoryService) flushUserCache(ctx context.Context, account string, d
 	}
 }
 
-// emptyDirectoryXML 显式拒绝注册：返回 200 + 空 directory，FreeSWITCH 不会回落本地 XML。
-func emptyDirectoryXML() string {
-	return `<section name="directory"></section>`
+// emptyDirectoryXML 显式拒绝注册：返回 200 + 空 directory。
+//
+// 必须保留完整的 document → section → domain 层级（只把 users 留空）：
+// FreeSWITCH 的 switch_xml_locate 只认「根节点下的 <section name="directory">，
+// 且该 section 下能找到 <domain name="X">」；任一层缺失都会释放返回值并回落
+// switch_xml_root()（本地磁盘 XML），那样「停用账号/空口令账号」就变成 fail-open
+// ——本地 XML 里仍存在的号码照样能注册（FSPBX-NEW-01）。
+func emptyDirectoryXML(domainName string) string {
+	if domainName = strings.TrimSpace(domainName); domainName == "" {
+		domainName = "unknown"
+	}
+	return fmt.Sprintf(`<document type="freeswitch/xml"><section name="directory"><domain name="%s"></domain></section></document>`,
+		xmlEscape(domainName))
 }
 
 // ResolveXml 处理任意 section 的 xml_curl 请求：

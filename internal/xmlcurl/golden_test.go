@@ -40,7 +40,7 @@ func goldenCases() []goldenCase {
 		{
 			name: "directory_empty.xml",
 			build: func() (string, error) {
-				return emptyDirectoryXML(), nil
+				return emptyDirectoryXML("192.168.00.130"), nil
 			},
 		},
 		{
