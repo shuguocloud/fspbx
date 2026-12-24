@@ -5,19 +5,53 @@
 
 ## 文件清单
 
-| 文件 | 表 | 归属模块 | 用途 |
+| 文件 | 表 / 对象 | 归属模块 | 用途 |
 |---|---|---|---|
 | `01_tb_sip_account.sql` | `tb_sip_account` | 业务（ys 侧） | 分机/网关账号，注册鉴权唯一来源 |
 | `02_fs_xml_config.sql` | `fs_xml_config` | `mod_xml_mysql` | XML 配置模板（directory/dialplan 等） |
 | `03_fs_lcr_rule.sql` | `fs_lcr_rule` | `mod_lcr_mysql` | 最低成本路由规则 |
-| `04_cdr.sql` | `cdr` | `mod_cdr_mysql` | 话单，按天 RANGE 分区 |
-| `05_pbx_acd.sql` | `pbx_device` / `pbx_agent` / `pbx_queue` / `pbx_queue_agent` | Go 控制面（P0） | 终端设备、坐席、ACD 队列与绑定关系 |
-| `06_pbx_skill.sql` | `pbx_skill` / `pbx_agent_skill` / `pbx_queue_skill` | Go 控制面（P2） | 技能定义、坐席技能（技能组）、队列技能要求（技能路由/技能队列） |
-| `07_pbx_skill_group.sql` | `pbx_skill_group` / `pbx_skill_group_item` / `pbx_agent_skill_group` / `pbx_queue_skill_route` | Go 控制面（P3） | 技能组、组成员技能与默认等级、坐席归属、队列技能路由（组优先级） |
-| `08_cdr_partition_roll.sql` | `cdr`（运维脚本） | `mod_cdr_mysql` | 每日提前创建未来 2 天分区（存储过程 + 事件/任务计划 + 巡检） |
-| `09_pbx_user.sql` | `pbx_user` / `pbx_audit_log` | Go 控制面（P1-3） | 平台用户（PBKDF2 摘要）、写操作与登录审计 |
-| `10_pbx_device_template.sql` | `pbx_device_template` | Go 控制面（P2-1） | 话机自动配置模板（厂商/型号匹配 + `{{变量}}` 渲染下发） |
-| `11_pbx_ivr.sql` | `pbx_ivr_menu` / `pbx_ivr_menu_item` | Go 控制面（P2-3） | IVR 语音菜单与按键动作（生成 dialplan XML 预览） |
+| `04_cdr.sql` | `fs_cdr` | `mod_cdr_mysql` | 话单，按天 RANGE 分区（D-11 由 `cdr` 改名） |
+| `05_pbx_acd.sql` | `pbx_device` / `pbx_agent` / `pbx_queue` / `pbx_queue_agent` | 控制面（P0） | 终端设备、坐席、ACD 队列与绑定关系 |
+| `06_pbx_skill.sql` | `pbx_skill` / `pbx_agent_skill` / `pbx_queue_skill` | 控制面（P2） | 技能定义、坐席技能、队列技能要求 |
+| `07_pbx_skill_group.sql` | `pbx_skill_group` / `pbx_skill_group_item` / `pbx_agent_skill_group` / `pbx_queue_skill_route` | 控制面（P3） | 技能组、组成员技能与等级、坐席归属、队列技能路由 |
+| `08_cdr_partition_roll.sql` | `fs_cdr`（运维脚本，无 DDL） | `mod_cdr_mysql` | 每日提前建未来 2 天分区（存储过程 + 调度 + 巡检） |
+| `09_pbx_user.sql` | `pbx_user` / `pbx_audit_log` | 控制面（P1-3） | 平台用户（PBKDF2 摘要）、写操作与登录审计 |
+| `10_pbx_device_template.sql` | `pbx_device_template` | 控制面（P2-1） | 话机自动配置模板（厂商/型号匹配 + `{{变量}}` 渲染下发） |
+| `11_pbx_ivr.sql` | `pbx_ivr_menu` / `pbx_ivr_menu_item` | 控制面（P2-3） | IVR 语音菜单与按键动作（生成 dialplan XML 预览） |
+| `12_pbx_transfer_rule.sql` | `pbx_transfer_rule` | 控制面（P3-2） | 呼叫转移策略 |
+| `13_pbx_queue_overflow_rule.sql` | `pbx_queue_overflow_rule` | 控制面（P3-3） | 队列溢出规则 |
+| `14_pbx_agent_user_binding.sql` | `pbx_agent`（ALTER） | 控制面（BE-006） | 坐席与平台账号归属 `bound_username` |
+| `15_pbx_queue_overflow_uk.sql` | `pbx_queue_overflow_rule`（ALTER） | 控制面（BE-021） | 溢出规则唯一键，防重复配置 |
+| `16_pbx_queue_max_call_sec.sql` | `pbx_queue`（ALTER） | 控制面（BE-068） | 队列级最长通话时长 |
+| `17_pbx_audit_log_partition.sql` | `pbx_audit_log`（ALTER） | 控制面（BE-043） | 按月分区 + 保留期滚动与清理 |
+| `18_cdr_archive_purge.sql` | `cdr_archive`（`CREATE ... LIKE` + 存储过程） | `mod_cdr_mysql` | 整分区归档（条数校验）后 DROP 过期分区（BE-076） |
+| `19_data_integrity_checks.sql` | `tb_sip_account` / `fs_xml_config` / `fs_cdr`（SELECT + CALL，无 DDL） | 业务 + 三模块 | 首尾空格 key、大小写重复、重复话单巡检与修复过程（BE-077） |
+| `20_pbx_role_permission.sql` | `pbx_role_permission` | 控制面（BE-071） | 角色权限点 DDL + 种子（2026-12-25 已对齐静态表：admin 1 / operator 93 / viewer 27） |
+| `21_pbx_acd_call.sql` | `pbx_acd_call` | 控制面（BE-048） | ACD 呼叫维度记录 |
+| `22_pbx_daily_stat.sql` | `pbx_cdr_daily_stat` / `pbx_acd_daily_stat` | 控制面（BE-047） | 话务日汇总（话单 + ACD 两个维度） |
+| `23_pbx_export_task.sql` | `pbx_export_task` | 控制面（BE-075） | 异步导出任务（建任务 → 后台生成 → 轮询 → 下载） |
+| `24_pbx_ring_group.sql` | `pbx_ring_group` | 控制面（S4-1） | 振铃组（管理面 CRUD；dialplan 同振/顺振待接入） |
+| `25_pbx_time_condition.sql` | `pbx_time_condition` | 控制面（S4-2） | 时间条件规则（`time_of_day` 渲染待接入） |
+| `26_pbx_voicemail_mailbox.sql` | `pbx_voicemail_mailbox` | 控制面（S4-3） | 语音信箱（每分机一个 mailbox，变量注入待接入） |
+| `27_pbx_system_param_recording.sql` | `pbx_system_param` / `pbx_recording_meta` | 控制面（S4-4） | 系统参数键值对（`param_key` 唯一）、录音元数据 |
+| `28_s4_routing_permission.sql` | `pbx_role_permission`（INSERT） | 控制面（S4） | 振铃组/时间条件/语音信箱/系统参数/录音的权限点补充 |
+| `29_sip_account_call_policy.sql` | `tb_sip_account`（ALTER + UPDATE） | 业务（NEW-07） | 分机级呼叫策略 `toll_allow` / `limit_max` / `callgroup` |
+| `30_pbx_conference.sql` | `pbx_conference` | 控制面（C4） | 会议管理（带 PIN 准入的 dialplan 渲染） |
+| `31_conference_permission.sql` | `pbx_role_permission`（INSERT） | 控制面（C4） | 会议管理权限点补充 |
+| `32_pbx_number_filter.sql` | `pbx_number_filter` | 控制面（C8） | 号码层黑白名单（与网络 ACL 互补） |
+| `33_pbx_moh.sql` | `pbx_moh` | 控制面（C7） | 等待音目录 |
+| `34_pbx_device_mac.sql` | `pbx_device`（ALTER + UPDATE） | 控制面（C10） | MAC 归一化与按 MAC 检索索引（话机零配置） |
+| `35_pbx_conference_record.sql` | `pbx_conference`（ALTER） | 控制面（C11） | 会议录音开关 `record_enabled`（按会议下发 `conference_auto_record`；录音文件在 FS 侧，按文件名前缀归属） |
+| `36_pbx_paging.sql` | `pbx_paging_group` / `pbx_paging_member` | 控制面（C12） | 寻呼组（组呼 / 对讲） |
+| `37_billing.sql` | `pbx_rate_plan` / `pbx_bill_record` / `pbx_bill_batch` | 控制面（M3.1） | 计费：费率、结算明细、结算批次（只算呼出，6 秒进位，月结） |
+| `38_multi_domain.sql` | `tb_sip_account`（ALTER） | 业务（M3.2） | 多域注册：`domain` 列 |
+| `39_multi_domain_uk.sql` | `tb_sip_account`（ALTER） | 业务（M3.2） | 唯一键改 `(account, domain)`，允许同名分机跨域并存 |
+| `40_multi_domain_routing.sql` | `pbx_conference`（ALTER） | 控制面（M3.2） | 会议室按域隔离（不同域可复用同一会议号） |
+| `41_queue_paging_domain.sql` | `pbx_queue` / `pbx_paging_group`（ALTER） | 控制面（M3.2） | 队列/寻呼组的域归属与按域访问隔离 |
+| `42_pbx_role_permission_verify.sql` | `pbx_role_permission`（只读核对，临时表装期望集合） | 控制面 | 期望权限点 vs 现网：缺失项 / 陈旧项 / 各角色行数 / 差异汇总（D-12） |
+
+> 执行口径：本目录脚本**默认只写文件不执行**，需 DBA 在目标库手动跑；其中 `14`–`42` 多数在文件头标注了前置依赖（如 `28`/`31` 依赖 `20` 已建表、`39` 依赖 `38` 已加列），执行前请先读各文件头部。
+
 
 ## 快照与迁移脚本差异复核（`sqlschema-diff`）
 
@@ -54,7 +88,7 @@ go run ./cmd/sqlschema-diff -deploy ../../projects/freeswitch/freeswitch_src/doc
 - `internal/pbx/repo/extension_repo.go` → `tb_sip_account`
 - `internal/pbx/repo/xmlconfig_repo.go` → `fs_xml_config`
 - `internal/pbx/repo/lcr_repo.go` → `fs_lcr_rule`
-- `internal/pbx/repo/cdr_repo.go` → `cdr`
+- `internal/pbx/repo/cdr_repo.go` → `fs_cdr`（D-11 由 `cdr` 改名）
 - `internal/pbx/repo/device_repo.go` → `pbx_device`
 - `internal/pbx/repo/device_template_repo.go` → `pbx_device_template`
 - `internal/pbx/repo/agent_repo.go` → `pbx_agent`
