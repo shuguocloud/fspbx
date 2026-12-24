@@ -47,7 +47,29 @@ func (l *VoicemailLogic) Create(req types.CreateVoicemailMailboxReq) (*types.Voi
 	if err != nil {
 		return nil, err
 	}
-	return &types.VoicemailMailboxResp{Mailbox: types.ToVoicemailMailboxVo(created)}, nil
+	resp := &types.VoicemailMailboxResp{Mailbox: types.ToVoicemailMailboxVo(created)}
+	// 只有系统代生成口令时才回传：管理员自己填写的口令他本来就知道，
+	// 没必要多一次明文出参（C3）。
+	if req.Password == "" {
+		resp.InitialPassword = created.Password
+	}
+	return resp, nil
+}
+
+// ResetPassword 重置信箱口令，新口令只在本响应里返回一次。
+func (l *VoicemailLogic) ResetPassword(req types.ResetVoicemailPasswordReq) (*types.VoicemailMailboxResp, error) {
+	pwd, err := l.svcCtx.VoicemailMailboxService.ResetPassword(l.ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	row, err := l.svcCtx.VoicemailMailboxService.Get(l.ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	return &types.VoicemailMailboxResp{
+		Mailbox:         types.ToVoicemailMailboxVo(row),
+		InitialPassword: pwd,
+	}, nil
 }
 
 func (l *VoicemailLogic) Update(req types.UpdateVoicemailMailboxReq) (*types.VoicemailMailboxResp, error) {

@@ -40,6 +40,14 @@ type VoicemailMailboxListResp struct {
 // VoicemailMailboxResp 单个响应。
 type VoicemailMailboxResp struct {
 	Mailbox VoicemailMailboxVo `json:"mailbox"`
+	// InitialPassword 初始/重置后的信箱口令，**仅在创建时未指定口令、或调用重置接口时返回一次**。
+	// 列表与详情永不回传口令，管理员需当场复制并分发给用户（C3）。
+	InitialPassword string `json:"initialPassword,omitempty"`
+}
+
+// ResetVoicemailPasswordReq 重置信箱口令请求。
+type ResetVoicemailPasswordReq struct {
+	Id uint64 `path:"id"`
 }
 
 // CreateVoicemailMailboxReq 新增请求。

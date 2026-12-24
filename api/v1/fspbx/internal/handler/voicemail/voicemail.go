@@ -11,6 +11,21 @@ import (
 	"github.com/shuguocloud/go-zero/rest/httpx"
 )
 
+// ResetVoicemailPasswordHandler 重置信箱口令（C3）。
+// 新口令只在本次响应里返回一次，便于管理员分发给忘记口令的用户。
+func ResetVoicemailPasswordHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.ResetVoicemailPasswordReq
+		if err := httpx.Parse(r, &req); err != nil {
+			xhttp.ParamErrorResult("ResetVoicemailPasswordHandler", r, w, err)
+			return
+		}
+		l := voicemail.NewVoicemailLogic(r.Context(), ctx)
+		resp, err := l.ResetPassword(req)
+		xhttp.HttpResult(r, w, resp, err)
+	}
+}
+
 func ListVoicemailMailboxesHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		l := voicemail.NewVoicemailLogic(r.Context(), ctx)

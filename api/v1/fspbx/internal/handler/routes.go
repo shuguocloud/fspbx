@@ -539,6 +539,8 @@ func RegisterHandlers(engine *rest.Server, serverCtx *svc.ServiceContext) {
 			{Method: http.MethodPost, Path: "/api/v1/voicemail/mailboxes", Handler: voicemail.CreateVoicemailMailboxHandler(serverCtx)},
 			{Method: http.MethodPut, Path: "/api/v1/voicemail/mailboxes/:id", Handler: voicemail.UpdateVoicemailMailboxHandler(serverCtx)},
 			{Method: http.MethodDelete, Path: "/api/v1/voicemail/mailboxes/:id", Handler: voicemail.DeleteVoicemailMailboxHandler(serverCtx)},
+			// C3：重置信箱口令，新口令仅在响应中返回一次
+			{Method: http.MethodPost, Path: "/api/v1/voicemail/mailboxes/:id/reset-password", Handler: voicemail.ResetVoicemailPasswordHandler(serverCtx)},
 		},
 	)
 
