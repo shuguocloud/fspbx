@@ -209,6 +209,9 @@ type Config struct {
 		Domains []string `json:",optional"`
 		// MaxList 单个信箱单次最多返回的留言数，0 使用默认 500（按修改时间倒序截断）
 		MaxList int64 `json:",default=500"`
+		// MetaEnabled 是否读 FreeSWITCH 核心库 voicemail_msgs 表补充主叫/时长/已读状态。
+		// 该表由 mod_voicemail 维护，本项目只读、不改结构；表不存在时自动降级为仅文件事实。
+		MetaEnabled bool `json:",default=true"`
 	}
 
 	Locate           string `json:",default=en,options=en|zh-CN"`

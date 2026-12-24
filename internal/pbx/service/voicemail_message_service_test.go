@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"fspbx/internal/pbx/model"
 )
 
 // newVoicemailTestService 在临时目录下构造 FS 留言目录布局：
@@ -17,7 +20,7 @@ func newVoicemailTestService(t *testing.T, files map[string]string) (*VoicemailM
 		Enabled: true,
 		Dir:     root,
 		Profile: "default",
-	})
+	}, nil)
 
 	for relPath, content := range files {
 		abs := filepath.Join(root, filepath.FromSlash(relPath))
@@ -44,7 +47,7 @@ func TestVoicemailMessageList(t *testing.T) {
 		"default/domain2/1001/msg_eee.mp3":       "mp3 也应在白名单内",
 	})
 
-	msgs, dirs, err := svc.List(context.Background(), "1001", "")
+	msgs, dirs, _, err := svc.List(context.Background(), "1001", "")
 	if err != nil {
 		t.Fatalf("List err: %v", err)
 	}
@@ -77,7 +80,7 @@ func TestVoicemailMessageList(t *testing.T) {
 	}
 
 	// 指定域后只应看到该域的目录
-	msgs, dirs, err = svc.List(context.Background(), "1001", "domain1")
+	msgs, dirs, _, err = svc.List(context.Background(), "1001", "domain1")
 	if err != nil {
 		t.Fatalf("List domain1 err: %v", err)
 	}
@@ -122,15 +125,126 @@ func TestVoicemailMessageResolve(t *testing.T) {
 
 // TestVoicemailMessageDisabled 未启用时列表与下载都必须明确报错，而不是返回空列表。
 func TestVoicemailMessageDisabled(t *testing.T) {
-	svc := NewVoicemailMessageService(VoicemailConfig{Enabled: false, Dir: ""})
+	svc := NewVoicemailMessageService(VoicemailConfig{Enabled: false, Dir: ""}, nil)
 	if svc.Enabled() {
 		t.Fatal("Enabled 应为 false")
 	}
-	if _, _, err := svc.List(context.Background(), "1001", ""); err == nil {
+	if _, _, _, err := svc.List(context.Background(), "1001", ""); err == nil {
 		t.Fatal("未启用时 List 应报错")
 	}
 	if _, _, err := svc.Resolve("1001", "", "msg_aaa.wav"); err == nil {
 		t.Fatal("未启用时 Resolve 应报错")
+	}
+}
+
+// fakeMetaReader 元数据来源桩：记录调用次数，可注入错误。
+type fakeMetaReader struct {
+	rows  []model.FsVoicemailMsg
+	err   error
+	calls int
+}
+
+func (f *fakeMetaReader) ListByMailbox(_ context.Context, _, _ string, _ int) ([]model.FsVoicemailMsg, error) {
+	f.calls++
+
+	return f.rows, f.err
+}
+
+// TestVoicemailMessageMetaMerge 元数据合并：文件事实始终在，主叫/时长/已读按 voicemail_msgs 补齐。
+// 关联优先按 file_path 的文件名，取不到再按 uuid 兜底。
+func TestVoicemailMessageMetaMerge(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"msg_aaa.wav", "msg_bbb.wav"} {
+		dir := filepath.Join(root, "default", "domain1", "1001")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	meta := &fakeMetaReader{rows: []model.FsVoicemailMsg{
+		{
+			Uuid: "uuid-bbb", CidNumber: model.NullableString{String: "13800000000"},
+			CidName: model.NullableString{String: "张三"}, InFolder: model.NullableString{String: "inbox"},
+			FilePath:   model.NullableString{String: "/var/lib/freeswitch/storage/voicemail/default/domain1/1001/msg_aaa.wav"},
+			MessageLen: 12, CreatedEpoch: 1735000000, ReadEpoch: 1735000100,
+		},
+	}}
+	svc := NewVoicemailMessageService(VoicemailConfig{
+		Enabled: true, Dir: root, Profile: "default", MetaEnabled: true,
+	}, meta)
+
+	msgs, _, applied, err := svc.List(context.Background(), "1001", "domain1")
+	if err != nil {
+		t.Fatalf("List err: %v", err)
+	}
+	if !applied {
+		t.Fatal("元数据应标记为已补充")
+	}
+	if meta.calls != 1 {
+		t.Fatalf("应查询 1 次元数据，实际 %d", meta.calls)
+	}
+
+	byName := make(map[string]VoicemailMessage, len(msgs))
+	for _, m := range msgs {
+		byName[m.Name] = m
+	}
+
+	// file_path 文件名命中
+	a := byName["msg_aaa.wav"]
+	if a.CidNumber != "13800000000" || a.CidName != "张三" || a.DurationSec != 12 || !a.Read {
+		t.Fatalf("msg_aaa 元数据未合并：%+v", a)
+	}
+	// 无对应行时保持文件事实，元数据留零值
+	b := byName["msg_bbb.wav"]
+	if b.CidNumber != "" || b.DurationSec != 0 || b.Read {
+		t.Fatalf("msg_bbb 不应有元数据：%+v", b)
+	}
+}
+
+// TestVoicemailMessageMetaDegrade 元数据查询失败必须降级而不是报错，且只打一次库。
+func TestVoicemailMessageMetaDegrade(t *testing.T) {
+	svc, _ := newVoicemailTestService(t, map[string]string{
+		"default/domain1/1001/msg_aaa.wav": "audio-a",
+	})
+	meta := &fakeMetaReader{err: errors.New("Error 1146: Table 'freeswitch.voicemail_msgs' doesn't exist")}
+	svc.meta = meta
+	svc.cfg.MetaEnabled = true
+
+	for i := 0; i < 2; i++ {
+		msgs, _, applied, err := svc.List(context.Background(), "1001", "domain1")
+		if err != nil {
+			t.Fatalf("第 %d 次 List 不应报错：%v", i+1, err)
+		}
+		if applied {
+			t.Fatalf("第 %d 次不应标记元数据可用", i+1)
+		}
+		if len(msgs) != 1 || msgs[0].CidNumber != "" {
+			t.Fatalf("第 %d 次应降级为仅文件事实：%+v", i+1, msgs)
+		}
+	}
+	if meta.calls != 1 {
+		t.Fatalf("表缺失后应停止重试，实际查询 %d 次", meta.calls)
+	}
+}
+
+// TestVoicemailMessageMetaDisabled 未开启元数据时不得访问数据库。
+func TestVoicemailMessageMetaDisabled(t *testing.T) {
+	svc, _ := newVoicemailTestService(t, map[string]string{
+		"default/domain1/1001/msg_aaa.wav": "audio-a",
+	})
+	meta := &fakeMetaReader{rows: []model.FsVoicemailMsg{{Uuid: "uuid-aaa"}}}
+	svc.meta = meta
+	svc.cfg.MetaEnabled = false
+
+	_, _, applied, err := svc.List(context.Background(), "1001", "domain1")
+	if err != nil {
+		t.Fatalf("List err: %v", err)
+	}
+	if applied || meta.calls != 0 {
+		t.Fatalf("关闭元数据时不应查库：applied=%v calls=%d", applied, meta.calls)
 	}
 }
 

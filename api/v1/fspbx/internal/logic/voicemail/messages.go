@@ -19,7 +19,7 @@ func (l *VoicemailLogic) ListMessages(req types.ListVoicemailMessagesReq) (*type
 		return nil, err
 	}
 
-	msgs, dirs, err := l.svcCtx.VoicemailMessageService.List(l.ctx, mailbox, req.Domain)
+	msgs, dirs, metaApplied, err := l.svcCtx.VoicemailMessageService.List(l.ctx, mailbox, req.Domain)
 	if err != nil {
 		l.Errorf("list voicemail messages err=%s mailbox=%s", err.Error(), mailbox)
 		return nil, err
@@ -28,12 +28,18 @@ func (l *VoicemailLogic) ListMessages(req types.ListVoicemailMessagesReq) (*type
 	list := make([]types.VoicemailMessageVo, 0, len(msgs))
 	for i := range msgs {
 		list = append(list, types.VoicemailMessageVo{
-			Name:    msgs[i].Name,
-			Path:    msgs[i].Path,
-			Size:    msgs[i].Size,
-			ModTime: msgs[i].ModTime,
-			Ext:     msgs[i].Ext,
-			Uuid:    msgs[i].Uuid,
+			Name:         msgs[i].Name,
+			Path:         msgs[i].Path,
+			Size:         msgs[i].Size,
+			ModTime:      msgs[i].ModTime,
+			Ext:          msgs[i].Ext,
+			Uuid:         msgs[i].Uuid,
+			CidName:      msgs[i].CidName,
+			CidNumber:    msgs[i].CidNumber,
+			Folder:       msgs[i].Folder,
+			DurationSec:  msgs[i].DurationSec,
+			CreatedEpoch: msgs[i].CreatedEpoch,
+			Read:         msgs[i].Read,
 		})
 	}
 
@@ -42,6 +48,7 @@ func (l *VoicemailLogic) ListMessages(req types.ListVoicemailMessagesReq) (*type
 		Total: int64(len(list)),
 		Root:  l.svcCtx.VoicemailMessageService.Dir(),
 		Dirs:  dirs,
+		Meta:  metaApplied,
 	}, nil
 }
 

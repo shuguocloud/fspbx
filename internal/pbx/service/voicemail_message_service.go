@@ -7,6 +7,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
+
+	"fspbx/internal/pbx/model"
+
+	"github.com/shuguocloud/go-zero/core/logx"
 )
 
 const (
@@ -41,9 +46,19 @@ type VoicemailConfig struct {
 	Domains []string
 	// MaxList 单信箱返回上限，<=0 用默认值
 	MaxList int64
+	// MetaEnabled 是否读 FreeSWITCH 核心库 voicemail_msgs 表补充主叫/时长/已读状态。
+	// 该表不是本项目所有，只读；表缺失或查询失败时自动降级为「仅文件事实」并只记一条告警。
+	MetaEnabled bool
 }
 
-// VoicemailMessage 一条留言的文件事实（不读 FS 核心库的 voicemail_msgs 表）。
+// VoicemailMetaReader 只读读取 FS 核心库留言元数据的抽象（实现见 repo.VoicemailMsgRepo）。
+// 传 nil 表示不需要补充元数据。
+type VoicemailMetaReader interface {
+	ListByMailbox(ctx context.Context, mailbox, domain string, limit int) ([]model.FsVoicemailMsg, error)
+}
+
+// VoicemailMessage 一条留言。
+// 文件事实来自目录扫描；主叫/时长/已读状态来自 FS 核心库 voicemail_msgs（配置开启且表可用时才有值）。
 type VoicemailMessage struct {
 	Name string `json:"name"`
 	// Path 相对留言根目录的路径（斜杠分隔），仅用于展示与排障，下载按信箱 + 文件名定位
@@ -53,15 +68,26 @@ type VoicemailMessage struct {
 	Ext     string `json:"ext"`
 	// Uuid 从 msg_<uuid>.<ext> 提取的留言 UUID，便于与 CDR / 审计做关联
 	Uuid string `json:"uuid"`
+	// 以下字段仅在元数据可用时有值（否则为零值，前端按 Meta 标志决定是否展示）
+	CidName      string `json:"cidName"`
+	CidNumber    string `json:"cidNumber"`
+	Folder       string `json:"folder"`
+	DurationSec  int64  `json:"durationSec"`
+	CreatedEpoch int64  `json:"createdEpoch"`
+	Read         bool   `json:"read"`
 }
 
 // VoicemailMessageService 语音信箱留言管理：只读扫描留言目录，不落库。
 type VoicemailMessageService struct {
 	cfg VoicemailConfig
+	// meta 只读的 FS 核心库元数据来源，nil 表示不补充
+	meta VoicemailMetaReader
+	// metaBroken 首次查询失败后置位，后续请求不再重试（表缺失属于部署形态，不该每次请求都打库）
+	metaBroken atomic.Bool
 }
 
-func NewVoicemailMessageService(cfg VoicemailConfig) *VoicemailMessageService {
-	return &VoicemailMessageService{cfg: cfg}
+func NewVoicemailMessageService(cfg VoicemailConfig, meta VoicemailMetaReader) *VoicemailMessageService {
+	return &VoicemailMessageService{cfg: cfg, meta: meta}
 }
 
 // Enabled 开关打开且目录非空才视为可用。
@@ -80,19 +106,20 @@ func (s *VoicemailMessageService) Dir() string {
 
 // List 返回指定信箱的留言，按修改时间倒序（调用方需先校验信箱存在）。
 // 第二个返回值是实际扫描到的目录列表，返回给前端便于排障（目录为空说明 FS 侧还没落盘）。
-func (s *VoicemailMessageService) List(_ context.Context, mailbox, domain string) ([]VoicemailMessage, []string, error) {
+// 第三个返回值表示本次是否成功补充了 FS 核心库元数据（false 时前端不展示主叫/时长/状态列）。
+func (s *VoicemailMessageService) List(ctx context.Context, mailbox, domain string) ([]VoicemailMessage, []string, bool, error) {
 	if !s.Enabled() {
-		return nil, nil, ErrParam("VoicemailMessageService.List",
+		return nil, nil, false, ErrParam("VoicemailMessageService.List",
 			"留言管理未启用：请配置 Voicemail.Enabled=true 与 Voicemail.Dir")
 	}
 
 	dirs, err := s.mailboxDirs(mailbox, domain)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if len(dirs) == 0 {
 		// 目录不存在不是错误：FS 侧尚未收到过该信箱的留言，或信箱号与实际目录不一致
-		return []VoicemailMessage{}, nil, nil
+		return []VoicemailMessage{}, nil, false, nil
 	}
 
 	root := s.Dir()
@@ -110,7 +137,7 @@ func (s *VoicemailMessageService) List(_ context.Context, mailbox, domain string
 				continue
 			}
 
-			return nil, nil, ErrParam("VoicemailMessageService.List", "读取留言目录失败："+readErr.Error())
+			return nil, nil, false, ErrParam("VoicemailMessageService.List", "读取留言目录失败："+readErr.Error())
 		}
 		scanned = append(scanned, dir)
 
@@ -144,7 +171,60 @@ func (s *VoicemailMessageService) List(_ context.Context, mailbox, domain string
 		out = out[:max]
 	}
 
-	return out, scanned, nil
+	metaApplied := s.applyMeta(ctx, out, mailbox, domain, int(max))
+
+	return out, scanned, metaApplied, nil
+}
+
+// applyMeta 用 FS 核心库的 voicemail_msgs 行补充主叫/时长/已读状态。
+// 关联顺序：先按 file_path 的文件名精确匹配（FS 落盘名），再退化为按 uuid 匹配。
+// 任何失败都只降级不报错——元数据是增强项，不能因为它让留言列表不可用。
+func (s *VoicemailMessageService) applyMeta(ctx context.Context, msgs []VoicemailMessage, mailbox, domain string, limit int) bool {
+	if s.meta == nil || !s.cfg.MetaEnabled || len(msgs) == 0 || s.metaBroken.Load() {
+		return false
+	}
+
+	rows, err := s.meta.ListByMailbox(ctx, mailbox, domain, limit)
+	if err != nil {
+		// 表不存在（部署未启用 FS 核心库 MySQL）是常态，只记一次，后续直接跳过
+		s.metaBroken.Store(true)
+		logx.Errorf("读取 voicemail_msgs 失败，留言元数据降级为仅文件事实：%v", err)
+
+		return false
+	}
+	if len(rows) == 0 {
+		return false
+	}
+
+	byName := make(map[string]*model.FsVoicemailMsg, len(rows))
+	byUuid := make(map[string]*model.FsVoicemailMsg, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		if name := filepath.Base(strings.ReplaceAll(row.FilePath.String, `\`, "/")); name != "" && name != "." {
+			byName[name] = row
+		}
+		if row.Uuid != "" {
+			byUuid[row.Uuid] = row
+		}
+	}
+
+	for i := range msgs {
+		row := byName[msgs[i].Name]
+		if row == nil && msgs[i].Uuid != "" {
+			row = byUuid[msgs[i].Uuid]
+		}
+		if row == nil {
+			continue
+		}
+		msgs[i].CidName = row.CidName.String
+		msgs[i].CidNumber = row.CidNumber.String
+		msgs[i].Folder = row.InFolder.String
+		msgs[i].DurationSec = row.MessageLen
+		msgs[i].CreatedEpoch = row.CreatedEpoch
+		msgs[i].Read = row.ReadEpoch > 0
+	}
+
+	return true
 }
 
 // Resolve 定位某个信箱下的留言文件，返回绝对路径与文件信息。

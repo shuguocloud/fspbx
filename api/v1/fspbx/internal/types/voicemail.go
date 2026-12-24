@@ -82,14 +82,22 @@ type ListVoicemailMessagesReq struct {
 	Domain string `form:"domain,optional"`
 }
 
-// VoicemailMessageVo 单条留言的文件事实（不含主叫/时长等元数据——那些在 FS 核心库，本接口不读）。
+// VoicemailMessageVo 单条留言。
+// 文件事实（名称/大小/时间）恒定有值；主叫/时长/已读状态仅在响应 meta=true 时有值——
+// 它们来自 FS 核心库 voicemail_msgs 表，属增强项，表不可用时整体降级。
 type VoicemailMessageVo struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Size    int64  `json:"size"`
-	ModTime int64  `json:"modTime"`
-	Ext     string `json:"ext"`
-	Uuid    string `json:"uuid"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	Size         int64  `json:"size"`
+	ModTime      int64  `json:"modTime"`
+	Ext          string `json:"ext"`
+	Uuid         string `json:"uuid"`
+	CidName      string `json:"cidName"`
+	CidNumber    string `json:"cidNumber"`
+	Folder       string `json:"folder"`
+	DurationSec  int64  `json:"durationSec"`
+	CreatedEpoch int64  `json:"createdEpoch"`
+	Read         bool   `json:"read"`
 }
 
 // ListVoicemailMessagesResp 留言列表响应。
@@ -99,6 +107,8 @@ type ListVoicemailMessagesResp struct {
 	// Root 配置的留言根目录；Dirs 为本次实际扫描到的信箱目录（为空说明 FS 侧还没落盘留言）
 	Root string   `json:"root"`
 	Dirs []string `json:"dirs"`
+	// Meta 本次是否成功补充了主叫/时长/已读状态（false 时前端不展示这些列）
+	Meta bool `json:"meta"`
 }
 
 // DownloadVoicemailMessageReq 留言下载/播放请求。

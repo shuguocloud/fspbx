@@ -197,12 +197,12 @@ Recording:
   # 例如 FreeSWITCH 默认落盘 <uuid>.wav 时留空即可；自定义命名可配 (?i)^rec-(.+)$
   UuidPattern: ""
 
-# 语音信箱留言（FSPBX-NEW-15）：只读扫描 FreeSWITCH 留言目录，不建表、不读 voicemail_msgs。
+# 语音信箱留言（FSPBX-NEW-15）：只读扫描 FreeSWITCH 留言目录，不建表。
 # 目录布局由 mod_voicemail 决定：<storage_dir>/voicemail/<profile>/<domain>/<mailbox>/msg_<uuid>.wav，
 # 其中 profile 取 voicemail.conf.xml 的 profile 名（本项目为 default）。
 # 后端需与 FreeSWITCH 同机或能访问该目录，否则列表为空（接口会回传实际扫描目录便于排障）。
-# 已知边界：主叫号/时长/已读状态在 FS 核心库 voicemail_msgs 表，本接口不读该表，
-#           因此列表只提供文件名、大小、修改时间；如需这些元数据需另开只读查询。
+# 主叫/时长/已读状态由 Voicemail.MetaEnabled 控制：读 FS 核心库 voicemail_msgs（只读、不改结构），
+# 表缺失或无权限时自动降级为仅文件事实，接口不报错、只记一条告警。
 Voicemail:
   Enabled: false
   # 典型值 /usr/local/freeswitch/var/lib/freeswitch/storage/voicemail
@@ -211,3 +211,8 @@ Voicemail:
   # 域目录白名单，留空=扫描 <Dir>/<Profile> 下全部域目录
   Domains: []
   MaxList: 500
+  # 是否读 FreeSWITCH 核心库的 voicemail_msgs 表补充主叫号/时长/已读状态。
+  # 该表由 mod_voicemail 维护（本项目只读、不改结构），落在 core_db_dsn 指向的库里；
+  # 本项目默认与 FreeSWITCH 共库，因此默认开启。表不存在或查询失败会自动降级为
+  # 「仅文件事实」并只记一条告警日志，不影响留言列表可用性。
+  MetaEnabled: true
