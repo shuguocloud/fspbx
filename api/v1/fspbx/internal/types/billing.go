@@ -43,12 +43,22 @@ func ToRatePlanVo(p *model.PbxRatePlan) RatePlanVo {
 		PricePerMinute:     p.PricePerMinute,
 		PricePerMinuteText: billing.FormatAmount(p.PricePerMinute),
 		EffectiveFrom:      p.EffectiveFrom,
-		EffectiveTo:        p.EffectiveTo,
+		EffectiveTo:        nullableTimePtr(p.EffectiveTo),
 		Enabled:            p.Enabled,
 		Remark:             p.Remark,
 		CreatedAt:          p.CreatedAt,
 		UpdatedAt:          p.UpdatedAt,
 	}
+}
+
+// nullableTimePtr 把 model 的 NULL 时间容器转成 JSON 可输出 null 的指针。
+func nullableTimePtr(t model.NullableTime) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+	v := t.Time
+
+	return &v
 }
 
 // ToRatePlanVos 批量转换。

@@ -10,7 +10,7 @@ type PbxRatePlan struct {
 	Name string `db:"name" json:"name"`
 	// Direction 计费方向，本期只支持 out（呼出）；呼入计费留待后续口径确认
 	Direction string `db:"direction" json:"direction"`
-	// Prefix 号码前缀，空串为默认费率
+	// Prefix 号码前缀，必填；不做默认费率兜底（否则内部互拨会被当成呼出计费）
 	Prefix string `db:"prefix" json:"prefix"`
 	// UnitSeconds 计费单位秒数（6 = 6 秒进位）
 	UnitSeconds int64 `db:"unit_seconds" json:"unitSeconds"`
@@ -18,13 +18,15 @@ type PbxRatePlan struct {
 	MinSeconds int64 `db:"min_seconds" json:"minSeconds"`
 	// PricePerMinute 每分钟单价，单位 0.0001 元（0.1 元/分钟 = 1000）
 	PricePerMinute int64 `db:"price_per_minute" json:"pricePerMinute"`
-	// EffectiveFrom / EffectiveTo 生效时间窗，EffectiveTo 为空表示长期有效
-	EffectiveFrom time.Time  `db:"effective_from" json:"effectiveFrom"`
-	EffectiveTo   *time.Time `db:"effective_to" json:"effectiveTo"`
-	Enabled       int64      `db:"enabled" json:"enabled"`
-	Remark        string     `db:"remark" json:"remark"`
-	CreatedAt     time.Time  `db:"created_at" json:"createdAt"`
-	UpdatedAt     time.Time  `db:"updated_at" json:"updatedAt"`
+	// EffectiveFrom / EffectiveTo 生效时间窗，EffectiveTo 无效（NULL）表示长期有效。
+	// 用 NullableTime 而不是 *time.Time：该列可为 NULL，而 NullableTime 是本仓库统一的
+	// NULL 时间载体（同 cdr.answer_stamp），避免驱动把 NULL 往 *time.Time 上扫时出错。
+	EffectiveFrom time.Time    `db:"effective_from" json:"effectiveFrom"`
+	EffectiveTo   NullableTime `db:"effective_to" json:"effectiveTo"`
+	Enabled       int64        `db:"enabled" json:"enabled"`
+	Remark        string       `db:"remark" json:"remark"`
+	CreatedAt     time.Time    `db:"created_at" json:"createdAt"`
+	UpdatedAt     time.Time    `db:"updated_at" json:"updatedAt"`
 }
 
 // PbxBillRecord 结算明细，一行对应一通可计费话单。

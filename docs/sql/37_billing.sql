@@ -10,6 +10,8 @@
 --      而按 context 推断方向会误判（内部互拨同样是 default）。
 --      本期改为「能被某条启用费率前缀命中 → 视为可计费呼出」：
 --      呼入话单的被叫是内部分机号，不会命中 0/0086 这类外线前缀，自然被排除。
+--      因此**不允许空前缀**：空前缀等于「什么都计费」，会把内部互拨也算进来，
+--      这种多出来的计费行很难被人肉发现。要兜底就显式配 0 这类号段。
 --      代价：如果运营把内部分机号段配成费率前缀，内部通话会被计费——由费率配置负责。
 --      将来要做呼入计费时，再加 direction 列并由 CDR 写入侧赋值。
 --   2) 金额与单价都用 DECIMAL(12,4) 存库、Go 侧用「0.0001 元」整数运算，
@@ -25,7 +27,7 @@ CREATE TABLE IF NOT EXISTS `pbx_rate_plan` (
   `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `name`             VARCHAR(128)    NOT NULL COMMENT '费率名称',
   `direction`        VARCHAR(8)      NOT NULL DEFAULT 'out' COMMENT '计费方向，本期固定 out',
-  `prefix`           VARCHAR(32)     NOT NULL DEFAULT '' COMMENT '号码前缀，空=默认费率；最长前缀匹配',
+  `prefix`           VARCHAR(32)     NOT NULL DEFAULT '' COMMENT '号码前缀，必填；空前缀不参与匹配（不做默认费率兜底）',
   `unit_seconds`     INT             NOT NULL DEFAULT 6 COMMENT '计费单位（秒），6=6 秒进位',
   `min_seconds`      INT             NOT NULL DEFAULT 60 COMMENT '最低计费时长（秒），60=最低 1 分钟',
   `price_per_minute` DECIMAL(12,4)    NOT NULL DEFAULT 0.0000 COMMENT '每分钟单价（元）',

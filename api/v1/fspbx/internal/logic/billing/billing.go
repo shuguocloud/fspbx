@@ -163,7 +163,7 @@ func buildRatePlan(req types.SaveRatePlanReq, id uint64, where string) (*model.P
 		MinSeconds:     req.MinSeconds,
 		PricePerMinute: price,
 		EffectiveFrom:  from,
-		EffectiveTo:    to,
+		EffectiveTo:    model.NewNullableTime(to),
 		Enabled:        req.Enabled,
 		Remark:         req.Remark,
 	}, nil

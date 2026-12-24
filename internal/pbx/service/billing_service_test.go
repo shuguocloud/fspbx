@@ -50,7 +50,7 @@ func TestEffectiveRatesAt(t *testing.T) {
 
 	rates := []model.PbxRatePlan{
 		{Id: 1, Prefix: "0", EffectiveFrom: base},
-		{Id: 2, Prefix: "0086", EffectiveFrom: base, EffectiveTo: &to},
+		{Id: 2, Prefix: "0086", EffectiveFrom: base, EffectiveTo: model.NewNullableTime(&to)},
 	}
 
 	if got := effectiveRatesAt(rates, base.Add(-time.Second)); len(got) != 0 {

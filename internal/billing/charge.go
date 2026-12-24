@@ -12,7 +12,7 @@ const AmountScale int64 = 10000
 type Rate struct {
 	// ID 费率主键，仅用于结算明细留痕，不参与计算
 	ID uint64
-	// Prefix 号码前缀（最长匹配）；空串表示默认费率
+	// Prefix 号码前缀（最长匹配）；空前缀不参与匹配，不做默认费率兜底
 	Prefix string
 	// UnitSeconds 计费单位（秒），口径为「6 秒进位」时填 6
 	UnitSeconds int64
@@ -23,7 +23,9 @@ type Rate struct {
 }
 
 // MatchRate 按最长前缀匹配费率。
-// 空前缀视为默认费率；同长度多条时取先出现的（调用方按 prefix 长度倒序、id 升序排好）。
+// 空前缀不参与匹配：不走「默认费率兜底」。否则只要配了默认费率，
+// 内部互拨（被叫是内部分机号）也会命中，与「只算呼出」口径直接冲突，
+// 而且这种多出来的计费行很难被人肉发现。要兜底就把前缀配成 0 这类显式号段。
 func MatchRate(rates []Rate, destination string) (Rate, bool) {
 	dest := normalizeNumber(destination)
 	if dest == "" {
@@ -31,38 +33,26 @@ func MatchRate(rates []Rate, destination string) (Rate, bool) {
 	}
 
 	var (
-		best  Rate
-		found bool
+		best       Rate
+		bestPrefix string
+		found      bool
 	)
 	for _, rate := range rates {
 		prefix := normalizeNumber(rate.Prefix)
 		if prefix == "" {
-			// 默认费率不参与「最长」比较，只在没有具体前缀命中时兜底
-			if !found {
-				best = rate
-			}
 			continue
 		}
 		if !strings.HasPrefix(dest, prefix) {
 			continue
 		}
-		if !found || len(prefix) > len(normalizeNumber(best.Prefix)) {
+		if !found || len(prefix) > len(bestPrefix) {
 			best = rate
+			bestPrefix = prefix
 			found = true
 		}
 	}
 
-	if found {
-		return best, true
-	}
-	// 只有默认费率可用时也要能算出来，否则会出现「有费率却算不出金额」的静默漏账
-	for _, rate := range rates {
-		if normalizeNumber(rate.Prefix) == "" {
-			return rate, true
-		}
-	}
-
-	return Rate{}, false
+	return best, found
 }
 
 // Charge 计算一通电话的计费时长与金额。

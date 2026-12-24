@@ -56,7 +56,6 @@ func TestChargeRounding(t *testing.T) {
 func TestMatchRateLongestPrefix(t *testing.T) {
 	// 调用方按前缀长度倒序传入，但实现本身也不能依赖顺序
 	rates := []Rate{
-		{Prefix: "", UnitSeconds: 6, MinSeconds: 60, PricePerMinute: 500},
 		{Prefix: "0", UnitSeconds: 6, MinSeconds: 60, PricePerMinute: 1000},
 		{Prefix: "0086", UnitSeconds: 6, MinSeconds: 60, PricePerMinute: 3000},
 		{Prefix: "138", UnitSeconds: 6, MinSeconds: 60, PricePerMinute: 2000},
@@ -67,7 +66,6 @@ func TestMatchRateLongestPrefix(t *testing.T) {
 		"013800000000":    1000, // 命中 0，而不是 138（138 不在开头）
 		"13800000000":     2000, // 命中 138
 		"075512345678":    1000, // 命中 0
-		"600":             500,  // 只有默认费率
 		"sip:0086@sip.x":  3000, // sip: 前缀要能归一化后匹配
 	}
 	for dest, want := range cases {
@@ -82,6 +80,17 @@ func TestMatchRateLongestPrefix(t *testing.T) {
 	}
 	if _, ok := MatchRate(rates, ""); ok {
 		t.Fatal("空被叫号不应命中")
+	}
+}
+
+// 空前缀不得兜底：否则配了默认费率时，内部互拨（被叫是分机号）会被当成呼出计费。
+func TestMatchRateEmptyPrefixNeverMatches(t *testing.T) {
+	rates := []Rate{{Prefix: "", UnitSeconds: 6, MinSeconds: 60, PricePerMinute: 1000}}
+
+	for _, dest := range []string{"1002", "075512345678", "008613800000000"} {
+		if _, ok := MatchRate(rates, dest); ok {
+			t.Errorf("空前缀不应命中 %q（内部互拨会被误计费）", dest)
+		}
 	}
 }
 

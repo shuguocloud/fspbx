@@ -123,8 +123,11 @@ func (s *BillingService) normalizeAndValidateRate(ctx context.Context, p *model.
 	if p.Direction != BillingDirectionOut {
 		return ErrParam(where, "本期只支持呼出计费（direction=out）；呼入计费需先确认口径并补 cdr.direction")
 	}
+	if p.Prefix == "" {
+		return ErrParam(where, "prefix 不能为空：不做隐式兜底，否则内部互拨会被当成呼出计费；要兜底请显式配 0 这类号段")
+	}
 	if !ratePrefixPattern.MatchString(p.Prefix) || len(p.Prefix) > ratePrefixMaxLen {
-		return ErrParam(where, "prefix 只允许数字（可带前导 +），长度不超过 32；留空表示默认费率")
+		return ErrParam(where, "prefix 只允许数字（可带前导 +），长度 1~32")
 	}
 	if p.UnitSeconds <= 0 || p.UnitSeconds > rateUnitSecondsMax {
 		return ErrParam(where, "unitSeconds 取值范围 1~3600（口径为 6 秒进位时填 6）")
@@ -144,7 +147,7 @@ func (s *BillingService) normalizeAndValidateRate(ctx context.Context, p *model.
 	if p.EffectiveFrom.IsZero() {
 		return ErrParam(where, "effectiveFrom 不能为空")
 	}
-	if p.EffectiveTo != nil && !p.EffectiveTo.After(p.EffectiveFrom) {
+	if p.EffectiveTo.Valid && !p.EffectiveTo.Time.After(p.EffectiveFrom) {
 		return ErrParam(where, "effectiveTo 必须晚于 effectiveFrom（留空表示长期有效）")
 	}
 
@@ -227,6 +230,17 @@ func (s *BillingService) Settle(ctx context.Context, periodStart, periodEnd time
 	if len(rates) == 0 {
 		return nil, ErrParam("BillingService.Settle",
 			"没有启用中的呼出费率，无法结算：请先在费率管理里配置前缀与单价")
+	}
+	// 同时段必须至少有一条启用的前缀费率；否则整月都会 skip（静默出 0 元账单）
+	hasPrefix := false
+	for i := range rates {
+		if Trimmed(rates[i].Prefix) != "" {
+			hasPrefix = true
+			break
+		}
+	}
+	if !hasPrefix {
+		return nil, ErrParam("BillingService.Settle", "启用中的费率前缀全为空，无法结算")
 	}
 
 	// 先落批次，拿到 batchId 后再写明细；中途失败会留下 batch_id=0 的孤儿明细，
@@ -352,7 +366,7 @@ func effectiveRatesAt(rates []model.PbxRatePlan, at time.Time) []model.PbxRatePl
 		if r.EffectiveFrom.After(at) {
 			continue
 		}
-		if r.EffectiveTo != nil && !r.EffectiveTo.After(at) {
+		if r.EffectiveTo.Valid && !r.EffectiveTo.Time.After(at) {
 			continue
 		}
 		out = append(out, r)
