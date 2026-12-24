@@ -31,6 +31,14 @@ var mohFileIllegalPattern = regexp.MustCompile(`[<>"'&\s]|\.\.`)
 // 该入口此前从未存在（C6 缺陷根因），这里同时渲染直拨与 IVR 两种形态。
 const queueIvrEntryPrefix = "queue_"
 
+// queueHangupGraceSeconds 兜底挂断相对队列等待上限的余量（秒）。
+//
+// 为什么要有余量：等待上限内应由 acd.Engine / acdbridge.Dispatcher 决定「溢出转接、
+// 播放提示或挂断」，拨号计划的 sched_hangup 只是引擎不可用时的最后一道保险
+// （FSPBX-NEW-09 遗留②）。留 30s 余量，保证正常情况下引擎先动作，只有引擎卡死、
+// 未启动或 acdbridge 断开时，才由 FreeSWITCH 到点兜底挂断主叫。
+const queueHangupGraceSeconds = 30
+
 // renderQueueDialplan 生成队列来话入口的 dialplan XML 片段。
 //
 // 这是 ACD 链路缺失的一环（C6）：acdbridge 的约定是
@@ -87,6 +95,16 @@ func renderQueueDialplan(ctx context.Context, q *model.PbxQueue) (string, error)
 	b.WriteString(`<action application="set" data="hangup_after_bridge=true"/>`)
 	// 等待期间放给主叫的等待音（park 播放 hold_music）
 	b.WriteString(fmt.Sprintf(`<action application="set" data="hold_music=%s"/>`, xmlEscape(moh)))
+	// 兜底挂断（FSPBX-NEW-09 遗留②）：max_wait_sec > 0 时在 park 前挂一个定时器，
+	// 避免 acdbridge 未运行/卡死时主叫无限 park（话务台看不到、主叫也挂不掉）。
+	// data 用 `+N` 相对时间：N = 等待上限 + 余量（见 queueHangupGraceSeconds）。
+	// 注意：sched_hangup 对**已桥接**的通道依然生效，因此调度器在 uuid_bridge 成功后
+	// 必须清除它（internal/acdbridge/dispatcher.go 的 cancelQueueHangup），
+	// 否则正常接通的通话也会在到点时被挂断。
+	if q.MaxWaitSec > 0 {
+		b.WriteString(fmt.Sprintf(`<action application="sched_hangup" data="+%d ALLOTTED_TIMEOUT"/>`,
+			q.MaxWaitSec+queueHangupGraceSeconds))
+	}
 	// park 是本段的终点：进入后等待调度器 originate 坐席并 uuid_bridge
 	b.WriteString(`<action application="park"/>`)
 	b.WriteString(`</condition>`)

@@ -74,6 +74,40 @@ func TestRenderQueueDialplan(t *testing.T) {
 		}
 	})
 
+	t.Run("等待上限生成兜底挂断", func(t *testing.T) {
+		// FSPBX-NEW-09 遗留②：acdbridge 不可用时主叫不能无限 park，
+		// 兜底时间 = 等待上限 + 余量（30s），且必须挂在 park 之前。
+		q := base
+		q.MaxWaitSec = 120
+		out, err := renderQueueDialplan(context.Background(), &q)
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		want := `<action application="sched_hangup" data="+150 ALLOTTED_TIMEOUT"/>`
+		if !strings.Contains(out, want) {
+			t.Fatalf("输出缺少兜底挂断 %q：\n%s", want, out)
+		}
+		if strings.Index(out, "sched_hangup") > strings.Index(out, `application="park"`) {
+			t.Fatalf("sched_hangup 必须在 park 之前，否则 park 之后的 action 不再执行：\n%s", out)
+		}
+		if err := ValidateDialplanXml(out); err != nil {
+			t.Fatalf("含 sched_hangup 的渲染结果未通过守卫: %v", err)
+		}
+	})
+
+	t.Run("等待上限为 0 不挂兜底", func(t *testing.T) {
+		// max_wait_sec=0 表示不限制等待，此时不应生成定时挂断（保持升级前行为）。
+		q := base
+		q.MaxWaitSec = 0
+		out, err := renderQueueDialplan(context.Background(), &q)
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		if strings.Contains(out, "sched_hangup") {
+			t.Fatalf("max_wait_sec=0 不应生成兜底挂断：\n%s", out)
+		}
+	})
+
 	t.Run("不可拨的队列号一律拒绝", func(t *testing.T) {
 		// 可拨规则是 2-6 位、首位非 0
 		for _, no := range []string{"", "sales", "6", "6000000", "0", "6a0", "600_1", "-600"} {

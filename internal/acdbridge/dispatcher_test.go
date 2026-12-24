@@ -580,6 +580,19 @@ func TestAgentAnswerBridges(t *testing.T) {
 	if !found {
 		t.Fatalf("expect %q, got %v", want, fe.apiCmds)
 	}
+
+	// FSPBX-NEW-09 遗留②：桥接成功后必须清掉拨号计划挂的排队兜底挂断，
+	// 否则 sched_hangup 对已桥接通道仍生效，正常通话会在到点时被挂断。
+	wantCancel := "uuid_broadcast call-1 sched_hangup::delete aleg"
+	cancelFound := false
+	for _, c := range fe.apiCmds {
+		if c == wantCancel {
+			cancelFound = true
+		}
+	}
+	if !cancelFound {
+		t.Fatalf("expect %q, got %v", wantCancel, fe.apiCmds)
+	}
 }
 
 // TestAgentAnswerIgnoresOtherLegs 不带 pbx_call_uuid 的通道（如主叫腿）应答时不得桥接。

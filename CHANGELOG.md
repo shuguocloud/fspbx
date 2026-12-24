@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.50（2026-12-25）
+### 当前版本：v1.50.1（2026-12-25）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 35 | 0 |
+| 修复 | 36 | 0 |
 | 重构 | 1 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **144** | **0** |
+| **合计** | **145** | **0** |
 
 > **版本缺口（待补）**：`v1.46`–`v1.49`（2026-12-17 ~ 2026-12-25，含 M3.1 计费、M3.2 多域、角色权限在线管理、HA 状态页等）的条目尚未回填，因此上表统计只覆盖 v1.45.x 与本次 `v1.50`，**不代表 12 月全量**。缺口期的变更事实以 `docs/pbx/Skills_与缺陷全景台账_2026-12-23.md` 与 git log 为准。
 
@@ -47,6 +47,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-25 | v1.50.1 | 修复 FSPBX-NEW-09 遗留②：队列等待加 `sched_hangup` 兜底，避免 acdbridge 不可用时主叫无限 park | 修复 | 已完成 |
 | 2026-12-25 | v1.50 | 表名统一：`tb_sip_account` → `sip_account`（43 号 SQL 改名 + 兼容视图），`fs_` 前缀只覆盖三模块表、内核 `cdr` 不动 | 重构 | 已完成 |
 | 2026-12-16 | v1.45.9 | 修复 v1.22.0 遗留：RBAC seed 从 COUNT+INSERT 两步竞态改 INSERT IGNORE 幂等，消除多实例首次启动唯一键冲突 | 修复 | 已完成 |
 | 2026-12-16 | v1.45.8 | 修复 v1.23.0 遗留：话单导出 Each 从 LIMIT/OFFSET 深分页改 (end_stamp, uuid) 双键游标 | 修复 | 已完成 |
@@ -75,6 +76,42 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.50.1（2026-12-25）
+
+**修复 FSPBX-NEW-09 遗留②：队列等待加 `sched_hangup` 兜底，避免主叫无限 park**
+
+### 背景
+队列入口拨号计划只渲染 `answer → set pbx_queue_no → set hangup_after_bridge → set hold_music → park`，
+等待上限（`pbx_queue.max_wait_sec`）与溢出**完全依赖 acdbridge 进程**。一旦 acdbridge 未启动、
+断连或卡死，主叫会一直停在 park：既没有超时提示也不会挂断，坐席工作台与话务统计里都看不到这通电话。
+
+### 实现
+- `internal/xmlcurl/queue_dialplan.go`：`max_wait_sec > 0` 时在 `park` **之前**渲染
+  `<action application="sched_hangup" data="+<max_wait_sec+30> ALLOTTED_TIMEOUT"/>`。
+  余量 30s（`queueHangupGraceSeconds`）保证正常情况下引擎先做溢出处理，只有引擎失效才由 FS 兜底；
+  `max_wait_sec = 0`（不限制等待）不渲染，保持升级前行为。
+- `internal/acdbridge/dispatcher.go`：新增 `cancelQueueHangup`，在 `onAgentAnswer` 的 `uuid_bridge`
+  成功后下发 `uuid_broadcast <callUuid> sched_hangup::delete aleg`。
+  **这一步必需**：`sched_hangup` 对已桥接通道依然生效，不清除会让正常通话在
+  「等待上限 + 30s」到点时被强行挂断；清除失败只记日志，不影响已建立的通话。
+
+### 验证
+- 新增 2 个渲染用例（`+150` 定时器存在且位于 `park` 之前、`max_wait_sec=0` 不生成）与
+  1 个「桥接成功后必须下发清除命令」断言
+- `gofmt` 无输出、`go build ./...` ✅、`go vet` ✅、`go test ./... -count=1` ✅（全绿）
+
+### 关联文件
+- [queue_dialplan.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/queue_dialplan.go) — 兜底挂断渲染
+- [dispatcher.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/acdbridge/dispatcher.go) — 桥接成功后清除定时器
+
+### 备注/风险
+- 现场需重载拨号计划（`reloadxml` 或等 xml_curl 缓存失效）后生效
+- 若某环境 `uuid_broadcast` 对已桥接通道返回 `-ERR`，定时器不会被清掉，通话仍会到点被挂断；
+  届时改用 `sendmsg ... execute sched_hangup delete`（ESL 客户端暂无 SendMsg，需先补能力）
+- 同条遗留的 ①（含字母队列号无直拨入口）、③（入口只渲染 `default` context）本次未改
 
 ---
 

@@ -1219,7 +1219,32 @@ func (d *Dispatcher) onAgentAnswer(ctx context.Context, ev esl.Event) {
 		logx.Infof("acd bridge on answer skipped call=%s agentLeg=%s out=%s", callUuid, agentLeg, out)
 	default:
 		logx.Infof("acd bridge on answer ok call=%s agentLeg=%s out=%s", callUuid, agentLeg, out)
+		// 桥接成功即清掉排队兜底挂断（FSPBX-NEW-09 遗留②），
+		// 否则通话会在「等待上限 + 余量」到点时被 FreeSWITCH 强行挂断。
+		d.cancelQueueHangup(ctx2, callUuid)
 	}
+}
+
+// cancelQueueHangup 清除主叫腿上的排队兜底挂断（queue_dialplan 渲染的 sched_hangup）。
+//
+// 兜底定时器只用于「acdbridge 不可用」的场景；坐席接通、呼叫被 bridge 之后它就不再需要，
+// 且**必须删除** —— sched_hangup 对已桥接的通道依然生效，不清理会让正常通话到点被挂断。
+// 走 uuid_broadcast 让通道执行 `sched_hangup delete`（mod_dptools 的 delete 分支会清掉
+// 本通道全部 scheduled hangup）；失败只记日志，不影响已经建立的通话。
+func (d *Dispatcher) cancelQueueHangup(ctx context.Context, callUuid string) {
+	if d.esl == nil {
+		return
+	}
+	out, err := d.esl.Api(ctx, "uuid_broadcast "+callUuid+" sched_hangup::delete aleg")
+	if err != nil {
+		logx.Errorf("acd cancel queue hangup call=%s err=%v", callUuid, err)
+		return
+	}
+	if strings.HasPrefix(out, "-ERR") {
+		logx.Infof("acd cancel queue hangup skipped call=%s out=%s", callUuid, out)
+		return
+	}
+	logx.Infof("acd cancel queue hangup ok call=%s", callUuid)
 }
 
 // onBridge 坐席接听并桥接成功：标记已桥接、结束对应 originate 追踪并广播。
