@@ -116,6 +116,11 @@ type Config struct {
 		// DomainRoutingEnabled 开启「按域路由」（M3.2-2）：会议号按域过滤、房间名带域隔离。
 		// 需先执行 docs/sql/40_multi_domain_routing.sql；关闭时不查 domain 列，行为与升级前一致。
 		DomainRoutingEnabled bool `json:",default=false"`
+		// QueuePublicEntry 允许队列在 public context 直接呼入（FSPBX-NEW-09 遗留③）。
+		// 关闭（默认）时 public 来话不命中队列路由，保持升级前行为；
+		// 开启后被叫号等于队列号即可直接进队。注意：外线 DDI 与队列号的映射不在本开关内
+		// （pbx_queue 没有 DDI 字段），需在运营商侧或 public 拨号计划里做 transfer。
+		QueuePublicEntry bool `json:",default=false"`
 	}
 
 	// Provisioning 话机自动配置：按设备渲染模板并经 /provision/{deviceKey} 下发。

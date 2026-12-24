@@ -122,6 +122,11 @@ XmlCurl:
   # 上线前用 `fs_cli -x "global_getvar domain"` 核对。
   PrewarmDomains:
     - "192.168.100.130"
+  # 队列 public 入口（FSPBX-NEW-09 遗留③）：默认 false = 只有 default context 能拨队列号
+  # （内部分机直拨）；true = 外线呼入时被叫号等于队列号也直接进队。
+  # 外线 DDI 与队列号的映射不在本开关内（pbx_queue 无 DDI 字段），需在运营商侧
+  # 或 public 拨号计划里 transfer 到队列号后再进队。
+  QueuePublicEntry: false
   # 多域注册（M3.2 第 1 层）：
   #   AllowedDomains 留空 = 不校验域（单域行为不变）。配置后域外注册请求按未命中回落本地 XML。
   #     不配白名单时，控制面会为每个「首次出现的域」打一条 observed new domain 日志，供影子验证。

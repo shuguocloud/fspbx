@@ -546,9 +546,9 @@ func (s *DirectoryService) ResolveXml(ctx context.Context, section, tag, key, do
 	}
 
 	// C6：队列来话入口。约定 tag=queue，key=队列号。
-	// 管理面调试路径没有可信域，按通配渲染（与会议一致）。
+	// 管理面调试路径没有可信域，按通配渲染（与会议一致），context 固定 default。
 	if section == "dialplan" && tag == "queue" && s.queueRepo != nil {
-		return s.resolveQueueDialplan(ctx, key, "")
+		return s.resolveQueueDialplan(ctx, key, "", "default")
 	}
 
 	if s.xmlRepo == nil {
@@ -705,7 +705,10 @@ func (s *DirectoryService) ResolveConferenceByDestination(ctx context.Context, d
 //
 // M3.2-2 二期：domain 非空时按 (队列号, 域) 解析（精确域 > 通配），实现跨域访问隔离；
 // 为空时走原查询，不碰 domain 列。
-func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNumber, domain string) (string, bool, error) {
+//
+// FSPBX-NEW-09 遗留③：dialContext 决定渲染到哪个 context（default/public），
+// public 是否可用由调用方（xml_curl handler）按 XmlCurl.QueuePublicEntry 判定后传入。
+func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNumber, domain, dialContext string) (string, bool, error) {
 	if s.queueRepo == nil {
 		return "", false, nil
 	}
@@ -713,7 +716,7 @@ func (s *DirectoryService) ResolveQueueByDestination(ctx context.Context, destNu
 	if !ok {
 		return "", false, nil
 	}
-	return s.resolveQueueDialplan(ctx, queueNo, domain)
+	return s.resolveQueueDialplan(ctx, queueNo, domain, dialContext)
 }
 
 // parseQueueDestination 把被叫号码归一化成队列号。
@@ -734,7 +737,8 @@ func parseQueueDestination(dest string) (string, bool) {
 // resolveQueueDialplan 按队列号查 pbx_queue 并生成「进队 + park」的 dialplan XML。
 // 停用的队列按未命中处理（ok=false）：FS 回落本地 XML 后无对应路由，呼叫不会进队。
 // domain 为空表示单域口径（不查 domain 列）；非空才按 (队列号, 域) 过滤。
-func (s *DirectoryService) resolveQueueDialplan(ctx context.Context, queueNo, domain string) (string, bool, error) {
+// dialContext 传给渲染层（default/public），决定 extension 落在哪个 context。
+func (s *DirectoryService) resolveQueueDialplan(ctx context.Context, queueNo, domain, dialContext string) (string, bool, error) {
 	queueNo = strings.TrimSpace(queueNo)
 	if !queueDialablePattern.MatchString(queueNo) {
 		return "", false, nil
@@ -759,7 +763,7 @@ func (s *DirectoryService) resolveQueueDialplan(ctx context.Context, queueNo, do
 		return "", false, nil
 	}
 
-	xmlData, err := renderQueueDialplan(ctx, q)
+	xmlData, err := renderQueueDialplan(ctx, q, dialContext)
 	if err != nil {
 		return "", false, err
 	}

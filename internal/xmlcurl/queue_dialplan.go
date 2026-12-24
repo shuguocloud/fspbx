@@ -39,6 +39,17 @@ const queueIvrEntryPrefix = "queue_"
 // 未启动或 acdbridge 断开时，才由 FreeSWITCH 到点兜底挂断主叫。
 const queueHangupGraceSeconds = 30
 
+// queueSupportedContexts 队列来话入口允许渲染的 context（FSPBX-NEW-09 遗留③）。
+//
+//   - default：内部分机直拨队列号（升级前唯一形态）；
+//   - public ：外线呼入直接进队，需 XmlCurl.QueuePublicEntry 显式开启（默认关闭，
+//     避免把队列号无条件暴露给外线）。其余 context（如 fexternal）一律拒绝渲染，
+//     由调用方按未命中处理并回落本地 XML。
+var queueSupportedContexts = map[string]struct{}{
+	"default": {},
+	"public":  {},
+}
+
 // renderQueueDialplan 生成队列来话入口的 dialplan XML 片段。
 //
 // 这是 ACD 链路缺失的一环（C6）：acdbridge 的约定是
@@ -62,9 +73,13 @@ const queueHangupGraceSeconds = 30
 // 这里只做「进队 + 保持」。坐席选择、超时溢出、最长通话时长全部由 acd.Engine 与
 // acdbridge.Dispatcher 负责：调度器 originate 坐席时带 &park()，坐席摘机后
 // 用 uuid_bridge 把等待中的本通道桥过去。拨号计划不参与排队决策。
-func renderQueueDialplan(ctx context.Context, q *model.PbxQueue) (string, error) {
+func renderQueueDialplan(ctx context.Context, q *model.PbxQueue, dialContext string) (string, error) {
 	if q == nil {
 		return "", fmt.Errorf("renderQueueDialplan: nil queue")
+	}
+	dialContext = strings.TrimSpace(dialContext)
+	if _, ok := queueSupportedContexts[dialContext]; !ok {
+		return "", fmt.Errorf("renderQueueDialplan: unsupported context %q", dialContext)
 	}
 
 	queueNo := strings.TrimSpace(q.QueueNo)
@@ -110,8 +125,10 @@ func renderQueueDialplan(ctx context.Context, q *model.PbxQueue) (string, error)
 	b.WriteString(`</condition>`)
 	b.WriteString(`</extension>`)
 
-	// 与会议渲染一致：必须包 context，否则 FS 在 dialplan section 下匹配不到 extension
-	xmlData := `<context name="default">` + b.String() + `</context>`
+	// 按请求的 context 渲染：default 供内部分机直拨，public 供外线直接呼入
+	// （FSPBX-NEW-09 遗留③，public 由 XmlCurl.QueuePublicEntry 控制是否走到这里）。
+	// 与会议渲染一致：必须包 context，否则 FS 在 dialplan section 下匹配不到 extension。
+	xmlData := `<context name="` + dialContext + `">` + b.String() + `</context>`
 	if err := ValidateDialplanXml(xmlData); err != nil {
 		logx.WithContext(ctx).Errorf("[xmlcurl] queue %s dialplan rejected: %v", queueNo, err)
 		return "", fmt.Errorf("queue dialplan validation failed: %w", err)

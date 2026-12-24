@@ -116,7 +116,22 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 			}
 
 			// C6：队列来话入口（ACD）。未命中继续走后续解析链。
-			xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber, routeDomain)
+			// FSPBX-NEW-09 遗留③：按请求的 context 渲染——default 供内部分机直拨；
+			// public 供外线直接呼入，但必须显式开启 QueuePublicEntry（默认关闭，
+			// 不把队列号无条件暴露给外线）。其余 context 或未开启时保持未命中，
+			// 沿用「回落本地 XML」的既有行为，不改变 public 段的本地拨号计划。
+			queueDialContext := strings.TrimSpace(r.FormValue("context"))
+			if queueDialContext == "" {
+				queueDialContext = "default"
+			}
+			switch {
+			case queueDialContext == "default":
+				xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber, routeDomain, queueDialContext)
+			case queueDialContext == "public" && ctx.Config.XmlCurl.QueuePublicEntry:
+				xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber, routeDomain, queueDialContext)
+			default:
+				logx.WithContext(r.Context()).Infof("xml_curl queue entry skipped context=%q dest=%q (public 入口未开启)", queueDialContext, destNumber)
+			}
 			if err != nil {
 				logx.WithContext(r.Context()).Errorf("xml_curl queue resolve err=%v dest=%q", err, destNumber)
 				http.Error(w, "internal error", http.StatusInternalServerError)

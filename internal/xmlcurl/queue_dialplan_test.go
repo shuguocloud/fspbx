@@ -22,7 +22,7 @@ func TestRenderQueueDialplan(t *testing.T) {
 
 	t.Run("直拨与 IVR 入口都命中", func(t *testing.T) {
 		q := base
-		out, err := renderQueueDialplan(context.Background(), &q)
+		out, err := renderQueueDialplan(context.Background(), &q, "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -49,7 +49,7 @@ func TestRenderQueueDialplan(t *testing.T) {
 	t.Run("等待音缺省回落内置流", func(t *testing.T) {
 		q := base
 		q.MohFile = ""
-		out, err := renderQueueDialplan(context.Background(), &q)
+		out, err := renderQueueDialplan(context.Background(), &q, "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -62,7 +62,7 @@ func TestRenderQueueDialplan(t *testing.T) {
 		q := base
 		// 保存侧已拦截，这里验证渲染侧兜底：不能让含引号的串进入 action data
 		q.MohFile = `moh" onerror="x`
-		out, err := renderQueueDialplan(context.Background(), &q)
+		out, err := renderQueueDialplan(context.Background(), &q, "default")
 		if err != nil {
 			t.Fatalf("渲染应当兜底而不是报错: %v", err)
 		}
@@ -79,7 +79,7 @@ func TestRenderQueueDialplan(t *testing.T) {
 		// 兜底时间 = 等待上限 + 余量（30s），且必须挂在 park 之前。
 		q := base
 		q.MaxWaitSec = 120
-		out, err := renderQueueDialplan(context.Background(), &q)
+		out, err := renderQueueDialplan(context.Background(), &q, "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -99,7 +99,7 @@ func TestRenderQueueDialplan(t *testing.T) {
 		// max_wait_sec=0 表示不限制等待，此时不应生成定时挂断（保持升级前行为）。
 		q := base
 		q.MaxWaitSec = 0
-		out, err := renderQueueDialplan(context.Background(), &q)
+		out, err := renderQueueDialplan(context.Background(), &q, "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -108,19 +108,52 @@ func TestRenderQueueDialplan(t *testing.T) {
 		}
 	})
 
+	t.Run("public context 渲染到 public 段", func(t *testing.T) {
+		// FSPBX-NEW-09 遗留③：public 来话直接进队，extension 必须落在 public context，
+		// 否则 FS 在 public 段匹配不到，外线拨队列号依旧只能靠 dialplan transfer。
+		q := base
+		out, err := renderQueueDialplan(context.Background(), &q, "public")
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		if !strings.Contains(out, `<context name="public">`) {
+			t.Fatalf("public 入口应渲染到 public context：\n%s", out)
+		}
+		if strings.Contains(out, `<context name="default">`) {
+			t.Fatalf("public 入口不应同时包含 default context：\n%s", out)
+		}
+		if !strings.Contains(out, `data="pbx_queue_no=600"`) || !strings.Contains(out, `application="park"`) {
+			t.Fatalf("public 入口同样要下发 pbx_queue_no 与 park：\n%s", out)
+		}
+		if err := ValidateDialplanXml(out); err != nil {
+			t.Fatalf("public 渲染未通过拨号计划守卫: %v", err)
+		}
+	})
+
+	t.Run("不支持的 context 一律拒绝", func(t *testing.T) {
+		// 只允许 default / public；其它段（含大小写变体）必须拒绝，
+		// 由调用方按未命中处理，避免把队列入口渲染到未预期的 context。
+		for _, bad := range []string{"", "fexternal", "PUBLIC", "default2"} {
+			q := base
+			if out, err := renderQueueDialplan(context.Background(), &q, bad); err == nil {
+				t.Fatalf("context %q 应被拒绝，实际输出：\n%s", bad, out)
+			}
+		}
+	})
+
 	t.Run("不可拨的队列号一律拒绝", func(t *testing.T) {
 		// 可拨规则是 2-6 位、首位非 0
 		for _, no := range []string{"", "sales", "6", "6000000", "0", "6a0", "600_1", "-600"} {
 			q := base
 			q.QueueNo = no
-			if out, err := renderQueueDialplan(context.Background(), &q); err == nil {
+			if out, err := renderQueueDialplan(context.Background(), &q, "default"); err == nil {
 				t.Fatalf("队列号 %q 应被拒绝渲染，实际输出：\n%s", no, out)
 			}
 		}
 	})
 
 	t.Run("nil 队列", func(t *testing.T) {
-		if _, err := renderQueueDialplan(context.Background(), nil); err == nil {
+		if _, err := renderQueueDialplan(context.Background(), nil, "default"); err == nil {
 			t.Fatal("nil 队列应报错")
 		}
 	})
