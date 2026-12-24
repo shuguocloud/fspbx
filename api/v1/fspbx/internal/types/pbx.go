@@ -49,6 +49,9 @@ type UpdateExtensionReq struct {
 	TollAllow *string `json:"tollAllow,optional"`
 	LimitMax  *int64  `json:"limitMax,optional"`
 	CallGroup *string `json:"callGroup,optional"`
+	// Domain 注册域（M3.2）：指针语义同上，不传=保持原值，传空串=改回通配。
+	// 多域未启用时后端会拒绝该字段（避免在无 domain 列的库上写）。
+	Domain *string `json:"domain,optional"`
 }
 
 type DeleteExtensionReq struct {

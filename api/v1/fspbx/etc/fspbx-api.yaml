@@ -118,6 +118,13 @@ XmlCurl:
   # 留空不预热。多域时逐个填，单轮上限 2 万条/域。
   PrewarmDomains:
     - "192.168.00.130"
+  # 多域注册（M3.2 第 1 层）：
+  #   AllowedDomains 留空 = 不校验域（单域行为不变）。配置后域外注册请求按未命中回落本地 XML。
+  #     不配白名单时，控制面会为每个「首次出现的域」打一条 observed new domain 日志，供影子验证。
+  #   DomainLookupEnabled 打开后按 (账号, 域) 查目录；必须先在库里执行 docs/sql/38_multi_domain.sql，
+  #     否则会因 Unknown column 导致全部注册失败。
+  AllowedDomains: []
+  DomainLookupEnabled: false
 
 # 话机自动配置：按设备渲染模板，话机通过 /provision/{deviceKey}?token=<签名> 拉取
 # Token 为下发地址签名密钥（HMAC-SHA256），留空视为未启用；渲染内容含分机注册密码，生产必须配置

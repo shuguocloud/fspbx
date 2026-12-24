@@ -28,7 +28,12 @@ func NewExtensionRepo(conn sqlx.SqlConn) *ExtensionRepo {
 }
 
 // sipAccountColumns 与 model.SipAccount 字段一一对应（sqlx 逐列扫描，列数必须一致）。
+// 注意：这里**不含 domain**，因为存量库未必执行过 38_multi_domain.sql；
+// 按域查询走 FindForDomain 自己的列清单，避免升级顺序问题导致目录查询整体失败。
 const sipAccountColumns = "id, account, password, status, toll_allow, limit_max, callgroup"
+
+// sipAccountColumnsWithDomain 含 domain 的列清单，供按域查询使用（需 38_multi_domain.sql）。
+const sipAccountColumnsWithDomain = "id, account, domain, password, status, toll_allow, limit_max, callgroup"
 
 // FindByAccount 按账号查询，不存在返回 sqlx.ErrNotFound。
 func (r *ExtensionRepo) FindByAccount(ctx context.Context, account string) (*model.SipAccount, error) {
@@ -40,6 +45,33 @@ func (r *ExtensionRepo) FindByAccount(ctx context.Context, account string) (*mod
 	}
 
 	return &row, nil
+}
+
+// FindForDomain 按 (账号, 域) 查询目录行（M3.2 多域）。
+// 取值优先级：精确域 &gt; domain=” 通配。存量账号 domain 为空，因此升级后行为不变；
+// 只有显式给账号配了域，才要求注册请求来自同一域。
+func (r *ExtensionRepo) FindForDomain(ctx context.Context, account, domain string) (*model.SipAccount, error) {
+	var row model.SipAccount
+	err := r.conn.QueryRowCtx(ctx, &row,
+		"SELECT "+sipAccountColumnsWithDomain+" FROM tb_sip_account"+
+			" WHERE account = ? AND (domain = ? OR domain = '')"+
+			" ORDER BY (domain = '') ASC LIMIT 1", account, domain)
+	if err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+// UpdateDomain 设置分机注册域（M3.2）。domain 为空表示通配。
+// 需要先执行 38_multi_domain.sql；未执行时该 UPDATE 会报 1054 Unknown column。
+func (r *ExtensionRepo) UpdateDomain(ctx context.Context, account, domain string) (int64, error) {
+	res, err := r.conn.ExecCtx(ctx, "UPDATE tb_sip_account SET domain = ? WHERE account = ?", domain, account)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
 }
 
 // List 分页查询分机，返回当页数据与总数。

@@ -13,8 +13,10 @@ import (
 // TollAllow/LimitMax/CallGroup 为分机级呼叫策略（FSPBX-NEW-07），
 // 由 directory 渲染原样下发；空值时回落到渲染层的最严格缺省。
 type SipAccount struct {
-	Id        uint64 `db:"id" json:"id"`
-	Account   string `db:"account" json:"account"`
+	Id      uint64 `db:"id" json:"id"`
+	Account string `db:"account" json:"account"`
+	// Domain 该账号所属注册域（M3.2）；空串表示通配，任何域都可注册（存量数据即此形态）
+	Domain    string `db:"domain" json:"domain"`
 	Password  string `db:"password" json:"-"`
 	Status    int64  `db:"status" json:"status"`
 	TollAllow string `db:"toll_allow" json:"tollAllow"`

@@ -107,6 +107,13 @@ type DirectoryService struct {
 	// admit 回源准入：注册风暴时限制并发回源，保护 MySQL（方案 S1-4）
 	admit *Admission
 
+	// M3.2 第 1 层：多域策略
+	// allowedDomains 允许注册的域白名单，空 = 不校验（单域兼容，存量行为不变）
+	allowedDomains []string
+	// domainLookup 为 true 时目录查询按 (账号, 域) 精确匹配，账号上 domain='' 作通配兜底。
+	// 需要先执行 docs/sql/38_multi_domain.sql 给 tb_sip_account 加 domain 列。
+	domainLookup bool
+
 	// domains 记录 FreeSWITCH 实际请求过的域：精确清用户缓存要靠「账号 + 域」拼 key，
 	// 而后端配置里没有域，只能从流量里学。
 	domainsMu sync.Mutex
@@ -154,7 +161,16 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 	}
 
 	// 记下真实的域，供变更时精确清 FS 用户缓存
-	s.rememberDomain(domainName)
+	if s.rememberDomain(domainName) && len(s.allowedDomains) == 0 {
+		// 影子验证（M3.2 第 1 层第 5 步）：白名单未配置时，把首次出现的域打出来，
+		// 运维据此确认"实际有哪些域在注册"，再决定 AllowedDomains 要不要收紧。
+		logx.WithContext(ctx).Infof("[xmlcurl] observed new domain=%q (AllowedDomains 为空，未校验)", domainName)
+	}
+	if !DomainAllowed(s.allowedDomains, domainName) {
+		// 域不在白名单：按未命中处理，让 FreeSWITCH 回落本地 XML（与既有 miss 口径一致）
+		logx.WithContext(ctx).Infof("[xmlcurl] domain not allowed, skip. domain=%q account=%q", domainName, account)
+		return "", false, nil
+	}
 
 	// 缓存键与 FreeSWITCH 用户缓存同构（账号 + 域），便于一次失效三层
 	out, hit, err := s.cache.LoadShared(ctx, dirCacheKey(account, domainName), func(ctx context.Context) (string, bool, error) {
@@ -177,7 +193,16 @@ func (s *DirectoryService) Resolve(ctx context.Context, section, tag, key, domai
 
 // loadDirectory 真正回源：先校验 tb_sip_account.status，再查模板，最后按账号生成。
 func (s *DirectoryService) loadDirectory(ctx context.Context, account, domainName string) (string, bool, error) {
-	row, rowErr := s.extRepo.FindByAccount(ctx, account)
+	var (
+		row    *model.SipAccount
+		rowErr error
+	)
+	if s.domainLookup {
+		// 多域模式：精确域优先，账号上 domain='' 视为通配兜底（存量数据即此形态）
+		row, rowErr = s.extRepo.FindForDomain(ctx, account, domainName)
+	} else {
+		row, rowErr = s.extRepo.FindByAccount(ctx, account)
+	}
 	if rowErr != nil && !repo.IsNotFound(rowErr) {
 		return "", false, rowErr
 	}
@@ -278,17 +303,22 @@ func (s *DirectoryService) buildDirectoryXMLWithVoicemail(ctx context.Context, r
 }
 
 // rememberDomain 记录 FreeSWITCH 请求过的域。
-func (s *DirectoryService) rememberDomain(domain string) {
+func (s *DirectoryService) rememberDomain(domain string) bool {
 	if domain == "" {
-		return
+		return false
 	}
 
 	s.domainsMu.Lock()
+	defer s.domainsMu.Unlock()
 	if s.domains == nil {
 		s.domains = make(map[string]struct{})
 	}
+	if _, ok := s.domains[domain]; ok {
+		return false
+	}
 	s.domains[domain] = struct{}{}
-	s.domainsMu.Unlock()
+
+	return true
 }
 
 // knownDomains 返回已观察到的域快照。
@@ -773,6 +803,39 @@ func (s *DirectoryService) lookupTemplate(ctx context.Context, account, domain s
 	}
 
 	return "", false, nil
+}
+
+// SetDomainPolicy 配置多域策略（M3.2 第 1 层）。
+// allowed 为空表示不校验域，保持单域行为不变；lookupByDomain 为 true 时目录查询按
+// (账号, 域) 精确匹配（账号上 domain=” 视为通配），需先执行 38_multi_domain.sql。
+func (s *DirectoryService) SetDomainPolicy(allowed []string, lookupByDomain bool) {
+	normalized := make([]string, 0, len(allowed))
+	for _, d := range allowed {
+		if v := strings.ToLower(strings.TrimSpace(d)); v != "" {
+			normalized = append(normalized, v)
+		}
+	}
+	s.allowedDomains = normalized
+	s.domainLookup = lookupByDomain
+}
+
+// DomainAllowed 判断域是否被放行；白名单为空时一律放行（单域行为不变）。
+// 域校验写错的现场表现是「注册随机失败」，所以单独导出并用单测固化大小写与空白处理。
+func DomainAllowed(allowed []string, domain string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return false
+	}
+	for _, a := range allowed {
+		if strings.ToLower(strings.TrimSpace(a)) == d {
+			return true
+		}
+	}
+
+	return false
 }
 
 // splitAccountDomain 从 user/key/domain 中解析出账号与域名。

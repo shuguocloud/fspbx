@@ -84,6 +84,12 @@ func (l *ExtensionLogic) Update(req types.UpdateExtensionReq) (*types.ExtensionR
 	if err != nil {
 		return nil, err
 	}
+	// M3.2：域单独落库（domain 列可能尚未创建，由服务层按开关拦截）
+	if req.Domain != nil {
+		if err := l.svcCtx.ExtensionService.SetDomain(l.ctx, req.Account, *req.Domain); err != nil {
+			return nil, err
+		}
+	}
 
 	return &types.ExtensionResp{Extension: row}, nil
 }

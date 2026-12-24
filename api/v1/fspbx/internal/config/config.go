@@ -102,6 +102,15 @@ type Config struct {
 		// 避免 2 万分机冷启动同时回源击穿 MySQL。单域部署填 FreeSWITCH 域（如 192.168.00.130）。
 		// 留空表示不预热，首次注册走正常回源并填缓存。
 		PrewarmDomains []string `json:",optional"`
+		// AllowedDomains 允许注册的域白名单（M3.2 第 1 层）。
+		// 留空 = 保持当前单域行为（不校验域），保证存量部署零改动升级。
+		// 配置后：请求域不在名单内 → 按未命中处理（回落本地 XML），并打日志。
+		// 名单里应包含 FreeSWITCH 的 $${domain} 与全部租户域。
+		AllowedDomains []string `json:",optional"`
+		// DomainLookupEnabled 开启按 (账号, 域) 查目录（M3.2 第 1 层）。
+		// 需先执行 docs/sql/38_multi_domain.sql 给 tb_sip_account 加 domain 列；
+		// 未执行却打开该开关，所有目录请求都会因 Unknown column 失败（注册全挂）。
+		DomainLookupEnabled bool `json:",default=false"`
 	}
 
 	// Provisioning 话机自动配置：按设备渲染模板并经 /provision/{deviceKey} 下发。

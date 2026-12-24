@@ -67,11 +67,63 @@ func validateExtensionAccount(account string) error {
 type ExtensionService struct {
 	repo *repo.ExtensionRepo
 	esl  *esl.Client
+	// domainEnabled 是否启用多域写入（M3.2）：由配置 XmlCurl.DomainLookupEnabled 控制。
+	// 未启用时忽略 domain 字段，避免在没执行 38_multi_domain.sql 的库上写不存在的列。
+	domainEnabled bool
 }
 
 // NewExtensionService 创建 ExtensionService。eslClient 可传 nil（离线降级，不影响 CRUD 本身）。
 func NewExtensionService(r *repo.ExtensionRepo, eslClient *esl.Client) *ExtensionService {
 	return &ExtensionService{repo: r, esl: eslClient}
+}
+
+// SetDomainEnabled 打开/关闭多域写入。由 ServiceContext 按配置注入。
+func (s *ExtensionService) SetDomainEnabled(enabled bool) {
+	s.domainEnabled = enabled
+}
+
+// DomainEnabled 报告多域写入是否开启，供上层决定要不要接受 domain 入参。
+func (s *ExtensionService) DomainEnabled() bool {
+	return s.domainEnabled
+}
+
+// domainPattern 域格式：字母数字与 . - ，长度 1~128（不接受空，空用清除语义走空串）
+var domainPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,126}[A-Za-z0-9])?$`)
+
+// SetDomain 设置分机注册域（M3.2）。domain 传空串表示改回通配。
+// 注意：域是目录缓存的 key 维度之一，改完必须 reload，否则 FS 与缓存仍按旧域渲染。
+func (s *ExtensionService) SetDomain(ctx context.Context, account, domain string) error {
+	account = Trimmed(account)
+	domain = strings.ToLower(Trimmed(domain))
+	if account == "" {
+		return ErrParam("ExtensionService.SetDomain", "account 不能为空")
+	}
+	if domain != "" && !domainPattern.MatchString(domain) {
+		return ErrParam("ExtensionService.SetDomain", "domain 只允许字母数字与 . -，长度 1~128；留空表示通配")
+	}
+	if !s.domainEnabled {
+		return ErrParam("ExtensionService.SetDomain",
+			"多域未启用：请先执行 docs/sql/38_multi_domain.sql 并配置 XmlCurl.DomainLookupEnabled=true")
+	}
+
+	if _, err := s.repo.FindByAccount(ctx, account); err != nil {
+		if repo.IsNotFound(err) {
+			return ErrNotFound("ExtensionService.SetDomain", "分机不存在: "+account)
+		}
+		return err
+	}
+
+	affected, err := s.repo.UpdateDomain(ctx, account, domain)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound("ExtensionService.SetDomain", "分机不存在: "+account)
+	}
+
+	ReloadXmlIfDirty(ctx, s.esl, "extension.SetDomain", account)
+
+	return nil
 }
 
 // List 分页查询分机。

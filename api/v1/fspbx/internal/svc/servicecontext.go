@@ -44,16 +44,16 @@ type ServiceContext struct {
 	XmlConfigRepo *repo.XmlConfigRepo
 	LcrRepo       *repo.LcrRepo
 	// P3-2：呼叫转移策略
-	TransferRepo  *repo.TransferRepo
-	CdrRepo       *repo.CdrRepo
-	DeviceRepo    *repo.DeviceRepo
+	TransferRepo *repo.TransferRepo
+	CdrRepo      *repo.CdrRepo
+	DeviceRepo   *repo.DeviceRepo
 	// P2-1：话机自动配置模板
 	DeviceTemplateRepo *repo.DeviceTemplateRepo
 	AgentRepo          *repo.AgentRepo
 	QueueRepo          *repo.QueueRepo
 	// P3-3：队列溢出规则
-	QueueOverflowRepo  *repo.QueueOverflowRepo
-	SkillRepo          *repo.SkillRepo
+	QueueOverflowRepo *repo.QueueOverflowRepo
+	SkillRepo         *repo.SkillRepo
 	// P2-3：IVR 语音菜单
 	IvrRepo *repo.IvrRepo
 	// P2-4：话务统计（cdr 实时聚合）
@@ -84,9 +84,9 @@ type ServiceContext struct {
 	// StatAgg 话务日汇总定时任务（审计 047）
 	StatAgg *service.StatAggregator
 	// ExportTasks 异步导出中心（审计 075）：任务落库 + 后台生成 CSV + 下载
-	ExportTasks *service.ExportTaskService
-	AgentService     *service.AgentService
-	QueueService     *service.QueueService
+	ExportTasks  *service.ExportTaskService
+	AgentService *service.AgentService
+	QueueService *service.QueueService
 	// P3-3：队列溢出规则
 	QueueOverflowService *service.QueueOverflowService
 	// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据
@@ -94,7 +94,7 @@ type ServiceContext struct {
 	TimeConditionService    *service.TimeConditionService
 	VoicemailMailboxService *service.VoicemailMailboxService
 	// C4：会议管理
-	ConferenceService    *service.ConferenceService
+	ConferenceService *service.ConferenceService
 	// C8：号码黑白名单
 	NumberFilterService *service.NumberFilterService
 	// C7：等待音目录
@@ -104,11 +104,11 @@ type ServiceContext struct {
 	// C12：寻呼组
 	PagingService *service.PagingService
 	// M3.1：计费（费率 + 结算）
-	BillingService *service.BillingService
-	SystemParamService      *service.SystemParamService
-	RecordingMetaService    *service.RecordingMetaService
-	SkillService     *service.SkillService
-	DirectoryService *xmlcurl.DirectoryService
+	BillingService       *service.BillingService
+	SystemParamService   *service.SystemParamService
+	RecordingMetaService *service.RecordingMetaService
+	SkillService         *service.SkillService
+	DirectoryService     *xmlcurl.DirectoryService
 
 	// Acd ACD 撮合引擎（运行态 Redis），AgentHub 坐席 WS 网关，Dispatcher ESL 事件桥接
 	Acd        *acd.Engine
@@ -305,6 +305,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	xmlCache := xmlcurl.NewCache(auxRedis)
 	// S4：传入 ringGroupRepo / voicemailRepo / timeConditionRepo 支持振铃组动态 dialplan + 语音信箱 directory 变量注入 + 时间条件动态 dialplan
 	directoryService := xmlcurl.NewDirectoryService(extensionRepo, xmlConfigRepo, xmlCache, eslClient, ringGroupRepo, voicemailMailboxRepo, timeConditionRepo)
+	// M3.2 第 1 层：域白名单 + 按 (账号, 域) 查目录。两者都默认关闭，存量部署行为不变。
+	extensionService := service.NewExtensionService(extensionRepo, eslClient)
+	extensionService.SetDomainEnabled(c.XmlCurl.DomainLookupEnabled)
+	directoryService.SetDomainPolicy(c.XmlCurl.AllowedDomains, c.XmlCurl.DomainLookupEnabled)
 	// C4：注入会议仓储，启用带 PIN 准入的会议 dialplan 渲染（不注入则该渲染降级为未命中）
 	directoryService.SetConferenceRepo(conferenceRepo)
 	// C6：注入队列仓储，启用 ACD 来话入口渲染（不注入则队列号码回落本地 XML）
@@ -377,7 +381,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 		AuthService:      service.NewAuthService(userRepo),
 		UserService:      service.NewUserService(userRepo),
-		ExtensionService: service.NewExtensionService(extensionRepo, eslClient),
+		ExtensionService: extensionService,
 		GatewayService:   service.NewGatewayService(extensionRepo, eslClient),
 		LcrService:       service.NewLcrService(lcrRepo, eslClient),
 		TransferService:  service.NewTransferService(transferRepo, extensionRepo, queueRepo, eslClient),
@@ -403,10 +407,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		// P3-3：队列溢出规则
 		QueueOverflowService: service.NewQueueOverflowService(queueOverflowRepo, queueRepo, extensionRepo, ivrRepo, eslClient),
 		// S4：振铃组 / 时间条件 / 语音信箱 / 系统参数 / 录音元数据
-		RingGroupService:        service.NewRingGroupService(ringGroupRepo, extensionRepo, eslClient),
-		TimeConditionService:    service.NewTimeConditionService(timeConditionRepo, extensionRepo, eslClient),
+		RingGroupService:     service.NewRingGroupService(ringGroupRepo, extensionRepo, eslClient),
+		TimeConditionService: service.NewTimeConditionService(timeConditionRepo, extensionRepo, eslClient),
 		// C4：会议管理
-		ConferenceService:    service.NewConferenceService(conferenceRepo, eslClient),
+		ConferenceService: service.NewConferenceService(conferenceRepo, eslClient),
 		// C8：号码黑白名单
 		NumberFilterService: service.NewNumberFilterService(numberFilterRepo, eslClient),
 		// C7：等待音目录
@@ -425,13 +429,13 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			TURNTTLSeconds:         c.WebRTC.TURN.TTLSeconds,
 		}),
 		// C12：寻呼组
-		PagingService:           pagingService,
+		PagingService: pagingService,
 		// M3.1：计费
-		BillingService: billingService,
+		BillingService:          billingService,
 		VoicemailMailboxService: service.NewVoicemailMailboxService(voicemailMailboxRepo, extensionRepo, eslClient),
 		SystemParamService:      service.NewSystemParamService(systemParamRepo, eslClient),
 		RecordingMetaService:    service.NewRecordingMetaService(recordingMetaRepo),
-		SkillService: skillService,
+		SkillService:            skillService,
 		RecordingService: service.NewRecordingService(service.RecordingConfig{
 			Enabled:     c.Recording.Enabled,
 			Dir:         c.Recording.Dir,
