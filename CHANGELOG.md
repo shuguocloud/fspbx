@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.50.3（2026-12-25）
+### 当前版本：v1.50.4（2026-12-25）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 38 | 0 |
+| 修复 | 39 | 0 |
 | 重构 | 1 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **147** | **0** |
+| **合计** | **148** | **0** |
 
 > **版本缺口（待补）**：`v1.46`–`v1.49`（2026-12-17 ~ 2026-12-25，含 M3.1 计费、M3.2 多域、角色权限在线管理、HA 状态页等）的条目尚未回填，因此上表统计只覆盖 v1.45.x 与本次 `v1.50`，**不代表 12 月全量**。缺口期的变更事实以 `docs/pbx/Skills_与缺陷全景台账_2026-12-23.md` 与 git log 为准。
 
@@ -47,6 +47,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-25 | v1.50.4 | 修复 FSPBX-NEW-07 遗留：国际长途权限授予/回收写专项审计 + `[security]` 日志，可追溯「谁给哪个分机开了国际长途」 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.3 | 修复 FSPBX-NEW-09 遗留①：含字母的队列号也能生成直拨入口，IVR 前缀优先解析避免歧义 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.2 | 修复 FSPBX-NEW-09 遗留③：队列入口按请求 context 渲染，`QueuePublicEntry` 开启后 public 来话可直接进队 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.1 | 修复 FSPBX-NEW-09 遗留②：队列等待加 `sched_hangup` 兜底，避免 acdbridge 不可用时主叫无限 park | 修复 | 已完成 |
@@ -78,6 +79,49 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.50.4（2026-12-25）
+
+**修复 FSPBX-NEW-07 遗留：国际长途权限变更写专项审计，可追溯「谁给哪个分机开了国际长途」**
+
+### 背景
+`toll_allow` 早已按分机落库并按目录下发（v1.46.102）并接入 REST/前端（v1.47.6），
+但**没有任何审计留痕**。审计中间件只记方法、路径与查询串，**不记录请求体**（其中可能含密码），
+于是事后从 `pbx_audit_log` 里只能看到「某人 PUT 了 /extensions/8001」，
+看不出这次更新是否把国际长途权限打开了——恰恰是最需要追责的那一项。
+
+### 实现
+- `api/v1/fspbx/internal/logic/extension/extension.go`
+  - `hasInternationalToll`：按 `,` 拆分、大小写与空白归一后精确匹配 `international`，
+    避免 `intl` / `internationalx` 之类的子串误判。
+  - `Create`：成功且生效值含 `international` 时记 `extension.grant_international`（method=POST）。
+  - `Update`：更新前先 `Get` 旧值，只在「含 international」由 false→true 或 true→false 时记
+    `extension.grant_international` / `extension.revoke_international`（method=PUT），
+    改密码、改并发、改分组都不会刷审计噪声。
+  - 审计字段：target 为 `账号@域`（多域下唯一指向被改行），detail 为 `toll_allow: 旧值 -> 新值`，
+    操作人与角色取 JWT Claims，status/code=200。
+  - 授予时额外打一条 `[security]` 前缀日志，供日志平台配置实时告警（审计表只能事后查）。
+
+### 为什么只在「值发生变化」时记录
+若每次更新都记一条，改密码这类高频操作会把审计表刷满，真正的高危变更被埋掉。
+专项审计只在国际长途开关翻转时产生，一条就对应一次真实授权变化。
+
+### 验证
+- 新增 `TestHasInternationalToll`：覆盖 `local,international`、大小写/空白变体、空串、纯 `local`/`domestic`，
+  以及 `intl`、`internationalx` 子串误判
+- `go build ./...` ✅、`go vet ./...` ✅、`go test ./... -count=1` ✅（全绿）
+
+### 关联文件
+- [extension.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/api/v1/fspbx/internal/logic/extension/extension.go) — 判定与专项审计
+- [extension_test.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/api/v1/fspbx/internal/logic/extension/extension_test.go) — 判定单测
+
+### 备注/风险
+- `Update` 为比对旧值多一次 `Get`，属低频管理操作，代价可接受；极端并发下前后值可能不准，
+  但审计是尽力记录，不因此阻断更新
+- 审计落库失败只写日志，不影响分机变更（与审计中间件容错口径一致）
+- 前端审计页未加 `grant_international` 专用筛选项，当前可在动作列直接看到该 action 值
 
 ---
 
