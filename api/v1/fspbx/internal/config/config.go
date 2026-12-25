@@ -121,6 +121,10 @@ type Config struct {
 		// 开启后被叫号等于队列号即可直接进队。注意：外线 DDI 与队列号的映射不在本开关内
 		// （pbx_queue 没有 DDI 字段），需在运营商侧或 public 拨号计划里做 transfer。
 		QueuePublicEntry bool `json:",default=false"`
+		// ConferencePublicEntry 允许会议在 public context 直接呼入（C4 遗留）。
+		// 关闭（默认）时 public 来话不命中会议路由，保持升级前行为；
+		// 开启后被叫号等于会议号即可直接收 PIN 入会。
+		ConferencePublicEntry bool `json:",default=false"`
 	}
 
 	// Provisioning 话机自动配置：按设备渲染模板并经 /provision/{deviceKey} 下发。

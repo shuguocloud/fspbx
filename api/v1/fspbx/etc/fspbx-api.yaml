@@ -127,6 +127,10 @@ XmlCurl:
   # 外线 DDI 与队列号的映射不在本开关内（pbx_queue 无 DDI 字段），需在运营商侧
   # 或 public 拨号计划里 transfer 到队列号后再进队。
   QueuePublicEntry: false
+  # 会议 public 入口（C4 遗留）：默认 false = 只有 default context 能拨会议号
+  # （内部分机直拨）；true = 外线呼入时被叫号等于会议号也直接收 PIN 入会。
+  # 开启后外线可拨会议号，务必确认会议都配了 PIN（无 PIN 会议本来就拒绝渲染）。
+  ConferencePublicEntry: false
   # 多域注册（M3.2 第 1 层）：
   #   AllowedDomains 留空 = 不校验域（单域行为不变）。配置后域外注册请求按未命中回落本地 XML。
   #     不配白名单时，控制面会为每个「首次出现的域」打一条 observed new domain 日志，供影子验证。

@@ -100,37 +100,48 @@ func XmlCurlHandler(ctx *svc.ServiceContext) http.HandlerFunc {
 			if ctx.Config.XmlCurl.DomainRoutingEnabled {
 				routeDomain = domain
 			}
-			xmlData, ok, err := ctx.DirectoryService.ResolveConferenceByDestination(r.Context(), destNumber, routeDomain)
-			if err != nil {
-				logx.WithContext(r.Context()).Errorf("xml_curl conference resolve err=%v dest=%q", err, destNumber)
-				http.Error(w, "internal error", http.StatusInternalServerError)
-				return
+			// 按请求的 context 决定渲染到 default 还是 public（FSPBX-NEW-09 遗留③ / C4 遗留）。
+			// 缺省 default；public 需对应开关显式开启，其余 context 一律按未命中处理，
+			// 保持「回落本地 XML」的既有行为，不改变 public 段的本地拨号计划。
+			dialContext := strings.TrimSpace(r.FormValue("context"))
+			if dialContext == "" {
+				dialContext = "default"
 			}
-			if ok {
-				w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-				w.WriteHeader(http.StatusOK)
-				if _, err := w.Write([]byte(xmlData)); err != nil {
-					logx.WithContext(r.Context()).Errorf("xml_curl write err=%v", err)
+
+			var (
+				xmlData string
+				ok      bool
+				err     error
+			)
+
+			// C4：会议来话入口（带 PIN 准入）。未命中继续走后续解析链。
+			// public 入会需显式开启 ConferencePublicEntry（默认关闭，不把会议号暴露给外线）。
+			if dialContext == "default" || (dialContext == "public" && ctx.Config.XmlCurl.ConferencePublicEntry) {
+				xmlData, ok, err = ctx.DirectoryService.ResolveConferenceByDestination(r.Context(), destNumber, routeDomain, dialContext)
+				if err != nil {
+					logx.WithContext(r.Context()).Errorf("xml_curl conference resolve err=%v dest=%q", err, destNumber)
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return
 				}
-				return
+				if ok {
+					w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					if _, err := w.Write([]byte(xmlData)); err != nil {
+						logx.WithContext(r.Context()).Errorf("xml_curl write err=%v", err)
+					}
+					return
+				}
 			}
 
 			// C6：队列来话入口（ACD）。未命中继续走后续解析链。
-			// FSPBX-NEW-09 遗留③：按请求的 context 渲染——default 供内部分机直拨；
-			// public 供外线直接呼入，但必须显式开启 QueuePublicEntry（默认关闭，
-			// 不把队列号无条件暴露给外线）。其余 context 或未开启时保持未命中，
-			// 沿用「回落本地 XML」的既有行为，不改变 public 段的本地拨号计划。
-			queueDialContext := strings.TrimSpace(r.FormValue("context"))
-			if queueDialContext == "" {
-				queueDialContext = "default"
-			}
+			// public 进队需显式开启 QueuePublicEntry（默认关闭，不把队列号暴露给外线）。
 			switch {
-			case queueDialContext == "default":
-				xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber, routeDomain, queueDialContext)
-			case queueDialContext == "public" && ctx.Config.XmlCurl.QueuePublicEntry:
-				xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber, routeDomain, queueDialContext)
+			case dialContext == "default":
+				xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber, routeDomain, dialContext)
+			case dialContext == "public" && ctx.Config.XmlCurl.QueuePublicEntry:
+				xmlData, ok, err = ctx.DirectoryService.ResolveQueueByDestination(r.Context(), destNumber, routeDomain, dialContext)
 			default:
-				logx.WithContext(r.Context()).Infof("xml_curl queue entry skipped context=%q dest=%q (public 入口未开启)", queueDialContext, destNumber)
+				logx.WithContext(r.Context()).Infof("xml_curl queue entry skipped context=%q dest=%q (public 入口未开启)", dialContext, destNumber)
 			}
 			if err != nil {
 				logx.WithContext(r.Context()).Errorf("xml_curl queue resolve err=%v dest=%q", err, destNumber)

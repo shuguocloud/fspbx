@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.50.5（2026-12-25）
+### 当前版本：v1.50.6（2026-12-25）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 40 | 0 |
+| 修复 | 41 | 0 |
 | 重构 | 1 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **149** | **0** |
+| **合计** | **150** | **0** |
 
 > **版本缺口（待补）**：`v1.46`–`v1.49`（2026-12-17 ~ 2026-12-25，含 M3.1 计费、M3.2 多域、角色权限在线管理、HA 状态页等）的条目尚未回填，因此上表统计只覆盖 v1.45.x 与本次 `v1.50`，**不代表 12 月全量**。缺口期的变更事实以 `docs/pbx/Skills_与缺陷全景台账_2026-12-23.md` 与 git log 为准。
 
@@ -47,6 +47,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-25 | v1.50.6 | 修复 C4 遗留：会议入口按请求 context 渲染，`ConferencePublicEntry` 开启后 public 来话可直接收 PIN 入会 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.5 | 修复 C4 遗留：会议 `max_members` 经通道变量在 FS 侧真正生效（主持人与参会者两段下发），管理面范围收紧为 2-500 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.4 | 修复 FSPBX-NEW-07 遗留：国际长途权限授予/回收写专项审计 + `[security]` 日志，可追溯「谁给哪个分机开了国际长途」 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.3 | 修复 FSPBX-NEW-09 遗留①：含字母的队列号也能生成直拨入口，IVR 前缀优先解析避免歧义 | 修复 | 已完成 |
@@ -80,6 +81,44 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.50.6（2026-12-25）
+
+**修复 C4 遗留：会议入口按请求 context 渲染，public 来话可直接收 PIN 入会**
+
+### 背景
+会议入口此前固定渲染 `<context name="default">`，外线走 `public` context 时匹配不到，
+只能在本地拨号计划里先 transfer 到 default——多一层配置，漏配就表现为「外线拨会议号没反应」。
+
+### 实现
+- `internal/xmlcurl/conference_dialplan.go`：`renderConferenceDialplan` 增加 `dialContext` 参数，
+  只接受 `default` / `public`（与队列共用 `dialplanSupportedContexts`），其余 context 一律拒绝渲染；
+  extension 包在对应 context 里，PIN 准入、`conference_max_members`、录音变量与 default 完全一致。
+- `internal/xmlcurl/directory.go`：`ResolveConferenceByDestination` / `resolveConferenceDialplan`
+  透传 context；管理面调试路径（`tag=conference`）固定按 `default` 渲染。
+- `api/v1/fspbx/internal/handler/xmlcurl/xmlcurl.go`：`context` 参数改为会议/队列共用一次解析，
+  `public` 时按各自的开关判定（`ConferencePublicEntry` / `QueuePublicEntry`），未开启则按未命中
+  回落本地 XML，并记一条 Info 日志。
+- `etc/fspbx-api.yaml` + `config.go`：新增 `XmlCurl.ConferencePublicEntry`（默认 `false`）。
+
+### 为什么默认关闭
+会议号一旦在 public 段可拨，等于对外暴露一条直进会议室的通道。虽然无 PIN 会议本来就拒绝渲染，
+但仍按「新能力默认关闭、显式开启」的既定口径处理。
+
+### 验证
+- 新增 public 用例（落在 `public` context、不含 `default`、仍含 `play_and_get_digits`、
+  `pbx_conf_pin` 校验与 `conference_max_members`、过拨号计划守卫）
+  与「不支持的 context 一律拒绝」用例
+- `go build ./...` ✅、`go vet ./...` ✅、`go test ./... -count=1` ✅
+
+### 备注/风险
+- 外线 DDI 与会议号的映射不在本开关内：外线拨公司总机号不会命中会议号，
+  仍需运营商改号或 public 拨号计划 transfer
+- FS 只在本地 public 拨号计划「找不到匹配 extension」时才回调 xml_curl；本地已覆盖该号段时需先让出
+- 与队列共用一次 `context` 解析后，若某环境只开 `QueuePublicEntry` 而未开 `ConferencePublicEntry`，
+  public 来话会先在会议解析处按未命中跳过，再正常进入队列解析，行为不受影响
 
 ---
 

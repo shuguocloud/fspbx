@@ -66,13 +66,13 @@ const queueIvrEntryPrefix = "queue_"
 // 未启动或 acdbridge 断开时，才由 FreeSWITCH 到点兜底挂断主叫。
 const queueHangupGraceSeconds = 30
 
-// queueSupportedContexts 队列来话入口允许渲染的 context（FSPBX-NEW-09 遗留③）。
+// dialplanSupportedContexts 来话入口允许渲染的 context（队列与会议共用）。
 //
-//   - default：内部分机直拨队列号（升级前唯一形态）；
-//   - public ：外线呼入直接进队，需 XmlCurl.QueuePublicEntry 显式开启（默认关闭，
-//     避免把队列号无条件暴露给外线）。其余 context（如 fexternal）一律拒绝渲染，
-//     由调用方按未命中处理并回落本地 XML。
-var queueSupportedContexts = map[string]struct{}{
+//   - default：内部分机直拨（升级前唯一形态）；
+//   - public ：外线呼入直接进入队列/会议，需 XmlCurl.QueuePublicEntry /
+//     XmlCurl.ConferencePublicEntry 分别显式开启（默认都关闭，避免把号码无条件暴露给外线）。
+//     其余 context（如 fexternal）一律拒绝渲染，由调用方按未命中处理并回落本地 XML。
+var dialplanSupportedContexts = map[string]struct{}{
 	"default": {},
 	"public":  {},
 }
@@ -105,7 +105,7 @@ func renderQueueDialplan(ctx context.Context, q *model.PbxQueue, dialContext str
 		return "", fmt.Errorf("renderQueueDialplan: nil queue")
 	}
 	dialContext = strings.TrimSpace(dialContext)
-	if _, ok := queueSupportedContexts[dialContext]; !ok {
+	if _, ok := dialplanSupportedContexts[dialContext]; !ok {
 		return "", fmt.Errorf("renderQueueDialplan: unsupported context %q", dialContext)
 	}
 

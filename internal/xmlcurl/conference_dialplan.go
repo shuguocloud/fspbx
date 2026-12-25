@@ -71,9 +71,13 @@ func conferenceRecordingPrefix(number, domain string) string {
 	return model.ConferenceRecordingNamePrefix(number)
 }
 
-func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, domain string) (string, error) {
+func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, domain, dialContext string) (string, error) {
 	if conf == nil {
 		return "", fmt.Errorf("renderConferenceDialplan: nil conference")
+	}
+	dialContext = strings.TrimSpace(dialContext)
+	if _, ok := dialplanSupportedContexts[dialContext]; !ok {
+		return "", fmt.Errorf("renderConferenceDialplan: unsupported context %q", dialContext)
 	}
 
 	number := strings.TrimSpace(conf.Number)
@@ -183,9 +187,9 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, do
 
 	// 必须包 <context>：FreeSWITCH 在 dialplan section 下按 context 查找 extension，
 	// 只有 section 没有 context 时整段路由都不会命中。
-	// 目前固定渲染到 default context（内部分机拨号）；
-	// public 来话要入会，需在 public 拨号计划里把会议号 transfer 到 default。
-	xmlData = `<context name="default">` + xmlData + `</context>`
+	// C4 遗留：按请求的 context 渲染——default 供内部分机直拨，public 供外线直接入会
+	// （public 由 XmlCurl.ConferencePublicEntry 控制是否走到这里）。
+	xmlData = `<context name="` + dialContext + `">` + xmlData + `</context>`
 
 	if err := ValidateDialplanXml(xmlData); err != nil {
 		logx.WithContext(ctx).Errorf("[xmlcurl] conference %d dialplan rejected: %v", conf.Id, err)

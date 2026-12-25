@@ -14,7 +14,7 @@ func TestRenderConferenceDialplanDomainRoom(t *testing.T) {
 	}
 
 	// 带域：房间名必须带域，否则两个域的同号会议在 FS 里是同一个房间（会串音）
-	out, err := renderConferenceDialplan(context.Background(), &conf, "a.com")
+	out, err := renderConferenceDialplan(context.Background(), &conf, "a.com", "default")
 	if err != nil {
 		t.Fatalf("renderConferenceDialplan(domain) 失败: %v", err)
 	}
@@ -23,7 +23,7 @@ func TestRenderConferenceDialplanDomainRoom(t *testing.T) {
 	}
 
 	// 不带域：保持单域行为，不能凭空多出 @
-	out, err = renderConferenceDialplan(context.Background(), &conf, "")
+	out, err = renderConferenceDialplan(context.Background(), &conf, "", "default")
 	if err != nil {
 		t.Fatalf("renderConferenceDialplan(no domain) 失败: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestRenderConferenceDialplanDomainRoom(t *testing.T) {
 	}
 
 	// 域名里的非法字符要清洗，否则会撞上拨号计划守卫的字符白名单
-	out, err = renderConferenceDialplan(context.Background(), &conf, "a b/c")
+	out, err = renderConferenceDialplan(context.Background(), &conf, "a b/c", "default")
 	if err != nil {
 		t.Fatalf("renderConferenceDialplan(weird domain) 失败: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 
 	t.Run("仅参会 PIN", func(t *testing.T) {
 		conf := base
-		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		out, err := renderConferenceDialplan(context.Background(), &conf, "", "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -90,7 +90,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 	t.Run("带主持人 PIN", func(t *testing.T) {
 		conf := base
 		conf.ModeratorPin = "8899"
-		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		out, err := renderConferenceDialplan(context.Background(), &conf, "", "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -110,7 +110,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 		// 必须挂在 conference 动作之前，否则变量还没写入通道就入会了。
 		conf := base
 		conf.MaxMembers = 30
-		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		out, err := renderConferenceDialplan(context.Background(), &conf, "", "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -127,7 +127,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 
 		// 主持人段同样要下发，否则主持人先入会时以 profile 缺省（不限人数）建会
 		conf.ModeratorPin = "8899"
-		out, err = renderConferenceDialplan(context.Background(), &conf, "")
+		out, err = renderConferenceDialplan(context.Background(), &conf, "", "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -141,12 +141,46 @@ func TestRenderConferenceDialplan(t *testing.T) {
 		// 避免「管理面显示限 1 人、实际不限人数」的静默失效。
 		conf := base
 		conf.MaxMembers = 1
-		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		out, err := renderConferenceDialplan(context.Background(), &conf, "", "default")
 		if err != nil {
 			t.Fatalf("渲染应兜底而不是失败: %v", err)
 		}
 		if !strings.Contains(out, "conference_max_members=2") || strings.Contains(out, "conference_max_members=1\"") {
 			t.Fatalf("max_members=1 应按 2 下发：\n%s", out)
+		}
+	})
+
+	t.Run("public context 渲染到 public 段", func(t *testing.T) {
+		// C4 遗留：public 来话直接入会，extension 必须落在 public context，
+		// 否则 FS 在 public 段匹配不到，外线拨会议号仍只能靠本地 dialplan transfer。
+		conf := base
+		out, err := renderConferenceDialplan(context.Background(), &conf, "", "public")
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		if !strings.Contains(out, `<context name="public">`) {
+			t.Fatalf("public 入口应渲染到 public context：\n%s", out)
+		}
+		if strings.Contains(out, `<context name="default">`) {
+			t.Fatalf("public 入口不应同时包含 default context：\n%s", out)
+		}
+		// PIN 准入与人数上限在 public 段同样必须存在，不能因为是外线就放宽
+		for _, want := range []string{`play_and_get_digits`, `field="${pbx_conf_pin}"`, `conference_max_members=50`} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("public 入口缺少 %q：\n%s", want, out)
+			}
+		}
+		if err := ValidateDialplanXml(out); err != nil {
+			t.Fatalf("public 渲染未通过拨号计划守卫: %v", err)
+		}
+	})
+
+	t.Run("不支持的 context 一律拒绝", func(t *testing.T) {
+		for _, bad := range []string{"", "fexternal", "PUBLIC", "default2"} {
+			conf := base
+			if out, err := renderConferenceDialplan(context.Background(), &conf, "", bad); err == nil {
+				t.Fatalf("context %q 应被拒绝，实际输出：\n%s", bad, out)
+			}
 		}
 	})
 
@@ -171,7 +205,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				conf := base
 				tc.mutate(&conf)
-				if out, err := renderConferenceDialplan(context.Background(), &conf, ""); err == nil {
+				if out, err := renderConferenceDialplan(context.Background(), &conf, "", "default"); err == nil {
 					t.Fatalf("应拒绝渲染，实际成功：\n%s", out)
 				}
 			})
@@ -179,7 +213,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 	})
 
 	t.Run("nil 会议", func(t *testing.T) {
-		if _, err := renderConferenceDialplan(context.Background(), nil, ""); err == nil {
+		if _, err := renderConferenceDialplan(context.Background(), nil, "", "default"); err == nil {
 			t.Fatal("nil 会议应报错")
 		}
 	})
@@ -189,7 +223,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 		conf := base
 		conf.ModeratorPin = "8899"
 		conf.RecordEnabled = 1
-		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		out, err := renderConferenceDialplan(context.Background(), &conf, "", "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
@@ -213,7 +247,7 @@ func TestRenderConferenceDialplan(t *testing.T) {
 
 	t.Run("未开启录音不下发变量", func(t *testing.T) {
 		conf := base
-		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		out, err := renderConferenceDialplan(context.Background(), &conf, "", "default")
 		if err != nil {
 			t.Fatalf("渲染失败: %v", err)
 		}
