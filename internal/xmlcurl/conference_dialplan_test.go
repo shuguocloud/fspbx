@@ -1,4 +1,4 @@
-﻿package xmlcurl
+package xmlcurl
 
 import (
 	"context"
@@ -105,6 +105,51 @@ func TestRenderConferenceDialplan(t *testing.T) {
 		}
 	})
 
+	t.Run("按会议下发人数上限", func(t *testing.T) {
+		// C4 遗留：conference_max_members 在会议创建时覆盖 profile 的 max-members，
+		// 必须挂在 conference 动作之前，否则变量还没写入通道就入会了。
+		conf := base
+		conf.MaxMembers = 30
+		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		want := `<action application="set" data="conference_max_members=30"/>`
+		if !strings.Contains(out, want) {
+			t.Fatalf("输出缺少人数上限 %q：\n%s", want, out)
+		}
+		if strings.Index(out, "conference_max_members") > strings.Index(out, `application="conference"`) {
+			t.Fatalf("conference_max_members 必须在 conference 动作之前：\n%s", out)
+		}
+		if err := ValidateDialplanXml(out); err != nil {
+			t.Fatalf("渲染结果未通过拨号计划守卫: %v", err)
+		}
+
+		// 主持人段同样要下发，否则主持人先入会时以 profile 缺省（不限人数）建会
+		conf.ModeratorPin = "8899"
+		out, err = renderConferenceDialplan(context.Background(), &conf, "")
+		if err != nil {
+			t.Fatalf("渲染失败: %v", err)
+		}
+		if strings.Count(out, "conference_max_members=30") != 2 {
+			t.Fatalf("主持人与参会者两段都应下发人数上限：\n%s", out)
+		}
+	})
+
+	t.Run("历史数据 1 人上限提升为 2", func(t *testing.T) {
+		// FS 把 max_members==1 判为非法且不设上限，渲染侧提升为 2，
+		// 避免「管理面显示限 1 人、实际不限人数」的静默失效。
+		conf := base
+		conf.MaxMembers = 1
+		out, err := renderConferenceDialplan(context.Background(), &conf, "")
+		if err != nil {
+			t.Fatalf("渲染应兜底而不是失败: %v", err)
+		}
+		if !strings.Contains(out, "conference_max_members=2") || strings.Contains(out, "conference_max_members=1\"") {
+			t.Fatalf("max_members=1 应按 2 下发：\n%s", out)
+		}
+	})
+
 	t.Run("非法配置一律拒绝", func(t *testing.T) {
 		cases := []struct {
 			name   string
@@ -119,6 +164,8 @@ func TestRenderConferenceDialplan(t *testing.T) {
 			{"会议号首位为 0", func(c *model.PbxConference) { c.Number = "03001" }},
 			{"主持人 PIN 与参会 PIN 相同", func(c *model.PbxConference) { c.ModeratorPin = c.Pin }},
 			{"主持人 PIN 非法", func(c *model.PbxConference) { c.ModeratorPin = "ab" }},
+			{"人数上限为 0（不限制，与配置语义冲突）", func(c *model.PbxConference) { c.MaxMembers = 0 }},
+			{"人数上限超范围", func(c *model.PbxConference) { c.MaxMembers = 501 }},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

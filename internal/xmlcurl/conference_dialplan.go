@@ -109,6 +109,23 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, do
 
 	var b strings.Builder
 
+	// C4 遗留：按会议下发人数上限。
+	// 依据 mod_conference.c:2187-2198——会议**创建**时读取 conference_max_members 覆盖
+	// profile 的 max-members；会议已存在时该变量被忽略，所以只有首个入会者生效。
+	// 与 C11 的 conference_auto_record 是同一机制，custom profile 一个字节都不动。
+	// 注意：max_members==1 在 FS 侧被判定为非法且不设限（mod_conference.c:2192），
+	// 历史数据里的 1 提升为 2 并记日志，避免「配了上限却完全不限」的静默失效。
+	maxMembers := conf.MaxMembers
+	if maxMembers == 1 {
+		logx.WithContext(ctx).Errorf("[xmlcurl] conference %d max_members=1 在 FS 侧非法，按 2 下发", conf.Id)
+		maxMembers = 2
+	}
+	if maxMembers < 2 || maxMembers > 500 {
+		return "", fmt.Errorf("renderConferenceDialplan: conference %d max_members %d out of range 2-500",
+			conf.Id, conf.MaxMembers)
+	}
+	maxMembersAction := fmt.Sprintf(`<action application="set" data="conference_max_members=%d"/>`, maxMembers)
+
 	// C11 会议录音：靠通道变量，而不是改 custom profile。
 	// 取证：
 	//   - mod_conference.c:2177-2182 只在**创建会议**的那个成员身上读取 conference_auto_record，
@@ -136,6 +153,7 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, do
 		b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$"/>`, authTarget))
 		b.WriteString(fmt.Sprintf(`<condition field="${pbx_conf_pin}" expression="^%s$">`, moderatorPin))
 		b.WriteString(recordAction)
+		b.WriteString(maxMembersAction)
 		b.WriteString(fmt.Sprintf(`<action application="conference" data="%s+flags{moderator}"/>`, room))
 		b.WriteString(`</condition>`)
 		b.WriteString(`</extension>`)
@@ -146,6 +164,7 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, do
 	b.WriteString(fmt.Sprintf(`<condition field="destination_number" expression="^%s$"/>`, authTarget))
 	b.WriteString(fmt.Sprintf(`<condition field="${pbx_conf_pin}" expression="^%s$">`, pin))
 	b.WriteString(recordAction)
+	b.WriteString(maxMembersAction)
 	b.WriteString(fmt.Sprintf(`<action application="conference" data="%s"/>`, room))
 	b.WriteString(`</condition>`)
 	b.WriteString(`</extension>`)
@@ -175,6 +194,13 @@ func renderConferenceDialplan(ctx context.Context, conf *model.PbxConference, do
 	return xmlData, nil
 }
 
-// 说明：max_members 当前只作管理面约束与展示。
-// FS 侧人数上限由 conference profile 的 max-members 决定，而 custom profile 被 fsctl 共用、
-// 不能按会议改；按会议粒度限员需要为会议渲染独立 profile，留待后续版本，不在此臆造实现。
+// 说明：max_members 的落地方式见上方 C4 段——用通道变量 conference_max_members
+// 在会议创建时覆盖 profile 的 max-members，仅在首个入会者生效。不改 custom profile
+// （它被 fsctl 共用），也不需要为每个会议渲染独立 profile。
+//
+// 已知边界：
+//  1. 会议已存在时该变量被忽略，修改 max_members 只影响下一次新建的会议；
+//  2. 超员时 mod_conference 只会静默结束该成员（custom profile 未配 max-members-sound），
+//     PBX 侧没有会议事件监听，因此管理面看不到「因满员被拒」的次数；
+//  3. fsctl 用 <被叫号>@custom 建会，与单域下的 PBX 会议房间同命名空间，
+//     若同号房间先由 fsctl 创建，本变量不会生效（多域带 @domain 的房间不会撞）。

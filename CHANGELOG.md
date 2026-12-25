@@ -10,20 +10,20 @@
 
 ## 汇总区（AI 维护时自动刷新）
 
-### 当前版本：v1.50.4（2026-12-25）
+### 当前版本：v1.50.5（2026-12-25）
 
 ### 本月统计（2026-12）
 | 类型 | 数量 | 其中进行中 |
 |---|---|---|
 | 新增 | 71 | 0 |
 | 修改 | 29 | 0 |
-| 修复 | 39 | 0 |
+| 修复 | 40 | 0 |
 | 重构 | 1 | 0 |
 | 优化 | 1 | 0 |
 | 配置 | 7 | 0 |
 | 回滚 | 0 | 0 |
 | 升级 | 0 | 0 |
-| **合计** | **148** | **0** |
+| **合计** | **149** | **0** |
 
 > **版本缺口（待补）**：`v1.46`–`v1.49`（2026-12-17 ~ 2026-12-25，含 M3.1 计费、M3.2 多域、角色权限在线管理、HA 状态页等）的条目尚未回填，因此上表统计只覆盖 v1.45.x 与本次 `v1.50`，**不代表 12 月全量**。缺口期的变更事实以 `docs/pbx/Skills_与缺陷全景台账_2026-12-23.md` 与 git log 为准。
 
@@ -47,6 +47,7 @@
 ### 最近 10 条变更
 | 日期 | 版本 | 标题 | 类型 | 状态 |
 |---|---|---|---|---|
+| 2026-12-25 | v1.50.5 | 修复 C4 遗留：会议 `max_members` 经通道变量在 FS 侧真正生效（主持人与参会者两段下发），管理面范围收紧为 2-500 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.4 | 修复 FSPBX-NEW-07 遗留：国际长途权限授予/回收写专项审计 + `[security]` 日志，可追溯「谁给哪个分机开了国际长途」 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.3 | 修复 FSPBX-NEW-09 遗留①：含字母的队列号也能生成直拨入口，IVR 前缀优先解析避免歧义 | 修复 | 已完成 |
 | 2026-12-25 | v1.50.2 | 修复 FSPBX-NEW-09 遗留③：队列入口按请求 context 渲染，`QueuePublicEntry` 开启后 public 来话可直接进队 | 修复 | 已完成 |
@@ -79,6 +80,51 @@
 | 2026-12-13 | v1.32.0 | P3-5 关联管理补漏：queue 侧 Engine 同步 + Delete/DeleteGroup 级联清理 | 修复 | 已完成 |
 | 2026-12-13 | v1.31.0 | P3-4 坐席状态与技能组管理：Engine 运行态自动同步 + 坐席详情聚合视图 | 新增 | 已完成 |
 | 2026-12-13 | v1.30.0 | P3-3 ACD 增强：队列溢出策略 + 预计等待时长 + 实时队列详情 | 新增 | 已完成 |
+
+---
+
+## v1.50.5（2026-12-25）
+
+**修复 C4 遗留：会议 `max_members` 在 FreeSWITCH 侧真正生效**
+
+### 背景
+`pbx_conference.max_members` 此前只做管理面校验与展示。FS 侧人数上限由 `custom` profile 决定，
+而该 profile 被 fsctl 三方通话共用、不能按会议修改，于是「管理面限 30 人、实际能进 50 人」。
+
+### 实现（取证驱动，零 profile 改动）
+- `internal/xmlcurl/conference_dialplan.go`：在主持人与参会者两处 `conference` 动作**之前**插入
+  `<action application="set" data="conference_max_members=<n>"/>`。
+  依据 `mod_conference.c:2187-2198`——会议**创建**时读取该通道变量覆盖 profile 的 `max-members`，
+  与 C11 的 `conference_auto_record` 是同一机制，`custom` profile 一个字节不动。
+- 渲染侧二次校验 `2-500`；历史数据里的 `1` 提升为 `2` 并记 Error 日志
+  （FS 把 `max_members==1` 判为非法且不设上限，`mod_conference.c:2192`）。
+- `internal/pbx/service/conference_service.go`：管理面范围 `1-500` → `2-500`，
+  消除「配 1 实际不限人数」的静默失效。
+- 前端 `conference/list.vue`、`i18n/locales/conference.ts`：最小值与提示文案同步为 2，
+  避免「前端通过、后端拒绝」。
+
+### 为什么不建独立 profile
+曾评估三个方案：① 通道变量；② 预置 profile 档位（10/25/50/100）；③ 每会议动态生成 profile。
+③ 需要 xml_curl 新增 `configuration` binding 并实现新 section（当前只绑 `directory|dialplan`），
+改动面最大；② 只能档位化、精度损失且要维护多套 profile。①精确、零 profile 改动、有 C11 先例，故选它。
+
+### 已知边界（机制限制，非缺陷）
+- 变量只在建会时生效：修改上限只影响下一次新建的会议，**进行中的会议不受影响**
+- 超员时 mod_conference 静默结束该成员（`custom` 未配 `max-members-sound`），
+  且 PBX 侧没有会议事件监听，管理面看不到「因满员被拒」的次数
+- fsctl 用 `<被叫号>@custom` 建会，与单域 PBX 房间同命名空间；同号房间先被 fsctl 创建时本变量
+  不生效（多域 `3001@a.com@custom` 不会撞）
+
+### 验证
+- 渲染用例：变量存在、位于 `conference` 之前、主持人+参会者两段各一条、`1` 提升为 `2`、
+  `0`/`501` 拒绝渲染，均过 `ValidateDialplanXml`
+- 后端 `go build ./...` ✅、`go vet ./...` ✅、`go test ./... -count=1` ✅
+- 前端 `npm run type-check` ✅、`eslint`（改动文件）✅
+
+### 关联文件
+- [conference_dialplan.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/xmlcurl/conference_dialplan.go) — 人数上限下发与校验
+- [conference_service.go](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx/internal/pbx/service/conference_service.go) — 管理面 2-500
+- [list.vue](file:///d:/work/go/src/github.com/shuguocloud/fs/fspbx-app/src/views/conference/list.vue) — 前端最小值与校验
 
 ---
 

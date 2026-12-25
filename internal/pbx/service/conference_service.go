@@ -217,8 +217,10 @@ func (s *ConferenceService) normalizeAndValidate(c *model.PbxConference) error {
 	if c.MaxMembers == 0 {
 		c.MaxMembers = 50
 	}
-	if c.MaxMembers < 1 || c.MaxMembers > 500 {
-		return ErrParam("ConferenceService", "max_members 须在 1-500 之间")
+	// 下限取 2 而不是 1：FS 的 mod_conference 把 max_members==1 判为非法并**不设上限**
+	// （mod_conference.c:2192），允许 1 会出现「管理面显示 1 人、实际不限人数」的静默失效。
+	if c.MaxMembers < 2 || c.MaxMembers > 500 {
+		return ErrParam("ConferenceService", "max_members 须在 2-500 之间（1 人会议无意义，FS 也不支持 1 人上限）")
 	}
 
 	if c.Enabled != 0 && c.Enabled != 1 {
